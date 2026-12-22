@@ -1,0 +1,139 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-readiness-endpoints",
+  "version": "1.0.0",
+  "title": "How does readiness affect EndpointSlices and Service traffic?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "For selector-based Services, EndpointSlices track selected backend addresses and conditions such as ready, serving, and terminating. Readiness normally controls whether an endpoint is considered ready for regular traffic; publishNotReadyAddresses changes behavior for specific use cases. Inspect the actual EndpointSlice rather than assuming a Ready condition directly explains every proxy implementation detail.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "ckad"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes control-plane or workload behavior.",
+    "Name the evidence that distinguishes likely causes.",
+    "Choose a safe, scoped remediation and describe how to verify it."
+  ],
+  "hints": [
+    "Look at the READY column and `kubectl get endpointslices -l kubernetes.io/service-name=<svc> -o yaml`.",
+    "Empty endpoints with Ready Pods means a selector, namespace or port-name problem; with unready Pods fix the probe cause.",
+    "A Service with no ready endpoints refuses connections while DNS still resolves.",
+    "`publishNotReadyAddresses` changes this behavior for peer discovery, not for normal traffic."
+  ],
+  "solutions": [
+    "Fix the failed readiness condition or correct Service selection; do not bypass readiness unless the workload requires that behavior."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "ckad": "Application Observability and Maintenance"
+  },
+  "solutionAnalysis": {
+    "optimized": "Fix the failed readiness condition or correct Service selection; do not bypass readiness unless the workload requires that behavior.",
+    "optimizedWhy": "Fixing the actual readiness failure or selection error keeps the Service routing only to Pods that can handle traffic and preserves the safety of rollouts.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Bypassing readiness sends traffic to Pods that cannot serve it, producing errors that the probe would have prevented."
+  },
+  "deepDive": [
+    "A selector-based Service is backed by EndpointSlices maintained by the EndpointSlice controller. For every Pod whose labels match the selector, the controller creates an endpoint with conditions: `ready` (Pod phase Running and the Ready condition true, not terminating), `serving` (Ready, even if terminating) and `terminating`. The Ready condition of a Pod is true when all containers are ready (their readiness probes pass) and all `readinessGates` are true. Pods that are not ready are normally excluded from `ready` endpoints (kube-proxy programs only ready endpoints, ingress controllers and load balancers usually follow).",
+    "Therefore a Running Pod with a failing readiness probe receives no Service traffic, and a Service with zero ready Pods answers connection refused (kube-proxy rejects) while DNS still resolves. During rollouts this is what protects clients: new Pods join only when Ready, old Pods leave on termination. `publishNotReadyAddresses: true` on a Service overrides this to publish all matching Pods, which is used by StatefulSet peer discovery, where members must find each other before they are ready.",
+    "Diagnostics: `kubectl get pods` READY column, `kubectl get endpointslices -l kubernetes.io/service-name=<svc> -o yaml` for per-endpoint conditions, `kubectl describe pod` for readiness probe failures, and compare the Service `selector` with Pod labels. If endpoints are empty even though Pods are Ready, it is a selector, namespace or port-name problem. If the Pods are not Ready, fix the probe cause (wrong path or port, app slow to start, failing dependency) rather than disabling readiness.",
+    "Implementation details to remember: different consumers react at different speeds (kube-proxy rules, ingress controllers with their own backends and caches, cloud load balancer health checks, service meshes with their own endpoint discovery), so the EndpointSlice is the source but not the whole story."
+  ],
+  "walkthrough": [
+    {
+      "title": "Deploy an app with a controllable readiness file",
+      "why": "A flag file makes readiness easy to flip.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  replicas: 2\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      containers:\n      - name: c\n        image: nginx:1.27-alpine\n        readinessProbe: {httpGet: {path: /ready, port: 80}, periodSeconds: 2}\n        lifecycle:\n          postStart:\n            exec: {command: [sh, -c, 'echo ok > /usr/share/nginx/html/ready']}\nEOF",
+        "kubectl -n kl-lab expose deployment web --port=80",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab get pods,endpointslices"
+      ],
+      "expect": "Two Ready Pods and an EndpointSlice with two ready addresses."
+    },
+    {
+      "title": "Read the endpoint conditions",
+      "why": "This is the data the proxies use.",
+      "commands": [
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{range .items[0].endpoints[*]}{.targetRef.name}{\" ready=\"}{.conditions.ready}{\" serving=\"}{.conditions.serving}{\" terminating=\"}{.conditions.terminating}{\"\\n\"}{end}'"
+      ],
+      "expect": "Both endpoints ready=true serving=true."
+    },
+    {
+      "title": "Fail readiness on one Pod only",
+      "why": "The Pod keeps running but is no longer a ready endpoint.",
+      "commands": [
+        "POD=$(kubectl -n kl-lab get pod -l app=web -o jsonpath='{.items[0].metadata.name}')",
+        "kubectl -n kl-lab exec $POD -- rm /usr/share/nginx/html/ready",
+        "sleep 6",
+        "kubectl -n kl-lab get pods -l app=web",
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{range .items[0].endpoints[*]}{.targetRef.name}{\" ready=\"}{.conditions.ready}{\"\\n\"}{end}'"
+      ],
+      "expect": "That Pod shows READY 0/1, RESTARTS 0 and ready=false in the EndpointSlice."
+    },
+    {
+      "title": "Prove traffic avoids the unready Pod",
+      "why": "Count which Pods answer.",
+      "commands": [
+        "kubectl -n kl-lab run client --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/client --timeout=60s",
+        "for i in 1 2 3 4 5 6; do kubectl -n kl-lab exec client -- wget -qO- -T 2 http://web/ | head -c 20 >/dev/null && echo ok; done",
+        "kubectl -n kl-lab logs $POD --tail=3"
+      ],
+      "expect": "Requests succeed through the other Pod; the unready Pod's access log shows no new Service requests."
+    },
+    {
+      "title": "Make all Pods unready and see the signature",
+      "why": "No ready endpoints gives connection refused while DNS resolves.",
+      "commands": [
+        "for p in $(kubectl -n kl-lab get pod -l app=web -o name); do kubectl -n kl-lab exec $p -- rm -f /usr/share/nginx/html/ready; done",
+        "sleep 6",
+        "kubectl -n kl-lab exec client -- nslookup web",
+        "kubectl -n kl-lab exec client -- wget -qO- -T 2 http://web/; echo rc=$?"
+      ],
+      "expect": "nslookup returns the ClusterIP; wget fails immediately (connection refused)."
+    },
+    {
+      "title": "Compare publishNotReadyAddresses and clean up",
+      "why": "Used for peer discovery; avoid for normal traffic.",
+      "commands": [
+        "kubectl -n kl-lab patch service web -p '{\"spec\":{\"publishNotReadyAddresses\":true}}'",
+        "sleep 5",
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{range .items[0].endpoints[*]}{.targetRef.name}{\" ready=\"}{.conditions.ready}{\"\\n\"}{end}'",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Endpoint addresses are published even when not ready (conditions may still report ready=false). Lab removed."
+    }
+  ],
+  "interviewAnswer": "For selector-based Services, EndpointSlices list the matching Pods and their ready, serving and terminating conditions. Pod readiness (probe results and readiness gates) normally decides whether an endpoint is ready, so a Running but unready Pod gets no Service traffic, and a Service with no ready Pods refuses connections even though DNS resolves. I compare the Service selector with Pod labels, read the actual EndpointSlice conditions, and look at readiness probe events. I fix the cause of unreadiness rather than bypassing readiness, and I use publishNotReadyAddresses only for peer discovery. I also remember that ingress controllers and load balancers may react at different speeds.",
+  "commonMistakes": [
+    "Loosening or removing the readiness probe to get traffic flowing.",
+    "Assuming Running means the Pod is receiving traffic.",
+    "Checking only the Service and not the EndpointSlice conditions.",
+    "Forgetting readiness gates added by load balancer controllers.",
+    "Expecting every consumer (mesh, ingress, cloud LB) to react to readiness at the same time."
+  ],
+  "followUps": [
+    "What are readiness gates and who sets them?",
+    "How does kube-proxy decide which endpoints to program?",
+    "What happens to existing connections when a Pod becomes unready?",
+    "How do `serving` and `terminating` conditions help graceful shutdown?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

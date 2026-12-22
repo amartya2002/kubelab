@@ -1,0 +1,156 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "k8s-node-notready-kubelet",
+  "version": "1.0.0",
+  "title": "Node NotReady: kubelet stopped",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A worker node shows NotReady. Pods on it are being evicted after 5 minutes. Diagnose from the node.",
+  "collections": [
+    "cka",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "kubelet",
+    "kubernetes",
+    "nodes"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "certification",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "kubectl get nodes: NotReady.",
+    "Node conditions: Kubelet stopped posting node status."
+  ],
+  "reproductionSteps": [
+    "# on a disposable kubeadm/kind worker",
+    "sudo systemctl stop kubelet",
+    "kubectl get nodes -w"
+  ],
+  "setupCommands": [
+    "kubectl describe node NODE | sed -n '/Conditions/,/Addresses/p'",
+    "ssh NODE sudo systemctl status kubelet",
+    "ssh NODE sudo journalctl -u kubelet -n 50 --no-pager"
+  ],
+  "hints": [
+    "`Kubelet stopped posting node status`.",
+    "Check kubelet and runtime services.",
+    "Eviction after 300s by default."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Check kubelet service and logs on the node; common causes: stopped service, expired certs, swap on, containerd down, disk pressure. Fix the root cause, then systemctl enable --now kubelet."
+    ],
+    "inefficientApproaches": [
+      "Delete the node object and hope it rejoins.",
+      "Reboot every node."
+    ],
+    "rootCause": "kubelet process is not running, so the Lease and NodeStatus stop updating."
+  },
+  "solutionAnalysis": {
+    "optimized": "Check kubelet service and logs on the node; common causes: stopped service, expired certs, swap on, containerd down, disk pressure. Fix the root cause, then systemctl enable --now kubelet.",
+    "optimizedWhy": "Root-cause repair on the node restores readiness without needless replacement.",
+    "unoptimized": "Delete the node object and hope it rejoins.\nReboot every node.",
+    "unoptimizedWhy": "Blind restarts or node deletion lose evidence and repeat the failure."
+  },
+  "solutions": [
+    "Root cause: kubelet process is not running, so the Lease and NodeStatus stop updating.",
+    "Correct approach: Check kubelet service and logs on the node; common causes: stopped service, expired certs, swap on, containerd down, disk pressure. Fix the root cause, then systemctl enable --now kubelet."
+  ],
+  "fixCommands": [
+    "sudo systemctl enable --now kubelet"
+  ],
+  "verifyCommands": [
+    "kubectl get nodes   # Ready"
+  ],
+  "certificationDomains": {
+    "cka": "Troubleshooting"
+  },
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "NotReady with Pods evicted after about 5 minutes: the node controller stopped receiving kubelet heartbeats (Lease updates), added `node.kubernetes.io/unreachable` or `not-ready` taints, and evicts Pods without matching tolerations after `tolerationSeconds` (300s default).",
+    "Diagnose from the node: `systemctl status kubelet`, `journalctl -u kubelet`, container runtime status, disk/memory pressure, certificate validity, time sync and connectivity to the API server. Start the service only after finding why it stopped.",
+    "On kind you can reproduce safely by stopping the kubelet in a worker node container and starting it again."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Disposable kind cluster only: stop the kubelet on one worker. Do NOT do this on a real cluster.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "W=$(kubectl get nodes -o name | grep -v control-plane | head -1 | cut -d/ -f2); echo worker=$W",
+        "CTR=$(podman ps --format '{{.Names}}' 2>/dev/null | grep \"$W\" || docker ps --format '{{.Names}}' | grep \"$W\"); echo container=$CTR",
+        "(podman exec $CTR systemctl stop kubelet 2>/dev/null || docker exec $CTR systemctl stop kubelet)"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 60",
+        "kubectl get nodes"
+      ],
+      "expect": "The worker turns `NotReady` after about 40-60 seconds."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl describe node $W | sed -n '/Taints:/p;/Conditions:/,/Addresses:/p' | head -20",
+        "(podman exec $CTR systemctl status kubelet --no-pager 2>/dev/null || docker exec $CTR systemctl status kubelet --no-pager) | head -5"
+      ],
+      "expect": "Ready Unknown (`Kubelet stopped posting node status`), taints applied, kubelet inactive."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "(podman exec $CTR systemctl start kubelet 2>/dev/null || docker exec $CTR systemctl start kubelet)",
+        "sleep 30",
+        "kubectl get nodes"
+      ],
+      "expect": "Kubelet restarted; node returns to Ready."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl describe node $W | grep -E 'Taints|Ready ' | head -3"
+      ],
+      "expect": "No not-ready taint; Ready True. On real clusters find and fix the root cause first."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "I read the node conditions and taints, then check the kubelet, runtime, resources, certificates, time and API connectivity on the node; the controller marks it NotReady after missing heartbeats and evicts Pods after the toleration period. I fix the root cause, restart in order, and verify Ready and workloads, replacing the node only if it is unrecoverable.",
+  "commonMistakes": [
+    "Restarting without reading logs.",
+    "Deleting the node first.",
+    "Ignoring disk/time/cert causes."
+  ],
+  "followUps": [
+    "Node leases?",
+    "tolerationSeconds?",
+    "PLEG?"
+  ]
+}

@@ -1,0 +1,84 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-k8s-ingress-vs-gateway",
+  "version": "1.1.0",
+  "title": "Ingress vs Gateway API vs Service type LoadBalancer",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "When do you choose an Ingress, the Gateway API or a LoadBalancer Service? Explain the controller model, TLS termination and why Ingress resources do nothing on their own.",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview"
+  ],
+  "tags": [
+    "gateway-api",
+    "ingress",
+    "kubernetes",
+    "networking"
+  ],
+  "estimatedMinutes": 12,
+  "points": 100,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "States an Ingress needs a controller.",
+      "Compares cost/feature trade-offs.",
+      "Mentions Gateway API roles."
+    ],
+    "inefficientApproaches": [
+      "Saying Ingress exposes the Service by itself."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "States an Ingress needs a controller.\nCompares cost/feature trade-offs.\nMentions Gateway API roles.",
+    "optimizedWhy": "An Ingress is only configuration; an ingress controller (NGINX, Traefik, HAProxy, cloud) watches Ingress objects and implements them as an L7 reverse proxy behind one LoadBalancer or NodePort. One LB can serve many hosts/paths, terminate TLS and rewrite. A LoadBalancer Service gives L4 exposure per Service (one cloud LB each, costly). Gateway API is the successor: role-oriented (GatewayClass for infra provider, Gateway for platform team, HTTPRoute/GRPCRoute/TCPRoute for app teams), more expressive (header matching, weights, mirroring) and portable.",
+    "unoptimized": "Saying Ingress exposes the Service by itself.",
+    "unoptimizedWhy": "Without a controller the object is ignored."
+  },
+  "solutions": [
+    "An Ingress is only configuration; an ingress controller (NGINX, Traefik, HAProxy, cloud) watches Ingress objects and implements them as an L7 reverse proxy behind one LoadBalancer or NodePort. One LB can serve many hosts/paths, terminate TLS and rewrite. A LoadBalancer Service gives L4 exposure per Service (one cloud LB each, costly). Gateway API is the successor: role-oriented (GatewayClass for infra provider, Gateway for platform team, HTTPRoute/GRPCRoute/TCPRoute for app teams), more expressive (header matching, weights, mirroring) and portable."
+  ],
+  "interviewAnswer": "An Ingress is only configuration; an ingress controller (NGINX, Traefik, HAProxy, cloud) watches Ingress objects and implements them as an L7 reverse proxy behind one LoadBalancer or NodePort. One LB can serve many hosts/paths, terminate TLS and rewrite. A LoadBalancer Service gives L4 exposure per Service (one cloud LB each, costly). Gateway API is the successor: role-oriented (GatewayClass for infra provider, Gateway for platform team, HTTPRoute/GRPCRoute/TCPRoute for app teams), more expressive (header matching, weights, mirroring) and portable.",
+  "deepDive": [
+    "Ingress limitations: only HTTP(S), vendor-specific annotations for anything advanced, one resource shared by teams. Gateway API standardises traffic splitting, cross-namespace routing with ReferenceGrant and attaches policy.",
+    "TLS: reference a kubernetes.io/tls Secret in spec.tls; cert-manager can issue and renew via ACME and annotations/Certificate resources. Passthrough vs termination depends on the controller.",
+    "Common 404/503 causes: wrong ingressClassName, missing controller, pathType Prefix vs Exact, rewrite annotations, backend Service port mismatch, no ready endpoints."
+  ],
+  "followUps": [
+    "How does cert-manager obtain certificates?",
+    "How do you do canary traffic splits with Gateway API (HTTPRoute weights)?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Check which IngressClasses exist",
+      "why": "No class means no controller will pick up your Ingress.",
+      "commands": [
+        "kubectl get ingressclass",
+        "kubectl get pods -A | grep -i -E 'ingress|traefik|nginx' || echo 'no ingress controller installed'"
+      ],
+      "expect": "Likely none on a bare kind cluster"
+    }
+  ],
+  "setupCommands": [
+    "kubectl get ingressclass",
+    "kubectl get pods -A | grep -i -E 'ingress|traefik|nginx' || echo 'no ingress controller installed'"
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab   # skip if you already created it",
+    "Check which IngressClasses exist: `kubectl get ingressclass`"
+  ],
+  "certificationDomains": {
+    "cka": "Services & Networking",
+    "ckad": "Services and Networking"
+  }
+}

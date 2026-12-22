@@ -1,0 +1,156 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-cronjob-suspended",
+  "version": "1.1.0",
+  "title": "CronJob never runs: suspend is true",
+  "type": "troubleshooting",
+  "difficulty": "beginner",
+  "description": "A nightly CronJob has not produced any Jobs for days even though the schedule is correct.",
+  "collections": [
+    "cka",
+    "ckad",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "batch",
+    "cronjob",
+    "kubernetes"
+  ],
+  "estimatedMinutes": 20,
+  "points": 50,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"batch/v1\",\"kind\":\"CronJob\",\"metadata\":{\"name\":\"report\"},\"spec\":{\"schedule\":\"* * * * *\",\"suspend\":true,\"jobTemplate\":{\"spec\":{\"template\":{\"spec\":{\"restartPolicy\":\"Never\",\"containers\":[{\"name\":\"report\",\"image\":\"busybox:1.36\",\"command\":[\"sh\",\"-c\",\"echo report-generated\"]}]}}}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "kubectl get cronjob shows SUSPEND True and no LAST SCHEDULE.",
+    "No Jobs exist."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~3s, then confirm the broken state: `kubectl get cronjob report`"
+  ],
+  "setupCommands": [
+    "kubectl get cronjob report",
+    "kubectl get jobs",
+    "kubectl patch cronjob report -p '{\"spec\":{\"suspend\":false}}'",
+    "kubectl create job report-manual --from=cronjob/report",
+    "kubectl wait --for=condition=complete job/report-manual --timeout=60s"
+  ],
+  "walkthrough": [
+    {
+      "title": "Check the CronJob",
+      "why": "SUSPEND and LAST SCHEDULE columns tell most of the story.",
+      "commands": [
+        "kubectl get cronjob report"
+      ],
+      "expect": "SUSPEND True, LAST SCHEDULE <none>"
+    },
+    {
+      "title": "Check for Jobs",
+      "why": "None have been created.",
+      "commands": [
+        "kubectl get jobs"
+      ],
+      "expect": "No resources found"
+    },
+    {
+      "title": "Unsuspend",
+      "why": "Patch spec.suspend.",
+      "commands": [
+        "kubectl patch cronjob report -p '{\"spec\":{\"suspend\":false}}'"
+      ],
+      "expect": "cronjob.batch/report patched"
+    },
+    {
+      "title": "Trigger a manual run to validate",
+      "why": "Do not wait for the next minute when testing.",
+      "commands": [
+        "kubectl create job report-manual --from=cronjob/report",
+        "kubectl wait --for=condition=complete job/report-manual --timeout=60s"
+      ],
+      "expect": "condition met"
+    }
+  ],
+  "hints": [
+    "kubectl get cronjob shows the SUSPEND column."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Check SUSPEND, unsuspend, and validate with kubectl create job --from=cronjob/NAME."
+    ],
+    "inefficientApproaches": [
+      "Recreate the CronJob with a different schedule."
+    ],
+    "rootCause": "spec.suspend is true, so the CronJob controller creates no Jobs."
+  },
+  "solutionAnalysis": {
+    "optimized": "Check SUSPEND, unsuspend, and validate with kubectl create job --from=cronjob/NAME.",
+    "optimizedWhy": "One field is the cause, and a manual trigger tests the Job template immediately.",
+    "unoptimized": "Recreate the CronJob with a different schedule.",
+    "unoptimizedWhy": "The schedule was fine; this loses history and does not address the real cause."
+  },
+  "solutions": [
+    "Root cause: spec.suspend is true, so the CronJob controller creates no Jobs.",
+    "Correct approach: Check SUSPEND, unsuspend, and validate with kubectl create job --from=cronjob/NAME."
+  ],
+  "fixCommands": [
+    "kubectl patch cronjob report -p '{\"spec\":{\"suspend\":false}}'"
+  ],
+  "verifyCommands": [
+    "kubectl create job report-manual --from=cronjob/report",
+    "kubectl wait --for=condition=complete job/report-manual --timeout=60s",
+    "kubectl logs job/report-manual"
+  ],
+  "interviewAnswer": "CronJobs can be suspended, and missed schedules while suspended are not replayed beyond startingDeadlineSeconds rules. I check SUSPEND and LAST SCHEDULE, unsuspend, and test with a manual Job.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl get cronjob report   # expect: False"
+  ],
+  "brokenStateVerification": [
+    "kubectl get cronjob report   # expect: True"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get cronjob report"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 3,
+    "broken": {
+      "command": "kubectl get cronjob report",
+      "contains": "True"
+    },
+    "fixed": {
+      "command": "kubectl get cronjob report",
+      "contains": "False"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "ckad": "Application Design and Build",
+    "cka": "Troubleshooting"
+  }
+}

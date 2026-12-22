@@ -1,0 +1,124 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-liveness-dependency",
+  "version": "1.0.0",
+  "title": "Why can a liveness probe that checks a downstream dependency make an outage worse?",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "If a shared dependency fails, every application replica may fail liveness and restart even though its process is functioning. Restarts amplify connection churn, erase useful in-memory state, and reduce capacity during recovery. Liveness should generally test whether the process can make progress; readiness can represent whether the instance should receive traffic, with careful design for dependency failures.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "ckad"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Ask whether restarting this process can repair the dependency; if not, liveness is testing the wrong condition.",
+    "Look for events `Liveness probe failed` appearing on all replicas at the same time.",
+    "Move dependency checks to readiness, which removes a Pod from Service endpoints without restarting it.",
+    "Use `startupProbe` for slow starts instead of long `initialDelaySeconds` on liveness."
+  ],
+  "solutions": [
+    "Use bounded timeouts and separate startup, readiness, and liveness semantics; avoid synchronized restart cascades."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "ckad": "Application Observability and Maintenance"
+  },
+  "solutionAnalysis": {
+    "optimized": "Use bounded timeouts and separate startup, readiness, and liveness semantics; avoid synchronized restart cascades.",
+    "optimizedWhy": "Separating process health (liveness), startup (startupProbe) and traffic eligibility (readiness) means a dependency outage removes endpoints without a synchronized restart cascade.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "A dependency-coupled liveness probe converts any shared outage into restarts across all replicas, which adds load, loses state and delays recovery."
+  },
+  "deepDive": [
+    "A liveness probe answers one question for the kubelet: should this container be killed and restarted? That is only the right answer when the process is stuck in a state it cannot leave on its own (deadlock, infinite loop, corrupted internal state). Restarting does not repair anything outside the container. A database, cache or upstream API being down is not fixed by restarting every client.",
+    "If liveness checks a shared dependency, an outage of that dependency makes all replicas fail liveness at the same time. The kubelet restarts all of them, in-memory caches and connection pools are lost, startup load hits the failing dependency harder (a thundering herd), capacity drops to zero while Pods restart, and the back-off makes recovery slower even after the dependency returns. A minor database blip becomes a complete outage and often extends it by minutes.",
+    "Use each probe for its own purpose. `startupProbe` gives slow-starting apps time without letting liveness kill them (liveness and readiness are disabled until it succeeds). `readinessProbe` decides whether the Pod receives traffic; it may reasonably include dependency checks, so a failing replica is removed from the Service without being restarted, though if all replicas are unready a dependency outage still causes full unavailability, which may be correct behavior. `livenessProbe` should be cheap, local and conservative: check that the process can respond, such as an in-process `/healthz` that does not call outside services.",
+    "Tune with care: `timeoutSeconds`, `periodSeconds`, `failureThreshold` (restart after `failureThreshold` consecutive failures), and `initialDelaySeconds` or startup probes. Avoid exec probes that spawn heavy processes. If you do not know what liveness should check, it is safer to have none than a harmful one."
+  ],
+  "walkthrough": [
+    {
+      "title": "Deploy an app whose liveness depends on a 'dependency'",
+      "why": "A ConfigMap file stands in for dependency health, so one command flips the state for every replica.",
+      "commands": [
+        "kubectl -n kl-lab delete deployment coupled --ignore-not-found",
+        "kubectl -n kl-lab create configmap dep --from-literal=up=1",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: coupled}\nspec:\n  replicas: 3\n  selector: {matchLabels: {app: coupled}}\n  template:\n    metadata: {labels: {app: coupled}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      volumes: [{name: dep, configMap: {name: dep}}]\n      containers:\n      - name: app\n        image: busybox:1.36\n        command: [sh, -c, 'echo started; sleep 3600']\n        volumeMounts: [{name: dep, mountPath: /dep}]\n        livenessProbe:\n          exec: {command: [sh, -c, 'grep -q 1 /dep/up']}\n          periodSeconds: 3\n          failureThreshold: 2\nEOF",
+        "kubectl -n kl-lab rollout status deployment/coupled --timeout=90s"
+      ],
+      "expect": "Three Pods Running, RESTARTS 0."
+    },
+    {
+      "title": "Simulate the dependency outage",
+      "why": "One change affects every replica at the same moment.",
+      "commands": [
+        "kubectl -n kl-lab patch configmap dep --type merge -p '{\"data\":{\"up\":\"0\"}}'",
+        "sleep 90",
+        "kubectl -n kl-lab get pods -l app=coupled"
+      ],
+      "expect": "After the kubelet syncs the ConfigMap, all three Pods fail liveness together and restart repeatedly: RESTARTS increments on every replica."
+    },
+    {
+      "title": "Read the evidence",
+      "why": "Events show Liveness probe failures on all Pods at the same time.",
+      "commands": [
+        "kubectl -n kl-lab get events --sort-by=.lastTimestamp | grep -i -E 'Unhealthy|Killing' | tail -6"
+      ],
+      "expect": "`Liveness probe failed` and `Container app failed liveness probe, will be restarted` for several Pods in the same period."
+    },
+    {
+      "title": "Fix the probe design",
+      "why": "Liveness checks the process itself; dependency state goes to readiness.",
+      "commands": [
+        "kubectl -n kl-lab patch deployment coupled --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/livenessProbe\",\"value\":{\"exec\":{\"command\":[\"true\"]},\"periodSeconds\":10}},{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/readinessProbe\",\"value\":{\"exec\":{\"command\":[\"sh\",\"-c\",\"grep -q 1 /dep/up\"]},\"periodSeconds\":3}}]'",
+        "kubectl -n kl-lab rollout status deployment/coupled --timeout=90s || true",
+        "kubectl -n kl-lab get pods -l app=coupled"
+      ],
+      "expect": "While the dependency is down the Pods are not Ready (removed from traffic) but they are not restarted. When the dependency returns they become Ready without churn."
+    },
+    {
+      "title": "Recover the dependency and clean up",
+      "why": "Without liveness churn, recovery is immediate.",
+      "commands": [
+        "kubectl -n kl-lab patch configmap dep --type merge -p '{\"data\":{\"up\":\"1\"}}'",
+        "sleep 70",
+        "kubectl -n kl-lab get pods -l app=coupled",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Pods become Ready on their own with RESTARTS unchanged."
+    }
+  ],
+  "interviewAnswer": "A liveness probe tells the kubelet to kill and restart the container, which only helps if the process is stuck. If it calls a shared dependency, an outage fails liveness on every replica at once; the restarts lose caches and connections, stampede the dependency on recovery, and drop capacity to zero, turning a partial outage into a full one. I use a cheap local liveness check, a startupProbe for slow starts, and readiness for dependency health so replicas are removed from traffic without being restarted, with timeouts, thresholds and period sized for normal behavior. If I cannot define a meaningful liveness check I prefer none.",
+  "commonMistakes": [
+    "Making liveness and readiness the same endpoint that checks the database.",
+    "Setting tiny timeouts and thresholds, so normal latency spikes restart healthy Pods.",
+    "Using a liveness probe to restart an app that is merely slow to start rather than adding a startup probe.",
+    "Making the probe endpoint call other services synchronously.",
+    "Treating restarts as a harmless self-healing action while an upstream outage is ongoing."
+  ],
+  "followUps": [
+    "What exactly does `startupProbe` suppress and when does it stop running?",
+    "Why can readiness checks on dependencies still cause an outage, and how do you design around it?",
+    "How do `failureThreshold`, `periodSeconds` and `timeoutSeconds` combine to the time to restart?",
+    "What are readiness gates and when are they used?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

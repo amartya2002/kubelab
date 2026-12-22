@@ -1,0 +1,103 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-tf-count-for-each-lifecycle",
+  "version": "1.1.0",
+  "title": "count vs for_each and lifecycle rules: prevent surprise destroys",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Why can removing an item from a list recreate many resources with count? When do you use for_each, create_before_destroy, prevent_destroy and ignore_changes?",
+  "collections": [
+    "devops-terraform",
+    "interview"
+  ],
+  "tags": [
+    "for_each",
+    "lifecycle",
+    "terraform"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Explains index shift.",
+      "Gives uses of each lifecycle option.",
+      "Knows prevent_destroy limits."
+    ],
+    "inefficientApproaches": [
+      "Using count over a list of unique objects."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Explains index shift.\nGives uses of each lifecycle option.\nKnows prevent_destroy limits.",
+    "optimizedWhy": "count addresses resources by index (aws_instance.web[2]); removing an element shifts the indexes and Terraform destroys/recreates everything after it. for_each keys resources by a stable string (map key or set element) so adding/removing one entry only affects that entry. lifecycle: create_before_destroy builds the replacement first (zero-downtime swaps, needs unique names), prevent_destroy errors on plans that would destroy (guard databases), ignore_changes ignores attributes changed outside Terraform (autoscaling desired_count, tags added by other tools), replace_triggered_by and precondition/postcondition validate or force replacement.",
+    "unoptimized": "Using count over a list of unique objects.",
+    "unoptimizedWhy": "List order changes cause destructive plans."
+  },
+  "solutions": [
+    "count addresses resources by index (aws_instance.web[2]); removing an element shifts the indexes and Terraform destroys/recreates everything after it. for_each keys resources by a stable string (map key or set element) so adding/removing one entry only affects that entry. lifecycle: create_before_destroy builds the replacement first (zero-downtime swaps, needs unique names), prevent_destroy errors on plans that would destroy (guard databases), ignore_changes ignores attributes changed outside Terraform (autoscaling desired_count, tags added by other tools), replace_triggered_by and precondition/postcondition validate or force replacement."
+  ],
+  "interviewAnswer": "count addresses resources by index (aws_instance.web[2]); removing an element shifts the indexes and Terraform destroys/recreates everything after it. for_each keys resources by a stable string (map key or set element) so adding/removing one entry only affects that entry. lifecycle: create_before_destroy builds the replacement first (zero-downtime swaps, needs unique names), prevent_destroy errors on plans that would destroy (guard databases), ignore_changes ignores attributes changed outside Terraform (autoscaling desired_count, tags added by other tools), replace_triggered_by and precondition/postcondition validate or force replacement.",
+  "deepDive": [
+    "Use count for a simple on/off switch (count = var.enabled ? 1 : 0). Use for_each with toset() or maps for collections. for_each keys must be known at plan time.",
+    "Refactoring from count to for_each requires moved blocks (or state mv) to avoid destroy.",
+    "prevent_destroy is not a security control: removing the lifecycle block and applying still destroys; combine with backend permissions, deletion protection on the resource, and policy as code."
+  ],
+  "followUps": [
+    "How do you migrate count to for_each safely?",
+    "What happens with create_before_destroy and unique-name resources?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "See the index shift",
+      "why": "Create three resources with count, drop the first.",
+      "commands": [
+        "mkdir -p /tmp/kl-tf2 && cd /tmp/kl-tf2",
+        "printf 'variable \"names\" {\n  type    = list(string)\n  default = [\"a\",\"b\",\"c\"]\n}\\nresource \"terraform_data\" \"x\" {\\n  count = length(var.names)\\n  input = var.names[count.index]\\n}\\n' > main.tf",
+        "terraform init -no-color >/dev/null && terraform apply -auto-approve -no-color | tail -1",
+        "terraform plan -no-color -var='names=[\"b\",\"c\"]' | grep -E 'Plan:|must be replaced|will be destroyed|will be updated'"
+      ],
+      "expect": "Plan: 0 to add, 2 to change, 1 to destroy: b and c are rewritten because their indexes moved, not because they changed"
+    },
+    {
+      "title": "Same with for_each",
+      "why": "Only the removed key goes away.",
+      "commands": [
+        "printf 'variable \"names\" {\n  type    = list(string)\n  default = [\"a\",\"b\",\"c\"]\n}\\nresource \"terraform_data\" \"y\" {\\n  for_each = toset(var.names)\\n  input    = each.key\\n}\\n' > main.tf",
+        "terraform apply -auto-approve -no-color | tail -1",
+        "terraform plan -no-color -var='names=[\"b\",\"c\"]' | grep -E 'Plan:'"
+      ],
+      "expect": "Plan: 0 to add, 0 to change, 1 to destroy"
+    }
+  ],
+  "setupCommands": [
+    "mkdir -p /tmp/kl-tf2 && cd /tmp/kl-tf2",
+    "printf 'variable \"names\" {\n  type    = list(string)\n  default = [\"a\",\"b\",\"c\"]\n}\\nresource \"terraform_data\" \"x\" {\\n  count = length(var.names)\\n  input = var.names[count.index]\\n}\\n' > main.tf",
+    "terraform init -no-color >/dev/null && terraform apply -auto-approve -no-color | tail -1",
+    "terraform plan -no-color -var='names=[\"b\",\"c\"]' | grep -E 'Plan:|must be replaced|will be destroyed|will be updated'",
+    "printf 'variable \"names\" {\n  type    = list(string)\n  default = [\"a\",\"b\",\"c\"]\n}\\nresource \"terraform_data\" \"y\" {\\n  for_each = toset(var.names)\\n  input    = each.key\\n}\\n' > main.tf",
+    "terraform apply -auto-approve -no-color | tail -1",
+    "terraform plan -no-color -var='names=[\"b\",\"c\"]' | grep -E 'Plan:'"
+  ],
+  "reproductionSteps": [
+    "See the index shift: `mkdir -p /tmp/kl-tf2 && cd /tmp/kl-tf2`",
+    "Same with for_each: `printf 'variable \"names\" {\n  type    = list(string)\n  default = [\"a\",\"b\",\"c\"]\n}\\nresource \"terraform_data\" \"y\" {\\n  for_each = toset(var.names)\\n  input    = each.key\\n}\\n' > main.tf`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "cd /tmp/kl-tf2 && terraform destroy -auto-approve -no-color",
+      "rm -rf /tmp/kl-tf2"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  }
+}

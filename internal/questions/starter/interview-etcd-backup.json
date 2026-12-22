@@ -1,0 +1,126 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-etcd-backup",
+  "version": "1.0.0",
+  "title": "What must a reliable etcd backup and restore plan account for?",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "A backup must be a consistent snapshot created through a supported procedure, stored securely off-cluster, and tested by restoring into an isolated environment. Protect encryption keys and certificate material needed for recovery, record Kubernetes/etcd compatibility, and define recovery point and recovery time objectives. A file existing on disk is not proof that restore works. Managed control planes may require provider-specific backup mechanisms.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Ask when the last successful restore drill happened, not only when the last backup ran.",
+    "Use `etcdctl snapshot save` with the right endpoint and certificates, then `etcdutl snapshot status` to validate the file.",
+    "Backups include all Secrets, so encrypt them, store them off-cluster and restrict access.",
+    "If Secrets are encrypted at rest, back up the encryption keys and PKI too; and remember persistent volumes are not in etcd."
+  ],
+  "solutions": [
+    "Automate monitored backups, protect them from cluster compromise, document version and key requirements, and regularly test restore and control-plane recovery."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Cluster Architecture, Installation & Configuration"
+  },
+  "solutionAnalysis": {
+    "optimized": "Automate monitored backups, protect them from cluster compromise, document version and key requirements, and regularly test restore and control-plane recovery.",
+    "optimizedWhy": "Validated, encrypted, off-cluster snapshots plus tested restores and preserved key material give a recovery path whose recovery time you have actually measured.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Untested or same-node backups, or file copies of a live data directory, produce an unrecoverable result at the moment you need it."
+  },
+  "deepDive": [
+    "etcd holds the entire cluster state: every object, Secret, RBAC rule and lease. Losing it without a backup means rebuilding the cluster and redeploying workloads from scratch. A backup is a point-in-time snapshot taken with `etcdctl snapshot save` (or a managed provider's mechanism), not a copy of the data directory of a running member, which can be inconsistent.",
+    "A backup plan has five parts. (1) Consistency: use `etcdctl snapshot save` against a healthy member with the right endpoint and TLS certificates, then validate with `etcdutl snapshot status`. (2) Frequency and retention based on RPO (how much state loss is acceptable, for example 15 minutes) and RTO (how fast you must recover). (3) Off-cluster, access-controlled storage, since backups contain all Secrets; encrypt them and keep them away from an attacker who controls the cluster. (4) Keys and certificates: if the API server encrypts Secrets at rest (EncryptionConfiguration), the snapshot is useless without the encryption keys; keep PKI material (`/etc/kubernetes/pki`) backed up too. (5) A tested restore.",
+    "Restore with kubeadm style clusters means stopping the API server and etcd, restoring the snapshot into a new data directory with `etcdutl snapshot restore --data-dir`, pointing the etcd static Pod to it and restarting. For multi-member etcd, every member restores from the same snapshot with new cluster membership flags. Applications' persistent data (volumes) is not in etcd, so you also need volume snapshots (CSI VolumeSnapshots, Velero).",
+    "On managed control planes (EKS, GKE, AKS) you cannot reach etcd. The provider backs up etcd, and you protect your own state with GitOps manifests, Velero for resources and volumes, and exported configuration. The honest question to ask is: when did we last restore?"
+  ],
+  "walkthrough": [
+    {
+      "title": "Locate etcd and its client certificates (kubeadm-style control plane)",
+      "why": "You need the endpoint and TLS files that etcd expects. They are in the static Pod manifest.",
+      "commands": [
+        "sudo grep -E 'listen-client-urls|--cert-file|--key-file|--trusted-ca-file' /etc/kubernetes/manifests/etcd.yaml",
+        "sudo ls /etc/kubernetes/pki/etcd"
+      ],
+      "expect": "https://127.0.0.1:2379 and the paths ca.crt, server.crt and server.key."
+    },
+    {
+      "title": "Take a snapshot",
+      "why": "The snapshot command produces a consistent view of the keyspace.",
+      "commands": [
+        "sudo ETCDCTL_API=3 etcdctl snapshot save /var/backups/etcd-$(date +%F-%H%M).db --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key"
+      ],
+      "expect": "`Snapshot saved at /var/backups/etcd-....db`."
+    },
+    {
+      "title": "Verify the snapshot is valid",
+      "why": "A file existing is not evidence. Status checks the hash, revision and size.",
+      "commands": [
+        "sudo etcdutl snapshot status /var/backups/etcd-*.db -w table"
+      ],
+      "expect": "A table with HASH, REVISION, TOTAL KEYS and TOTAL SIZE. A zero-key snapshot is a failed backup."
+    },
+    {
+      "title": "Move it off the node and protect it",
+      "why": "Backups on the same disk die with the node; they also contain Secrets.",
+      "commands": [
+        "sudo chmod 600 /var/backups/etcd-*.db",
+        "aws s3 cp /var/backups/etcd-*.db s3://<bucket>/etcd/ --sse aws:kms   # example: encrypted object storage"
+      ],
+      "expect": "The object is stored in a bucket with restricted access and versioning."
+    },
+    {
+      "title": "Practice a restore in an isolated place",
+      "why": "Restore into a new directory so you do not touch the live etcd.",
+      "commands": [
+        "sudo etcdutl snapshot restore /var/backups/etcd-<timestamp>.db --data-dir /tmp/etcd-restore-test",
+        "sudo ls /tmp/etcd-restore-test/member"
+      ],
+      "expect": "A `member` directory with snap and wal. A drill on a scratch cluster should then start etcd on it and read keys."
+    },
+    {
+      "title": "Clean up the test restore and schedule the real thing",
+      "why": "Automation and monitoring turn a one-off command into a plan.",
+      "commands": [
+        "sudo rm -rf /tmp/etcd-restore-test",
+        "# example: CronJob or systemd timer running the snapshot command, plus an alert if the newest backup is older than the RPO"
+      ],
+      "expect": "A recurring job with a metric or alert for backup age and restore-test success."
+    }
+  ],
+  "interviewAnswer": "A reliable plan uses supported snapshots, not file copies, taken on a schedule driven by the recovery point objective, validated with etcdutl snapshot status, and stored encrypted and off-cluster because they contain every Secret. I also back up the PKI and any encryption-at-rest keys, since the snapshot is unusable without them, and record the Kubernetes and etcd versions. Most importantly I run restore drills in an isolated environment and measure recovery time, plus I protect application data separately with volume snapshots or Velero. On managed control planes I rely on the provider for etcd and on GitOps and Velero for my own state.",
+  "commonMistakes": [
+    "Copying the etcd data directory of a running member and calling it a backup.",
+    "Keeping backups only on the control-plane node's disk.",
+    "Never testing a restore, so the first attempt happens during an outage.",
+    "Backing up etcd but not the encryption keys or the PKI needed to use it.",
+    "Believing etcd backups cover application data stored on PersistentVolumes."
+  ],
+  "followUps": [
+    "What are RPO and RTO and how do they set the backup interval?",
+    "How do you restore a multi-member etcd cluster from one snapshot?",
+    "What does EKS, GKE or AKS back up for you and what must you still protect yourself?",
+    "How would Velero and GitOps complement an etcd backup?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

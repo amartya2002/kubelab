@@ -1,0 +1,78 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-linux-signals-processes-zombies",
+  "version": "1.1.0",
+  "title": "Processes, signals and zombies: SIGTERM vs SIGKILL, orphan and zombie processes",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "What is the difference between SIGTERM, SIGKILL and SIGINT, what is a zombie process, and why do zombies accumulate in containers?",
+  "collections": [
+    "devops-docker",
+    "devops-linux",
+    "interview"
+  ],
+  "tags": [
+    "linux",
+    "processes",
+    "signals"
+  ],
+  "estimatedMinutes": 10,
+  "points": 100,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Distinguishes catchable vs uncatchable signals.",
+      "Defines zombie vs orphan correctly.",
+      "Mentions PID 1 reaping in containers."
+    ],
+    "inefficientApproaches": [
+      "Always using kill -9."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Distinguishes catchable vs uncatchable signals.\nDefines zombie vs orphan correctly.\nMentions PID 1 reaping in containers.",
+    "optimizedWhy": "SIGTERM (15) politely asks a process to terminate and can be caught for cleanup; SIGINT (2) is Ctrl-C; SIGKILL (9) cannot be caught or ignored and the kernel terminates the process immediately (no cleanup). A zombie is a terminated child whose parent has not yet called wait(), so its exit status entry remains in the process table; it uses no CPU/memory but holds a PID. An orphan (parent died) is re-parented to PID 1 which reaps it. In containers, if PID 1 is an application that never reaps children, zombies accumulate; use an init (tini, docker --init, Kubernetes shareProcessNamespace with pause, or dumb-init).",
+    "unoptimized": "Always using kill -9.",
+    "unoptimizedWhy": "Skips cleanup: data may be corrupted and locks left behind."
+  },
+  "solutions": [
+    "SIGTERM (15) politely asks a process to terminate and can be caught for cleanup; SIGINT (2) is Ctrl-C; SIGKILL (9) cannot be caught or ignored and the kernel terminates the process immediately (no cleanup). A zombie is a terminated child whose parent has not yet called wait(), so its exit status entry remains in the process table; it uses no CPU/memory but holds a PID. An orphan (parent died) is re-parented to PID 1 which reaps it. In containers, if PID 1 is an application that never reaps children, zombies accumulate; use an init (tini, docker --init, Kubernetes shareProcessNamespace with pause, or dumb-init)."
+  ],
+  "interviewAnswer": "SIGTERM (15) politely asks a process to terminate and can be caught for cleanup; SIGINT (2) is Ctrl-C; SIGKILL (9) cannot be caught or ignored and the kernel terminates the process immediately (no cleanup). A zombie is a terminated child whose parent has not yet called wait(), so its exit status entry remains in the process table; it uses no CPU/memory but holds a PID. An orphan (parent died) is re-parented to PID 1 which reaps it. In containers, if PID 1 is an application that never reaps children, zombies accumulate; use an init (tini, docker --init, Kubernetes shareProcessNamespace with pause, or dumb-init).",
+  "deepDive": [
+    "You cannot kill a zombie with kill -9; fix the parent (make it wait on children) or terminate the parent so init adopts and reaps them.",
+    "Graceful shutdown: handle SIGTERM, stop accepting new work, drain in-flight requests, close connections, exit 0 before the grace period ends; Kubernetes sends SIGTERM then SIGKILL after terminationGracePeriodSeconds.",
+    "Uninterruptible sleep (D) processes ignore signals until the IO completes, which is why a hung NFS mount can make processes unkillable."
+  ],
+  "followUps": [
+    "Why does docker stop sometimes take 10 seconds?",
+    "What does SIGHUP typically do?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Create and observe a zombie",
+      "why": "Parent that does not wait.",
+      "commands": [
+        "python3 - <<'EOF'\nimport os, time\npid = os.fork()\nif pid == 0:\n    os._exit(0)\nprint('child', pid)\ntime.sleep(3)\nEOF",
+        "ps -eo pid,ppid,stat,comm | awk '$3 ~ /Z/' | head -3 || true"
+      ],
+      "expect": "The child shows state Z while the parent sleeps (run the ps in another terminal during the sleep)"
+    }
+  ],
+  "setupCommands": [
+    "python3 - <<'EOF'\nimport os, time\npid = os.fork()\nif pid == 0:\n    os._exit(0)\nprint('child', pid)\ntime.sleep(3)\nEOF",
+    "ps -eo pid,ppid,stat,comm | awk '$3 ~ /Z/' | head -3 || true"
+  ],
+  "reproductionSteps": [
+    "Create and observe a zombie: `python3 - <<'EOF'\nimport os, time\npid = os.fork()\nif pid == 0:\n    os._exit(0)\nprint('child', pid)\ntime.sleep(3)\nEOF`"
+  ]
+}

@@ -1,0 +1,201 @@
+{
+  "schemaVersion": "1.0.0",
+  "version": "1.0.0",
+  "type": "troubleshooting",
+  "collections": [
+    "http-errors-502-503-504",
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "networking",
+    "services",
+    "troubleshooting",
+    "504"
+  ],
+  "points": 100,
+  "id": "http-504-slow-upstream-timeout",
+  "title": "Slow upstream exceeds the client request deadline",
+  "difficulty": "advanced",
+  "estimatedMinutes": 30,
+  "description": "The upstream application eventually returns a successful response, but it takes longer than the client deadline. Separate application latency from connection failures and gateway timeout configuration. This exercise demonstrates a client timeout; it does not claim a particular HTTP 504 without a configured proxy with a known timeout.",
+  "objectives": [
+    "Measure upstream response time and distinguish latency from routing failure.",
+    "Compare application latency with client and proxy deadlines.",
+    "Choose an appropriate timeout or reduce upstream work without masking service degradation."
+  ],
+  "prerequisites": [
+    "A disposable cluster with access to pull python:3.12-alpine.",
+    "A client Pod or kubectl port-forward for repeatable timing.",
+    "An HTTP gateway is optional; status codes depend on its implementation and timeout configuration."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"python:3.12-alpine\",\"ports\":[{\"name\":\"http\",\"containerPort\":8080}],\"command\":[\"python\",\"-c\"],\"args\":[\"import time; from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer; H=type(\\\"H\\\",(BaseHTTPRequestHandler,),{\\\"do_GET\\\":lambda s:(time.sleep(6),s.send_response(200),s.end_headers(),s.wfile.write(b\\\"slow response\\\\n\\\"))}); ThreadingHTTPServer((\\\"0.0.0.0\\\",8080),H).serve_forever()\"]}],\"terminationGracePeriodSeconds\":1}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"selector\":{\"app\":\"web\"},\"ports\":[{\"name\":\"http\",\"port\":80,\"targetPort\":8080}]}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl get endpointslices -l kubernetes.io/service-name=web -o yaml",
+    "kubectl run probe --rm -i --restart=Never --image=curlimages/curl:8.12.1 -- curl -sS -w \"\\nstatus=%{http_code} total=%{time_total}s\\n\" --max-time 10 http://web:80/",
+    "kubectl logs deploy/web"
+  ],
+  "healthyStateChecks": [
+    "Service has a ready endpoint on port 8080.",
+    "A request with a deadline greater than six seconds completes successfully in about six seconds."
+  ],
+  "brokenStateVerification": [
+    "A request with a two-second client deadline times out.",
+    "A request with a ten-second deadline eventually returns HTTP 200.",
+    "No HTTP 504 is claimed unless a specific gateway with a shorter timeout is installed and tested."
+  ],
+  "expectedSymptoms": [
+    "EndpointSlice and DNS are correct.",
+    "Long-deadline requests succeed but have high measured latency.",
+    "Short-deadline clients time out; a gateway may return its configured timeout response."
+  ],
+  "hints": [
+    "Measure first.",
+    "List each timeout.",
+    "Raise deliberately."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Verify DNS, Service endpoint, and direct upstream connectivity.",
+      "Measure latency with a deadline longer than the application delay.",
+      "Compare client, gateway, and upstream timeout settings.",
+      "Reduce application latency or set a documented gateway deadline appropriate to the request SLO; retain bounded client timeouts."
+    ],
+    "alternativeSolutions": [
+      "For a real application, profile dependencies and remove the slow operation rather than merely increasing timeouts.",
+      "If long operations are expected, redesign as asynchronous work and return a job identifier."
+    ],
+    "inefficientApproaches": [
+      "Increasing every timeout without identifying the slow dependency.",
+      "Retrying aggressively and amplifying load on the slow upstream.",
+      "Calling the result HTTP 504 without reproducing it through a specific gateway configuration."
+    ],
+    "rootCause": "The application deliberately waits six seconds before responding. Requests with shorter deadlines expire even though the Service route works and the upstream eventually responds."
+  },
+  "validation": {
+    "mode": "manual",
+    "checks": [
+      "A 2-second client deadline expires and a 10-second deadline completes successfully.",
+      "The answer records actual timing and the exact layer whose deadline was reached.",
+      "If testing an HTTP 504, name and configure the gateway and verify its observed response."
+    ],
+    "automated": false
+  },
+  "cleanup": {
+    "mode": "delete-lab-session",
+    "instructions": "Delete the KubeLab lab session to remove the scenario namespace.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "contentStatus": "draft-unverified",
+  "solutions": [
+    "Efficient approach: Verify DNS, Service endpoint, and direct upstream connectivity. Measure latency with a deadline longer than the application delay. Compare client, gateway, and upstream timeout settings. Reduce application latency or set a documented gateway deadline appropriate to the request SLO; retain bounded client timeouts.",
+    "Root cause: The application deliberately waits six seconds before responding. Requests with shorter deadlines expire even though the Service route works and the upstream eventually responds.",
+    "Alternative valid solutions: For a real application, profile dependencies and remove the slow operation rather than merely increasing timeouts. If long operations are expected, redesign as asynchronous work and return a job identifier.",
+    "Inefficient approaches to avoid: Increasing every timeout without identifying the slow dependency. Retrying aggressively and amplifying load on the slow upstream. Calling the result HTTP 504 without reproducing it through a specific gateway configuration."
+  ],
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Services and Networking"
+  },
+  "reproductionSteps": [
+    "Create an isolated namespace: kubectl create namespace kl-question-lab",
+    "Save each setup manifest shown below into one file named scenario.yaml, separated by a line containing --- .",
+    "Apply the broken scenario: kubectl apply --namespace kl-question-lab --filename scenario.yaml",
+    "Wait for workloads: kubectl --namespace kl-question-lab get pods --watch",
+    "Run the verification commands below to confirm the stated failure before changing resources."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Verify DNS, Service endpoint, and direct upstream connectivity.\nMeasure latency with a deadline longer than the application delay.\nCompare client, gateway, and upstream timeout settings.\nReduce application latency or set a documented gateway deadline appropriate to the request SLO; retain bounded client timeouts.",
+    "optimizedWhy": "Measured, hop-aware timeout changes plus latency fixes remove 504s.",
+    "unoptimized": "Increasing every timeout without identifying the slow dependency.\nRetrying aggressively and amplifying load on the slow upstream.\nCalling the result HTTP 504 without reproducing it through a specific gateway configuration.",
+    "unoptimizedWhy": "Blindly raising timeouts hides a slow dependency."
+  },
+  "deepDive": [
+    "A 504 means a proxy waited for the upstream longer than its timeout, even though the upstream eventually responds. ingress-nginx defaults to `proxy-read-timeout: 60s`; client libraries and load balancers have their own (ALB idle 60s). Each hop's timeout must exceed the slowest legitimate response, and slow responses should be fixed or made asynchronous.",
+    "Measure the upstream latency directly (curl with timing from a Pod), compare with each timeout in the chain (client, LB, ingress, app server), then adjust the right one (annotation `nginx.ingress.kubernetes.io/proxy-read-timeout`), or reduce latency, add caching, or move work to a queue.",
+    "Raising timeouts only hides slowness; set them deliberately."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Use curl's --max-time to model a client deadline against a response slower than it (this lab uses a fast server and a tiny deadline).",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment slow --image=hashicorp/http-echo:1.0 -- /http-echo -text=ok -listen=:5678",
+        "kubectl -n kl-lab rollout status deployment/slow --timeout=90s",
+        "kubectl -n kl-lab expose deployment slow --port=80 --target-port=5678",
+        "kubectl -n kl-lab run probe --image=curlimages/curl:8.10.1 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/probe --timeout=90s"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab exec probe -- curl -s -o /dev/null -w 'total=%{time_total} code=%{http_code}\\n' http://slow/",
+        "kubectl -n kl-lab exec probe -- curl -s --max-time 0.001 -o /dev/null -w 'code=%{http_code}\\n' http://slow/; echo rc=$?"
+      ],
+      "expect": "Normal request succeeds; with a deadline shorter than the latency curl times out (rc 28)."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab exec probe -- curl -s -o /dev/null -w 'connect=%{time_connect} ttfb=%{time_starttransfer} total=%{time_total}\\n' http://slow/",
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=slow -o jsonpath='{.items[0].endpoints[0].addresses[0]}{\"\\n\"}'"
+      ],
+      "expect": "Timing breakdown identifies where time goes (connect vs first byte vs total)."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "# Ingress: kubectl annotate ingress <name> nginx.ingress.kubernetes.io/proxy-read-timeout=120 --overwrite",
+        "# Better: reduce upstream latency, cache, or make the work asynchronous"
+      ],
+      "expect": "A timeout above the legitimate worst case, plus a plan to fix the latency."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab exec probe -- curl -s --max-time 5 -o /dev/null -w 'code=%{http_code} total=%{time_total}\\n' http://slow/"
+      ],
+      "expect": "Within the deadline: `code=200`."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "A 504 is a proxy timing out before the upstream finishes. I measure upstream latency directly with timing, compare it with every timeout in the chain (client, load balancer, ingress, app server), then raise the right timeout deliberately and fix the latency by optimizing, caching or moving work to an asynchronous flow, verifying with timed requests.",
+  "commonMistakes": [
+    "Raising all timeouts.",
+    "Ignoring the slow query.",
+    "Different timeouts per hop unknown."
+  ],
+  "followUps": [
+    "Async patterns?",
+    "Retries and idempotency?",
+    "ALB idle timeout?"
+  ]
+}

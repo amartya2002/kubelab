@@ -1,0 +1,158 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-configmap-immutable-update",
+  "version": "1.1.0",
+  "title": "ConfigMap update rejected: immutable ConfigMap",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A ConfigMap was created with immutable: true. Updating it fails, and you must roll config safely.",
+  "collections": [
+    "ckad",
+    "interview"
+  ],
+  "tags": [
+    "configmap",
+    "immutable",
+    "kubernetes"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\",\"metadata\":{\"name\":\"app-config\"},\"immutable\":true,\"data\":{\"mode\":\"v1\"}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"app\",\"labels\":{\"app\":\"app\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"app\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"app\"}},\"spec\":{\"containers\":[{\"name\":\"app\",\"image\":\"busybox:1.36\",\"envFrom\":[{\"configMapRef\":{\"name\":\"app-config\"}}],\"command\":[\"sh\",\"-c\",\"sleep 3600\"]}],\"terminationGracePeriodSeconds\":1}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "kubectl apply/patch fails: field is immutable when `immutable` is set."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~5s, then confirm the broken state: `kubectl patch configmap app-config --type merge -p '{\"data\":{\"mode\":\"v2\"}}' 2>&1`"
+  ],
+  "setupCommands": [
+    "kubectl patch configmap app-config --type merge -p '{\"data\":{\"mode\":\"v2\"}}' 2>&1",
+    "kubectl delete configmap app-config",
+    "kubectl create configmap app-config --from-literal=mode=v2",
+    "kubectl rollout restart deployment/app",
+    "kubectl rollout status deployment/app",
+    "kubectl exec deploy/app -- printenv mode"
+  ],
+  "walkthrough": [
+    {
+      "title": "Try to update",
+      "why": "Immutable ConfigMaps (and Secrets) can only be deleted and recreated.",
+      "commands": [
+        "kubectl patch configmap app-config --type merge -p '{\"data\":{\"mode\":\"v2\"}}' 2>&1"
+      ],
+      "expect": "field is immutable when `immutable` is set"
+    },
+    {
+      "title": "Why use immutable",
+      "why": "Protects against accidental edits and reduces kube-apiserver watch load on large clusters.",
+      "commands": [],
+      "expect": ""
+    },
+    {
+      "title": "Recreate and roll",
+      "why": "Delete, create the new version, then roll the workload. Versioned names (app-config-v2) plus a Deployment edit give atomic, rollback-able config changes.",
+      "commands": [
+        "kubectl delete configmap app-config",
+        "kubectl create configmap app-config --from-literal=mode=v2",
+        "kubectl rollout restart deployment/app",
+        "kubectl rollout status deployment/app"
+      ],
+      "expect": "successfully rolled out"
+    },
+    {
+      "title": "Verify",
+      "why": "The new Pod sees v2.",
+      "commands": [
+        "kubectl exec deploy/app -- printenv mode"
+      ],
+      "expect": "v2"
+    }
+  ],
+  "hints": [
+    "spec fields of Job templates and immutable ConfigMaps share the same pattern: recreate."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Use versioned ConfigMap names (or Kustomize hash suffixes) and update the workload reference to roll out changes."
+    ],
+    "inefficientApproaches": [
+      "Edit etcd or delete the object while Pods still run without a plan."
+    ],
+    "rootCause": "immutable: true makes the ConfigMap data read-only for its lifetime."
+  },
+  "solutionAnalysis": {
+    "optimized": "Use versioned ConfigMap names (or Kustomize hash suffixes) and update the workload reference to roll out changes.",
+    "optimizedWhy": "Config and code change together and roll back together.",
+    "unoptimized": "Edit etcd or delete the object while Pods still run without a plan.",
+    "unoptimizedWhy": "Running Pods that mount the object may fail on restart if it is missing."
+  },
+  "solutions": [
+    "Root cause: immutable: true makes the ConfigMap data read-only for its lifetime.",
+    "Correct approach: Use versioned ConfigMap names (or Kustomize hash suffixes) and update the workload reference to roll out changes."
+  ],
+  "fixCommands": [
+    "kubectl delete configmap app-config",
+    "kubectl create configmap app-config --from-literal=mode=v2",
+    "kubectl rollout restart deployment/app"
+  ],
+  "verifyCommands": [
+    "kubectl rollout status deployment/app",
+    "kubectl exec deploy/app -- printenv mode   # v2"
+  ],
+  "interviewAnswer": "Immutable ConfigMaps cannot change; to update config I create a new versioned ConfigMap and point the workload at it, which also gives a clean rollback.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl exec deploy/app -- printenv mode   # expect: v2"
+  ],
+  "brokenStateVerification": [
+    "kubectl patch configmap app-config --type merge -p '{\"data\":{\"mode\":\"v2\"}}' 2>&1   # expect: immutable"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl exec deploy/app -- printenv mode"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 5,
+    "broken": {
+      "command": "kubectl patch configmap app-config --type merge -p '{\"data\":{\"mode\":\"v2\"}}' 2>&1",
+      "contains": "immutable"
+    },
+    "fixed": {
+      "command": "kubectl exec deploy/app -- printenv mode",
+      "contains": "v2"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "ckad": "Application Environment, Configuration and Security"
+  }
+}

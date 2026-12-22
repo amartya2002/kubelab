@@ -1,0 +1,167 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-networkpolicy-blocks-dns",
+  "version": "1.0.0",
+  "title": "Default-deny egress blocks DNS lookups",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A namespace egress policy allows web traffic but blocks UDP/TCP DNS to CoreDNS, causing service-name lookups to fail. Add a narrowly scoped DNS allowance.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "networkpolicy"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure from the included Kubernetes manifests.",
+    "Use API status, controller events, and kubectl output to find the failing dependency.",
+    "Apply a scoped repair and verify the healthy state."
+  ],
+  "prerequisites": [
+    "A disposable cluster with kubectl access and permission to create namespace-scoped workloads.",
+    "Some image-based cases require outbound registry access."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"client\",\"labels\":{\"app\":\"client\"}},\"spec\":{\"containers\":[{\"name\":\"client\",\"image\":\"busybox:1.36\",\"command\":[\"sh\",\"-c\",\"sleep 3600\"]}]}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"NetworkPolicy\",\"metadata\":{\"name\":\"deny-egress\",\"namespace\":\"default\"},\"spec\":{\"podSelector\":{},\"policyTypes\":[\"Egress\"],\"egress\":[]}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl get networkpolicy -n kl-question-lab -o yaml",
+    "kubectl exec -n kl-question-lab client -- nslookup kubernetes.default.svc.cluster.local"
+  ],
+  "expectedSymptoms": [
+    "Client cannot resolve service names; the selected Pod is isolated for all egress."
+  ],
+  "reproductionSteps": [
+    "Create an isolated namespace: `kubectl create namespace kl-question-lab`",
+    "Download the setup YAML from this question, then apply it: `kubectl apply --namespace kl-question-lab --filename trouble-networkpolicy-blocks-dns.yaml`",
+    "Observe the broken state with the investigation commands shown below.",
+    "Apply the optimized repair, then check the healthy-state conditions.",
+    "Remove the scenario: `kubectl delete namespace kl-question-lab`"
+  ],
+  "hints": [
+    "IP works, names time out.",
+    "Allow UDP and TCP 53 to kube-dns.",
+    "Policies add up."
+  ],
+  "solutions": [
+    "Replace the broad default-deny policy with an intentional policy that permits UDP and TCP 53 to the cluster DNS Pods (and only required application destinations); test name resolution on a policy-enforcing CNI.",
+    "Root cause: A namespace egress policy allows web traffic but blocks UDP/TCP DNS to CoreDNS, causing service-name lookups to fail. Add a narrowly scoped DNS allowance."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Replace the broad default-deny policy with an intentional policy that permits UDP and TCP 53 to the cluster DNS Pods (and only required application destinations); test name resolution on a policy-enforcing CNI.",
+    "optimizedWhy": "A tight DNS allow rule keeps default-deny while restoring name resolution.",
+    "unoptimized": "Disable all NetworkPolicies in the cluster when only DNS egress is missing.",
+    "unoptimizedWhy": "Opening all egress removes the protection the policy was meant to give."
+  },
+  "healthyStateChecks": [
+    "The owning workload reaches its intended Available/Complete state.",
+    "The resource-specific condition described in the scenario is cleared."
+  ],
+  "brokenStateVerification": [
+    "Client cannot resolve service names; the selected Pod is isolated for all egress."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get networkpolicy -n kl-question-lab -o yaml",
+      "kubectl exec -n kl-question-lab client -- nslookup kubernetes.default.svc.cluster.local"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the disposable scenario namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Services and Networking"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A default-deny egress policy blocks everything not explicitly allowed, including DNS to CoreDNS (UDP and TCP 53). Pods can still connect by IP, but name resolution times out, which looks like an application or DNS outage.",
+    "Allow egress to the kube-dns Pods on port 53 narrowly: a `namespaceSelector` on kube-system (label `kubernetes.io/metadata.name: kube-system`) combined with a podSelector for `k8s-app: kube-dns`, protocols UDP and TCP. Test from the affected Pod.",
+    "This requires a CNI that enforces NetworkPolicy; on non-enforcing CNIs the lab will not reproduce."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Egress limited to TCP 80/443 only (needs an enforcing CNI such as Calico or Cilium).",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab run client --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/client --timeout=60s",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: {name: egress-web-only}\nspec:\n  podSelector: {}\n  policyTypes: [Egress]\n  egress:\n  - to: [{ipBlock: {cidr: 0.0.0.0/0}}]\n    ports: [{protocol: TCP, port: 80}, {protocol: TCP, port: 443}]\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab exec client -- nslookup kubernetes.default.svc.cluster.local; echo rc=$?"
+      ],
+      "expect": "Timeout: `connection timed out; no servers could be reached`."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get networkpolicy egress-web-only -o jsonpath='{.spec.egress}{\"\\n\"}'",
+        "kubectl get svc,pods -n kube-system -l k8s-app=kube-dns -o wide | head -4"
+      ],
+      "expect": "Only ports 80/443 allowed; CoreDNS on 53 is not."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: {name: allow-dns}\nspec:\n  podSelector: {}\n  policyTypes: [Egress]\n  egress:\n  - to:\n    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}\n      podSelector: {matchLabels: {k8s-app: kube-dns}}\n    ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]\nEOF"
+      ],
+      "expect": "Policies are additive: DNS is now allowed together with 80/443."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab exec client -- nslookup kubernetes.default.svc.cluster.local"
+      ],
+      "expect": "Resolves."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "Default-deny egress also blocks DNS. I confirm lookups time out while the policy lists no port 53, then add a narrowly scoped egress rule to the kube-dns Pods in kube-system on UDP and TCP 53 (policies are additive) and verify resolution, remembering the CNI must enforce policies.",
+  "commonMistakes": [
+    "Allowing all egress to fix DNS.",
+    "Forgetting TCP 53.",
+    "Selecting the wrong namespace labels."
+  ],
+  "followUps": [
+    "How does NodeLocal DNSCache change the rule?",
+    "How do you test policy drops?",
+    "FQDN policies in Cilium?"
+  ]
+}

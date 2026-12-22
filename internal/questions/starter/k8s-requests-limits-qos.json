@@ -1,0 +1,146 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "k8s-requests-limits-qos",
+  "version": "1.0.0",
+  "title": "Explain Kubernetes QoS classes and eviction order",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "What are Guaranteed, Burstable and BestEffort? Which Pods are evicted first under node memory pressure?",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview"
+  ],
+  "tags": [
+    "kubernetes",
+    "qos",
+    "resources"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab && kubectl config set-context --current --namespace kl-lab",
+    "kubectl run be --image=nginx:1.27-alpine",
+    "kubectl run g --image=nginx:1.27-alpine --overrides='{\"spec\":{\"containers\":[{\"name\":\"g\",\"image\":\"nginx:1.27-alpine\",\"resources\":{\"requests\":{\"cpu\":\"100m\",\"memory\":\"64Mi\"},\"limits\":{\"cpu\":\"100m\",\"memory\":\"64Mi\"}}}]}}'"
+  ],
+  "setupCommands": [
+    "kubectl get pods -o custom-columns=NAME:.metadata.name,QOS:.status.qosClass"
+  ],
+  "hints": [
+    "Compare requests and limits.",
+    "BestEffort first.",
+    "qosClass in status."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Guaranteed: requests == limits for all containers (cpu+memory). Burstable: some requests set. BestEffort: none. Under pressure kubelet evicts BestEffort first, then Burstable exceeding requests, Guaranteed last. CPU limits throttle; memory limits OOM-kill."
+    ],
+    "inefficientApproaches": [
+      "'Limits are what the scheduler uses.'"
+    ],
+    "rootCause": "QoS class derives from requests/limits."
+  },
+  "solutionAnalysis": {
+    "optimized": "Guaranteed: requests == limits for all containers (cpu+memory). Burstable: some requests set. BestEffort: none. Under pressure kubelet evicts BestEffort first, then Burstable exceeding requests, Guaranteed last. CPU limits throttle; memory limits OOM-kill.",
+    "optimizedWhy": "Accurate requests give predictable scheduling and eviction.",
+    "unoptimized": "'Limits are what the scheduler uses.'",
+    "unoptimizedWhy": "Missing resources makes workloads the first victims under pressure."
+  },
+  "solutions": [
+    "Root cause: QoS class derives from requests/limits.",
+    "Correct approach: Guaranteed: requests == limits for all containers (cpu+memory). Burstable: some requests set. BestEffort: none. Under pressure kubelet evicts BestEffort first, then Burstable exceeding requests, Guaranteed last. CPU limits throttle; memory limits OOM-kill."
+  ],
+  "verifyCommands": [
+    "kubectl get pod g -o jsonpath='{.status.qosClass}'   # Guaranteed"
+  ],
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling",
+    "ckad": "Application Environment, Configuration and Security"
+  },
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "QoS classes derive from requests and limits. Guaranteed: every container has requests equal to limits for CPU and memory. Burstable: at least one request or limit but not Guaranteed. BestEffort: none. The class is shown in `status.qosClass`.",
+    "Under node memory pressure the kubelet evicts BestEffort first, then Burstable Pods using more than their request (ordered by priority and overage), and Guaranteed last. The kernel OOM killer also uses `oom_score_adj` derived from QoS (Guaranteed lowest). CPU is compressible (throttled by limits, weighted by requests), memory is not.",
+    "Design guidance: critical workloads Guaranteed or at least well-sized Burstable with accurate requests; never BestEffort in production; set namespace defaults with LimitRange; PriorityClass interacts with eviction order."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create one Pod per class",
+      "why": "Different resource specs.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab run guaranteed --image=nginx:1.27-alpine --restart=Never --requests=cpu=100m,memory=64Mi --limits=cpu=100m,memory=64Mi",
+        "kubectl -n kl-lab run burstable --image=nginx:1.27-alpine --restart=Never --requests=cpu=50m,memory=32Mi",
+        "kubectl -n kl-lab run besteffort --image=nginx:1.27-alpine --restart=Never"
+      ],
+      "expect": "Three Pods created."
+    },
+    {
+      "title": "Read the assigned class",
+      "why": "Computed by the API server.",
+      "commands": [
+        "kubectl -n kl-lab get pods -o custom-columns=NAME:.metadata.name,QOS:.status.qosClass"
+      ],
+      "expect": "Guaranteed, Burstable, BestEffort."
+    },
+    {
+      "title": "Look at the OOM score the kernel uses",
+      "why": "Lower score is killed later.",
+      "commands": [
+        "for p in guaranteed burstable besteffort; do echo -n \"$p: \"; kubectl -n kl-lab exec $p -- cat /proc/1/oom_score_adj; done"
+      ],
+      "expect": "Guaranteed -997, BestEffort 1000, Burstable in between."
+    },
+    {
+      "title": "Show how one missing limit changes the class",
+      "why": "All containers and both resources must match.",
+      "commands": [
+        "kubectl -n kl-lab run almost --image=nginx:1.27-alpine --restart=Never --requests=cpu=100m,memory=64Mi --limits=memory=64Mi",
+        "kubectl -n kl-lab get pod almost -o jsonpath='{.status.qosClass}{\"\\n\"}'"
+      ],
+      "expect": "Burstable (CPU limit missing)."
+    },
+    {
+      "title": "Understand eviction order",
+      "why": "Which Pods go first under pressure.",
+      "commands": [
+        "# eviction order: BestEffort, then Burstable exceeding requests (by overage/priority), Guaranteed last",
+        "kubectl describe node | grep -A8 'Allocated resources'"
+      ],
+      "expect": "Allocated resources show overcommit risk."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove the lab.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "Guaranteed Pods have requests equal to limits for all containers and both CPU and memory, Burstable Pods have some requests or limits, and BestEffort Pods have none. Under node memory pressure the kubelet evicts BestEffort first, then Burstable Pods exceeding their requests, and Guaranteed last, matching the kernel's oom_score_adj ordering. I run critical workloads with accurate requests, never BestEffort in production, set LimitRange defaults and understand that CPU is throttled while memory kills.",
+  "commonMistakes": [
+    "One container without limits.",
+    "BestEffort in production.",
+    "Assuming limits equal reservations."
+  ],
+  "followUps": [
+    "PriorityClass vs QoS?",
+    "CPU manager static policy?",
+    "Eviction thresholds?"
+  ]
+}

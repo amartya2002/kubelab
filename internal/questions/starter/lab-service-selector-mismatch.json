@@ -1,0 +1,170 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-service-selector-mismatch",
+  "version": "1.1.0",
+  "title": "Service has no endpoints: selector does not match Pod labels",
+  "type": "troubleshooting",
+  "difficulty": "beginner",
+  "description": "Pods are Ready but the Service routes nowhere. Learn the endpoint-first debugging path.",
+  "collections": [
+    "cka",
+    "ckad",
+    "http-errors-502-503-504",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "kubernetes",
+    "labels",
+    "services"
+  ],
+  "estimatedMinutes": 20,
+  "points": 50,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\",\"labels\":{\"app\":\"web\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"containerPort\":80}]}],\"terminationGracePeriodSeconds\":1}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"selector\":{\"app\":\"webapp\"},\"ports\":[{\"port\":80,\"targetPort\":80}]}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "kubectl get endpoints web shows <none>.",
+    "curl to the Service hangs or is refused."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~8s, then confirm the broken state: `kubectl get endpoints web`"
+  ],
+  "setupCommands": [
+    "kubectl get pods --show-labels",
+    "kubectl get endpoints web",
+    "kubectl get svc web -o jsonpath='{.spec.selector}'",
+    "kubectl get pods -l app=webapp",
+    "kubectl patch service web -p '{\"spec\":{\"selector\":{\"app\":\"web\"}}}'",
+    "kubectl get endpoints web"
+  ],
+  "walkthrough": [
+    {
+      "title": "Confirm Pods are healthy",
+      "why": "Rules out a probe or image problem.",
+      "commands": [
+        "kubectl get pods --show-labels"
+      ],
+      "expect": "1/1 Running, label app=web"
+    },
+    {
+      "title": "Check endpoints",
+      "why": "No endpoints means the Service selector matched no Ready Pod.",
+      "commands": [
+        "kubectl get endpoints web"
+      ],
+      "expect": "<none>"
+    },
+    {
+      "title": "Compare selector and labels",
+      "why": "They must match exactly, key and value.",
+      "commands": [
+        "kubectl get svc web -o jsonpath='{.spec.selector}'",
+        "kubectl get pods -l app=webapp"
+      ],
+      "expect": "selector app=webapp but Pods have app=web; second command finds nothing."
+    },
+    {
+      "title": "Fix the Service selector",
+      "why": "Cheaper than relabeling Pods (a Pod label change would also change the Deployment selector, which is immutable).",
+      "commands": [
+        "kubectl patch service web -p '{\"spec\":{\"selector\":{\"app\":\"web\"}}}'"
+      ],
+      "expect": "service/web patched"
+    },
+    {
+      "title": "Verify",
+      "why": "Endpoints appear immediately.",
+      "commands": [
+        "kubectl get endpoints web"
+      ],
+      "expect": "10.x.x.x:80"
+    }
+  ],
+  "hints": [
+    "kubectl get endpoints is the first command for Service problems."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Check endpoints first, then compare selector to Pod labels and correct the Service."
+    ],
+    "inefficientApproaches": [
+      "Restart the Pods.",
+      "Recreate the Ingress.",
+      "Change the Deployment selector."
+    ],
+    "rootCause": "The Service selects app=webapp but the Pods are labeled app=web."
+  },
+  "solutionAnalysis": {
+    "optimized": "Check endpoints first, then compare selector to Pod labels and correct the Service.",
+    "optimizedWhy": "Endpoints are the ground truth of what a Service routes to.",
+    "unoptimized": "Restart the Pods.\nRecreate the Ingress.\nChange the Deployment selector.",
+    "unoptimizedWhy": "Nothing in Pods or Ingress is wrong; Deployment selectors are immutable and changing them breaks ownership."
+  },
+  "solutions": [
+    "Root cause: The Service selects app=webapp but the Pods are labeled app=web.",
+    "Correct approach: Check endpoints first, then compare selector to Pod labels and correct the Service."
+  ],
+  "fixCommands": [
+    "kubectl patch service web -p '{\"spec\":{\"selector\":{\"app\":\"web\"}}}'"
+  ],
+  "verifyCommands": [
+    "kubectl get endpoints web",
+    "kubectl run t --rm -i --restart=Never --image=busybox:1.36 -- wget -qO- -T 3 web | head -3"
+  ],
+  "interviewAnswer": "A Service finds Pods only through its label selector and publishes Ready ones as endpoints. Empty endpoints mean mismatched selector or unready Pods, so I compare the selector with Pod labels and check readiness.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl get endpoints web   # expect: :80"
+  ],
+  "brokenStateVerification": [
+    "kubectl get endpoints web   # expect: <none>"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get endpoints web"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 8,
+    "broken": {
+      "command": "kubectl get endpoints web",
+      "contains": "<none>"
+    },
+    "fixed": {
+      "command": "kubectl get endpoints web",
+      "contains": ":80"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "cka": "Services & Networking",
+    "ckad": "Services and Networking"
+  }
+}

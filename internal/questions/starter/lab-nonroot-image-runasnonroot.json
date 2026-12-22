@@ -1,0 +1,157 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-nonroot-image-runasnonroot",
+  "version": "1.1.0",
+  "title": "CreateContainerConfigError: image will run as root",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A hardening change added runAsNonRoot: true. The Pod stops starting because the image's user is root.",
+  "collections": [
+    "ckad",
+    "cks",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "kubernetes",
+    "pod-security",
+    "securitycontext"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"app\",\"labels\":{\"app\":\"app\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"app\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"app\"}},\"spec\":{\"containers\":[{\"name\":\"app\",\"image\":\"busybox:1.36\",\"command\":[\"sh\",\"-c\",\"id; sleep 3600\"]}],\"terminationGracePeriodSeconds\":1,\"securityContext\":{\"runAsNonRoot\":true}}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "STATUS CreateContainerConfigError.",
+    "Event: container has runAsNonRoot and image will run as root."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~10s, then confirm the broken state: `kubectl describe pod -l app=app`"
+  ],
+  "setupCommands": [
+    "kubectl get pods -l app=app",
+    "kubectl describe pod -l app=app | sed -n '/Events/,$p'",
+    "kubectl get deploy app -o jsonpath='{.spec.template.spec.securityContext}'",
+    "kubectl patch deployment app --type merge -p '{\"spec\":{\"template\":{\"spec\":{\"securityContext\":{\"runAsUser\":10001,\"runAsNonRoot\":true}}}}}'",
+    "kubectl rollout status deployment/app",
+    "kubectl logs deploy/app"
+  ],
+  "walkthrough": [
+    {
+      "title": "Status and event",
+      "why": "The kubelet refuses to start a container that would violate runAsNonRoot.",
+      "commands": [
+        "kubectl get pods -l app=app",
+        "kubectl describe pod -l app=app | sed -n '/Events/,$p'"
+      ],
+      "expect": "container has runAsNonRoot and image will run as root"
+    },
+    {
+      "title": "Check the effective user",
+      "why": "busybox runs as UID 0 unless told otherwise.",
+      "commands": [
+        "kubectl get deploy app -o jsonpath='{.spec.template.spec.securityContext}'"
+      ],
+      "expect": "{\"runAsNonRoot\":true}"
+    },
+    {
+      "title": "Set an explicit non-root UID",
+      "why": "runAsNonRoot is a check; runAsUser selects the UID.",
+      "commands": [
+        "kubectl patch deployment app --type merge -p '{\"spec\":{\"template\":{\"spec\":{\"securityContext\":{\"runAsUser\":10001,\"runAsNonRoot\":true}}}}}'"
+      ],
+      "expect": "deployment.apps/app patched"
+    },
+    {
+      "title": "Verify",
+      "why": "The process now runs as 10001.",
+      "commands": [
+        "kubectl rollout status deployment/app",
+        "kubectl logs deploy/app"
+      ],
+      "expect": "uid=10001"
+    }
+  ],
+  "hints": [
+    "runAsNonRoot is validation; runAsUser sets the UID."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Keep runAsNonRoot and set an explicit runAsUser (and ensure file permissions work), or use an image with a non-root USER."
+    ],
+    "inefficientApproaches": [
+      "Remove runAsNonRoot.",
+      "Run as root with privileged: true."
+    ],
+    "rootCause": "runAsNonRoot: true forbids UID 0, but no runAsUser is set and the image defaults to root."
+  },
+  "solutionAnalysis": {
+    "optimized": "Keep runAsNonRoot and set an explicit runAsUser (and ensure file permissions work), or use an image with a non-root USER.",
+    "optimizedWhy": "Keeps the hardening intact and makes the identity explicit.",
+    "unoptimized": "Remove runAsNonRoot.\nRun as root with privileged: true.",
+    "unoptimizedWhy": "Both undo the security control instead of fixing the image/user mismatch."
+  },
+  "solutions": [
+    "Root cause: runAsNonRoot: true forbids UID 0, but no runAsUser is set and the image defaults to root.",
+    "Correct approach: Keep runAsNonRoot and set an explicit runAsUser (and ensure file permissions work), or use an image with a non-root USER."
+  ],
+  "fixCommands": [
+    "kubectl patch deployment app --type merge -p '{\"spec\":{\"template\":{\"spec\":{\"securityContext\":{\"runAsUser\":10001,\"runAsNonRoot\":true}}}}}'"
+  ],
+  "verifyCommands": [
+    "kubectl rollout status deployment/app",
+    "kubectl logs deploy/app   # uid=10001"
+  ],
+  "interviewAnswer": "runAsNonRoot makes the kubelet reject containers whose UID is 0. The fix is to give an explicit runAsUser or a non-root image USER, not to remove the control.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl logs deploy/app   # expect: uid=10001"
+  ],
+  "brokenStateVerification": [
+    "kubectl describe pod -l app=app   # expect: runAsNonRoot"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl logs deploy/app"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 10,
+    "broken": {
+      "command": "kubectl describe pod -l app=app",
+      "contains": "runAsNonRoot"
+    },
+    "fixed": {
+      "command": "kubectl logs deploy/app",
+      "contains": "uid=10001"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "ckad": "Application Environment, Configuration and Security"
+  }
+}

@@ -1,0 +1,165 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-hpa-without-requests",
+  "version": "1.1.0",
+  "title": "HPA shows <unknown>/50% because Pods have no CPU requests",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "An HorizontalPodAutoscaler never scales: TARGETS shows <unknown>. Two prerequisites are commonly missing: metrics-server and resource requests.",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview"
+  ],
+  "tags": [
+    "autoscaling",
+    "hpa",
+    "kubernetes"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\",\"labels\":{\"app\":\"web\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"containerPort\":80}]}],\"terminationGracePeriodSeconds\":1}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"autoscaling/v2\",\"kind\":\"HorizontalPodAutoscaler\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"scaleTargetRef\":{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"name\":\"web\"},\"minReplicas\":1,\"maxReplicas\":4,\"metrics\":[{\"type\":\"Resource\",\"resource\":{\"name\":\"cpu\",\"target\":{\"type\":\"Utilization\",\"averageUtilization\":50}}}]}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "kubectl get hpa shows TARGETS <unknown>/50%.",
+    "HPA events: failed to get cpu utilization: missing request for cpu."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~5s, then confirm the broken state: `kubectl get hpa web`"
+  ],
+  "setupCommands": [
+    "kubectl get hpa web",
+    "kubectl describe hpa web | grep -i -A3 'conditions\\|Events'",
+    "kubectl get apiservices | grep metrics || echo 'metrics API not installed'",
+    "kubectl set resources deployment/web --requests=cpu=100m --limits=cpu=200m",
+    "kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml"
+  ],
+  "walkthrough": [
+    {
+      "title": "Read HPA",
+      "why": "TARGETS compares current usage to target.",
+      "commands": [
+        "kubectl get hpa web"
+      ],
+      "expect": "<unknown>/50%"
+    },
+    {
+      "title": "Describe for the reason",
+      "why": "Conditions explain the missing metric.",
+      "commands": [
+        "kubectl describe hpa web | grep -i -A3 'conditions\\|Events'"
+      ],
+      "expect": "missing request for cpu / metrics API not available"
+    },
+    {
+      "title": "Know the prerequisites",
+      "why": "1) metrics-server serving the metrics API. 2) CPU requests on containers, because utilization is a percentage of the request.",
+      "commands": [
+        "kubectl get apiservices | grep metrics || echo 'metrics API not installed'"
+      ],
+      "expect": "metrics.k8s.io status"
+    },
+    {
+      "title": "Add requests",
+      "why": "Utilization = usage / request. Without a request there is no denominator.",
+      "commands": [
+        "kubectl set resources deployment/web --requests=cpu=100m --limits=cpu=200m"
+      ],
+      "expect": "deployment.apps/web resource requirements updated"
+    },
+    {
+      "title": "Install metrics-server if missing",
+      "why": "On kind you also need --kubelet-insecure-tls.",
+      "commands": [
+        "kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml"
+      ],
+      "expect": "Only if the metrics API is absent. Delete it afterwards if you do not want it."
+    }
+  ],
+  "hints": [
+    "Utilization % = usage / request."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Verify metrics-server and set CPU requests; HPA utilization is relative to requests."
+    ],
+    "inefficientApproaches": [
+      "Lower the target to 1%.",
+      "Change maxReplicas."
+    ],
+    "rootCause": "The container has no CPU request, so percentage-based utilization cannot be computed (and metrics-server may also be missing)."
+  },
+  "solutionAnalysis": {
+    "optimized": "Verify metrics-server and set CPU requests; HPA utilization is relative to requests.",
+    "optimizedWhy": "Both prerequisites are needed for resource-utilization HPAs.",
+    "unoptimized": "Lower the target to 1%.\nChange maxReplicas.",
+    "unoptimizedWhy": "Neither supplies a missing metric."
+  },
+  "solutions": [
+    "Root cause: The container has no CPU request, so percentage-based utilization cannot be computed (and metrics-server may also be missing).",
+    "Correct approach: Verify metrics-server and set CPU requests; HPA utilization is relative to requests."
+  ],
+  "fixCommands": [
+    "kubectl set resources deployment/web --requests=cpu=100m --limits=cpu=200m"
+  ],
+  "verifyCommands": [
+    "kubectl describe hpa web | grep -i 'missing request'   # no longer shown for requests"
+  ],
+  "interviewAnswer": "A resource HPA needs the metrics API (metrics-server) and CPU requests, because utilization is measured against the request. <unknown> targets point to one of those being absent.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl get deploy web -o jsonpath='{.spec.template.spec.containers[0].resources.requests.cpu}'   # expect: 100m"
+  ],
+  "brokenStateVerification": [
+    "kubectl get hpa web   # expect: unknown"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get deploy web -o jsonpath='{.spec.template.spec.containers[0].resources.requests.cpu}'"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 5,
+    "broken": {
+      "command": "kubectl get hpa web",
+      "contains": "unknown"
+    },
+    "fixed": {
+      "command": "kubectl get deploy web -o jsonpath='{.spec.template.spec.containers[0].resources.requests.cpu}'",
+      "contains": "100m"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling",
+    "ckad": "Application Deployment"
+  }
+}

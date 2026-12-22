@@ -1,0 +1,160 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-finalizer-blocks-delete",
+  "version": "1.1.0",
+  "title": "Resource stuck in Terminating: finalizer never removed",
+  "type": "troubleshooting",
+  "difficulty": "advanced",
+  "description": "kubectl delete hangs and the object stays Terminating forever because a finalizer's controller is gone.",
+  "collections": [
+    "cka",
+    "interview",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "deletion",
+    "finalizers",
+    "kubernetes"
+  ],
+  "estimatedMinutes": 20,
+  "points": 150,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\",\"metadata\":{\"name\":\"locked\"},\"data\":{\"k\":\"v\"}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "kubectl delete returns but the object remains.",
+    "metadata.deletionTimestamp is set; metadata.finalizers is not empty."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "`kubectl patch configmap locked --type merge -p '{\"metadata\":{\"finalizers\":[\"kubelab.dev/block-delete\"]}}'`",
+    "`kubectl delete configmap locked --wait=false`",
+    "Wait ~3s, then confirm the broken state: `kubectl get configmap locked -o jsonpath='{.metadata.finalizers}'`"
+  ],
+  "setupCommands": [
+    "kubectl get configmap locked -o jsonpath='{.metadata.deletionTimestamp}{\"\\n\"}{.metadata.finalizers}'",
+    "kubectl get configmap locked -o yaml | sed -n '/finalizers/,/name:/p'",
+    "kubectl patch configmap locked --type merge -p '{\"metadata\":{\"finalizers\":null}}'",
+    "kubectl get configmap locked"
+  ],
+  "walkthrough": [
+    {
+      "title": "See Terminating state",
+      "why": "Delete sets deletionTimestamp; the object is only removed once all finalizers are cleared.",
+      "commands": [
+        "kubectl get configmap locked -o jsonpath='{.metadata.deletionTimestamp}{\"\\n\"}{.metadata.finalizers}'"
+      ],
+      "expect": "a timestamp and [\"kubelab.dev/block-delete\"]"
+    },
+    {
+      "title": "Identify the owner of the finalizer",
+      "why": "A finalizer is a promise by a controller to clean something up first. Check if that controller exists.",
+      "commands": [
+        "kubectl get configmap locked -o yaml | sed -n '/finalizers/,/name:/p'"
+      ],
+      "expect": "kubelab.dev/block-delete (no controller)"
+    },
+    {
+      "title": "Fix: clear the finalizer (last resort)",
+      "why": "Only do this after confirming the external cleanup is done or unnecessary, otherwise you can leak cloud resources.",
+      "commands": [
+        "kubectl patch configmap locked --type merge -p '{\"metadata\":{\"finalizers\":null}}'"
+      ],
+      "expect": "configmap/locked patched"
+    },
+    {
+      "title": "Verify",
+      "why": "Object disappears at once.",
+      "commands": [
+        "kubectl get configmap locked"
+      ],
+      "expect": "NotFound"
+    }
+  ],
+  "hints": [
+    "Look at metadata.finalizers and deletionTimestamp."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Find the finalizer's controller; if it is gone/dead and cleanup is unnecessary, remove the finalizer by patch."
+    ],
+    "inefficientApproaches": [
+      "Use kubectl delete --force --grace-period=0 on everything.",
+      "Edit etcd directly."
+    ],
+    "rootCause": "The ConfigMap carries finalizer kubelab.dev/block-delete and no controller exists to remove it, so deletion never completes."
+  },
+  "solutionAnalysis": {
+    "optimized": "Find the finalizer's controller; if it is gone/dead and cleanup is unnecessary, remove the finalizer by patch.",
+    "optimizedWhy": "Finalizers protect cleanup, so removing blindly can orphan external resources; here there is no external state.",
+    "unoptimized": "Use kubectl delete --force --grace-period=0 on everything.\nEdit etcd directly.",
+    "unoptimizedWhy": "Force delete does not clear finalizers; editing etcd bypasses API validation and can corrupt the cluster."
+  },
+  "solutions": [
+    "Root cause: The ConfigMap carries finalizer kubelab.dev/block-delete and no controller exists to remove it, so deletion never completes.",
+    "Correct approach: Find the finalizer's controller; if it is gone/dead and cleanup is unnecessary, remove the finalizer by patch."
+  ],
+  "fixCommands": [
+    "kubectl patch configmap locked --type merge -p '{\"metadata\":{\"finalizers\":null}}'"
+  ],
+  "verifyCommands": [
+    "kubectl get configmap locked   # Error from server (NotFound)"
+  ],
+  "interviewAnswer": "Deletion with finalizers is two-phase: the API server sets deletionTimestamp, controllers do cleanup and remove their finalizer, then the object is deleted. A stuck Terminating object means a controller isn't doing its part; as a last resort I patch the finalizers away after confirming nothing external leaks.",
+  "commonMistakes": [
+    "Force-deleting namespaces by editing the finalize subresource without checking what owns the leftovers."
+  ],
+  "healthyStateChecks": [
+    "kubectl get configmap locked 2>&1   # expect: NotFound"
+  ],
+  "brokenStateVerification": [
+    "kubectl get configmap locked -o jsonpath='{.metadata.finalizers}'   # expect: block-delete"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get configmap locked 2>&1"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 3,
+    "broken": {
+      "command": "kubectl get configmap locked -o jsonpath='{.metadata.finalizers}'",
+      "contains": "block-delete"
+    },
+    "fixed": {
+      "command": "kubectl get configmap locked 2>&1",
+      "contains": "NotFound"
+    }
+  },
+  "contentStatus": "live-verified",
+  "labPrepare": [
+    "kubectl patch configmap locked --type merge -p '{\"metadata\":{\"finalizers\":[\"kubelab.dev/block-delete\"]}}'",
+    "kubectl delete configmap locked --wait=false"
+  ],
+  "certificationDomains": {
+    "cka": "Troubleshooting"
+  }
+}

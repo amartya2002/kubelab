@@ -1,0 +1,155 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "cks-privileged-container",
+  "version": "1.0.0",
+  "title": "Container runs as root with privileged: true",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "A security scan flags a Deployment running privileged as root. Harden it and enforce the policy cluster-wide.",
+  "collections": [
+    "cks",
+    "interview"
+  ],
+  "tags": [
+    "kubernetes",
+    "pod-security",
+    "security"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "certification",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "Pod spec has securityContext.privileged: true and runAsUser 0."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab && kubectl config set-context --current --namespace kl-lab",
+    "kubectl label ns kl-lab pod-security.kubernetes.io/enforce=restricted --overwrite",
+    "kubectl run root --image=nginx:1.27-alpine --overrides='{\"spec\":{\"containers\":[{\"name\":\"root\",\"image\":\"nginx:1.27-alpine\",\"securityContext\":{\"privileged\":true}}]}}'"
+  ],
+  "setupCommands": [
+    "kubectl get pods -A -o json | jq -r '.items[] | select(.spec.containers[].securityContext.privileged==true) | .metadata.namespace+\"/\"+.metadata.name'"
+  ],
+  "hints": [
+    "Inventory first.",
+    "Drop ALL capabilities.",
+    "Warn, audit, enforce."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Set runAsNonRoot, allowPrivilegeEscalation: false, capabilities drop ALL, readOnlyRootFilesystem, seccompProfile RuntimeDefault.",
+      "Enforce with Pod Security Admission labels (restricted) per namespace."
+    ],
+    "inefficientApproaches": [
+      "Fix this one manifest only.",
+      "Use PodSecurityPolicy."
+    ],
+    "rootCause": "privileged grants all host capabilities and device access; a container escape becomes node root."
+  },
+  "solutionAnalysis": {
+    "optimized": "Set runAsNonRoot, allowPrivilegeEscalation: false, capabilities drop ALL, readOnlyRootFilesystem, seccompProfile RuntimeDefault.\nEnforce with Pod Security Admission labels (restricted) per namespace.",
+    "optimizedWhy": "Hardened specs plus admission enforcement prevent regressions.",
+    "unoptimized": "Fix this one manifest only.\nUse PodSecurityPolicy.",
+    "unoptimizedWhy": "Fixing a single manifest leaves the cluster open to new privileged Pods."
+  },
+  "solutions": [
+    "Root cause: privileged grants all host capabilities and device access; a container escape becomes node root.",
+    "Correct approach: Set runAsNonRoot, allowPrivilegeEscalation: false, capabilities drop ALL, readOnlyRootFilesystem, seccompProfile RuntimeDefault. Enforce with Pod Security Admission labels (restricted) per namespace."
+  ],
+  "fixCommands": [
+    "kubectl label ns kl-lab pod-security.kubernetes.io/enforce=restricted --overwrite",
+    "# securityContext: {runAsNonRoot: true, runAsUser: 101, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}"
+  ],
+  "verifyCommands": [
+    "kubectl run test --image=nginx:1.27-alpine --privileged   # rejected by PodSecurity"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "A privileged container has nearly all capabilities, access to host devices and relaxed isolation, so compromise often means node compromise. Running as root worsens it. Harden with a restrictive securityContext: `privileged: false`, `allowPrivilegeEscalation: false`, `runAsNonRoot: true` with a numeric user, `capabilities.drop: [ALL]` (add back only what is required), `readOnlyRootFilesystem: true`, `seccompProfile: RuntimeDefault`.",
+    "Enforce cluster-wide so it cannot regress: Pod Security Admission labels (`pod-security.kubernetes.io/enforce: restricted` or `baseline`), or policy engines (Kyverno, Gatekeeper, ValidatingAdmissionPolicy). Roll out with `warn` and `audit` modes first, fix violations, then enforce. Genuinely privileged system workloads (CNI, CSI, node agents) live in exempt, locked-down namespaces.",
+    "Find offenders with jq over `kubectl get pods -A -o json`, and verify with server-side dry-run against the target PSA level."
+  ],
+  "walkthrough": [
+    {
+      "title": "Find privileged and root workloads",
+      "why": "Inventory first.",
+      "commands": [
+        "kubectl get pods -A -o json | jq -r '.items[] | select(.spec.containers[].securityContext.privileged==true) | .metadata.namespace+\"/\"+.metadata.name'",
+        "kubectl get pods -A -o json | jq -r '.items[] | select((.spec.securityContext.runAsNonRoot // false)==false) | .metadata.namespace+\"/\"+.metadata.name' | head"
+      ],
+      "expect": "A list of privileged Pods and Pods not forced to non-root."
+    },
+    {
+      "title": "Create the offending workload in a lab namespace",
+      "why": "Reproduce.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab run bad --image=busybox:1.36 --restart=Never --overrides='{\"spec\":{\"terminationGracePeriodSeconds\":1,\"containers\":[{\"name\":\"c\",\"image\":\"busybox:1.36\",\"command\":[\"sleep\",\"3600\"],\"securityContext\":{\"privileged\":true}}]}}'",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/bad --timeout=60s",
+        "kubectl -n kl-lab exec bad -- sh -c 'id; grep CapEff /proc/1/status; ls /dev | wc -l'"
+      ],
+      "expect": "root, a full capability mask and many devices."
+    },
+    {
+      "title": "Harden the spec",
+      "why": "Non-root, no escalation, dropped caps, read-only root.",
+      "commands": [
+        "kubectl -n kl-lab delete pod bad --wait=true",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: good}\nspec:\n  terminationGracePeriodSeconds: 1\n  securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}\n  containers:\n  - name: c\n    image: busybox:1.36\n    command: [sleep, '3600']\n    securityContext: {privileged: false, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/good --timeout=60s",
+        "kubectl -n kl-lab exec good -- sh -c 'id; grep -E \"CapEff|NoNewPrivs\" /proc/1/status'"
+      ],
+      "expect": "uid 10001, CapEff zeros, NoNewPrivs 1."
+    },
+    {
+      "title": "Enforce cluster-wide with Pod Security Admission",
+      "why": "Warn and audit first, then enforce.",
+      "commands": [
+        "kubectl label namespace kl-lab pod-security.kubernetes.io/warn=restricted pod-security.kubernetes.io/audit=restricted --overwrite",
+        "kubectl label namespace kl-lab pod-security.kubernetes.io/enforce=restricted --overwrite",
+        "kubectl -n kl-lab run denied --image=busybox:1.36 --restart=Never --overrides='{\"spec\":{\"containers\":[{\"name\":\"c\",\"image\":\"busybox:1.36\",\"securityContext\":{\"privileged\":true}}]}}'"
+      ],
+      "expect": "The privileged Pod is rejected: `violates PodSecurity \"restricted:latest\"`."
+    },
+    {
+      "title": "Verify compliance and exemptions",
+      "why": "Dry run an existing manifest; system namespaces stay exempt.",
+      "commands": [
+        "kubectl -n kl-lab get pod good -o yaml | kubectl apply --dry-run=server -f - 2>&1 | tail -1",
+        "kubectl get ns --show-labels | grep pod-security"
+      ],
+      "expect": "No violations for the hardened Pod; labels visible per namespace."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove the lab.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "I find offenders with kubectl and jq, then harden the Deployment: privileged false, allowPrivilegeEscalation false, runAsNonRoot with a numeric UID, drop all capabilities (adding back only what is needed), read-only root filesystem and RuntimeDefault seccomp. To keep it enforced I use Pod Security Admission restricted or baseline labels, or Kyverno, Gatekeeper or ValidatingAdmissionPolicy, rolling out warn and audit first, and keep genuine system workloads in exempt, locked-down namespaces.",
+  "commonMistakes": [
+    "Privileged to fix a permission problem.",
+    "Only fixing one Deployment.",
+    "Enforcing without a warn phase."
+  ],
+  "followUps": [
+    "PSA levels?",
+    "Kyverno vs Gatekeeper?",
+    "User namespaces?"
+  ]
+}

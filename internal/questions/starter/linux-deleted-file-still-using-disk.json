@@ -1,0 +1,152 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "linux-deleted-file-still-using-disk",
+  "version": "1.0.0",
+  "title": "df says disk full but du can't find the files",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "df -h shows / at 100%, but du -sh /* adds up to far less. Someone already deleted the large log file.",
+  "collections": [
+    "devops-linux",
+    "interview"
+  ],
+  "tags": [
+    "disk",
+    "files",
+    "linux"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "df and du disagree by many GB."
+  ],
+  "reproductionSteps": [
+    "python3 -c 'import time; f=open(\"/tmp/big.log\",\"w\"); f.write(\"x\"*500_000_000); f.flush(); time.sleep(3600)' &",
+    "rm /tmp/big.log && df -h /tmp"
+  ],
+  "setupCommands": [
+    "sudo lsof +L1",
+    "sudo lsof | grep deleted"
+  ],
+  "hints": [
+    "df vs du mismatch.",
+    "lsof +L1.",
+    "Truncate via /proc."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "A deleted file still held open by a process keeps its blocks allocated. Find it with lsof +L1, then restart/reload the process (or truncate via /proc/PID/fd/N)."
+    ],
+    "inefficientApproaches": [
+      "Delete more files.",
+      "Reboot the server."
+    ],
+    "rootCause": "The inode is unlinked but its open file descriptor keeps the data alive."
+  },
+  "solutionAnalysis": {
+    "optimized": "A deleted file still held open by a process keeps its blocks allocated. Find it with lsof +L1, then restart/reload the process (or truncate via /proc/PID/fd/N).",
+    "optimizedWhy": "Closing or truncating the held descriptor reclaims space with minimal disruption.",
+    "unoptimized": "Delete more files.\nReboot the server.",
+    "unoptimizedWhy": "rm does nothing while a process holds the file."
+  },
+  "solutions": [
+    "Root cause: The inode is unlinked but its open file descriptor keeps the data alive.",
+    "Correct approach: A deleted file still held open by a process keeps its blocks allocated. Find it with lsof +L1, then restart/reload the process (or truncate via /proc/PID/fd/N)."
+  ],
+  "fixCommands": [
+    ": > /proc/PID/fd/FD   # truncate the held file",
+    "# or: systemctl reload/restart the service; configure logrotate copytruncate or postrotate HUP"
+  ],
+  "verifyCommands": [
+    "df -h /"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "On Linux, deleting a file removes its directory entry, but the inode and data blocks are freed only when the last reference closes. If a process still has the file open (a log file the app keeps writing), `rm` frees nothing: `df` shows the space in use, while `du` (which walks directory entries) cannot see the deleted file. Hence df 100% and du much smaller.",
+    "Find them with `lsof +L1` (open files with link count 0) or `lsof | grep deleted`, or `ls -l /proc/<pid>/fd | grep deleted`. Recover space by making the process close the file: restart or reload the service (e.g. SIGHUP for log reopen), or truncate through the descriptor: `: > /proc/<pid>/fd/<n>` (truncates the open file without restarting).",
+    "Prevent by using proper log rotation (`logrotate` with `copytruncate` or a postrotate reload) and not deleting active logs with rm; truncate (`: > file`) instead."
+  ],
+  "walkthrough": [
+    {
+      "title": "Show the mismatch",
+      "why": "df vs du.",
+      "commands": [
+        "df -h /",
+        "sudo du -xsh /* 2>/dev/null | sort -h | tail -5"
+      ],
+      "expect": "df much higher than the sum of du."
+    },
+    {
+      "title": "Find deleted-but-open files",
+      "why": "Link count zero, still open.",
+      "commands": [
+        "sudo lsof +L1 | head",
+        "sudo lsof | grep '(deleted)' | awk '{print $1,$2,$7,$9}' | sort -k3 -n | tail"
+      ],
+      "expect": "Process, PID, size and the deleted path."
+    },
+    {
+      "title": "Reproduce safely",
+      "why": "A process holding a deleted file.",
+      "commands": [
+        "dd if=/dev/zero of=/tmp/big.log bs=1M count=200 2>/dev/null; (tail -f /tmp/big.log >/dev/null &) ; sleep 1",
+        "rm /tmp/big.log; df -h /tmp | tail -1",
+        "sudo lsof +L1 | grep big.log"
+      ],
+      "expect": "Space is not freed; lsof lists the deleted file held by tail."
+    },
+    {
+      "title": "Reclaim without restarting: truncate via /proc",
+      "why": "Frees the blocks.",
+      "commands": [
+        "PID=$(pgrep -f 'tail -f /tmp/big.log' | head -1); ls -l /proc/$PID/fd | grep deleted",
+        "FD=$(ls -l /proc/$PID/fd | awk '/big.log/ {print $9}'); : > /proc/$PID/fd/$FD",
+        "df -h /tmp | tail -1"
+      ],
+      "expect": "Space returns immediately."
+    },
+    {
+      "title": "Or restart/reload the owner",
+      "why": "Preferred for services that reopen logs.",
+      "commands": [
+        "sudo systemctl reload <service>   # or restart",
+        "kill $PID"
+      ],
+      "expect": "File closed and blocks released."
+    },
+    {
+      "title": "Prevent recurrence",
+      "why": "Rotation instead of rm.",
+      "commands": [
+        "# /etc/logrotate.d/app: daily, rotate 7, compress, copytruncate  (or postrotate: systemctl reload app)",
+        "# never rm an active log; truncate with : > file"
+      ],
+      "expect": "No orphaned open files."
+    }
+  ],
+  "interviewAnswer": "df counts blocks in use and du counts files reachable by name, so a deleted file that a process still holds open consumes space invisibly. I find it with lsof +L1, free the space by restarting or reloading the owning process or truncating through /proc/<pid>/fd/<n>, and prevent it with logrotate (copytruncate or a reload hook) and truncating rather than deleting active logs.",
+  "commonMistakes": [
+    "Deleting active logs.",
+    "Rebooting for this.",
+    "Ignoring inode exhaustion (df -i)."
+  ],
+  "followUps": [
+    "df -i?",
+    "Mount-point shadowing?",
+    "Reserved blocks?"
+  ]
+}

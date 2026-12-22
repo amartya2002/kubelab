@@ -1,0 +1,149 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "k8s-pod-lifecycle-interview",
+  "version": "1.0.0",
+  "title": "What happens when you run kubectl apply on a Deployment?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Trace the full path from kubectl apply to a running container.",
+  "collections": [
+    "cka",
+    "interview"
+  ],
+  "tags": [
+    "architecture",
+    "control-plane",
+    "kubernetes"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab && kubectl config set-context --current --namespace kl-lab",
+    "kubectl create deployment trace --image=nginx:1.27-alpine",
+    "kubectl get events --sort-by=.lastTimestamp"
+  ],
+  "setupCommands": [
+    "kubectl get events --sort-by=.lastTimestamp",
+    "kubectl get rs,pods -l app=trace"
+  ],
+  "hints": [
+    "Chain: Deployment -> ReplicaSet -> Pod.",
+    "Scheduler binds; kubelet runs.",
+    "Readiness gates endpoints."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "kubectl -> API server (authn, authz, admission mutating/validating, schema) -> etcd. Deployment controller creates ReplicaSet; RS controller creates Pods. Scheduler binds Pods to nodes (filter + score). Kubelet sees the binding, calls CRI (containerd) to pull image and create sandbox; CNI sets up networking; CSI mounts volumes; probes start; endpoints controller adds ready Pods to EndpointSlices; kube-proxy programs rules."
+    ],
+    "inefficientApproaches": [
+      "'kubectl talks to the kubelet directly.'"
+    ],
+    "rootCause": "Kubernetes is a set of controllers reconciling desired state stored in etcd."
+  },
+  "solutionAnalysis": {
+    "optimized": "kubectl -> API server (authn, authz, admission mutating/validating, schema) -> etcd. Deployment controller creates ReplicaSet; RS controller creates Pods. Scheduler binds Pods to nodes (filter + score). Kubelet sees the binding, calls CRI (containerd) to pull image and create sandbox; CNI sets up networking; CSI mounts volumes; probes start; endpoints controller adds ready Pods to EndpointSlices; kube-proxy programs rules.",
+    "optimizedWhy": "Tracing each stage with events and objects localizes any failure.",
+    "unoptimized": "'kubectl talks to the kubelet directly.'",
+    "unoptimizedWhy": "Treating it as a black box makes failures guesswork."
+  },
+  "solutions": [
+    "Root cause: Kubernetes is a set of controllers reconciling desired state stored in etcd.",
+    "Correct approach: kubectl -> API server (authn, authz, admission mutating/validating, schema) -> etcd. Deployment controller creates ReplicaSet; RS controller creates Pods. Scheduler binds Pods to nodes (filter + score). Kubelet sees the binding, calls CRI (containerd) to pull image and create sandbox; CNI sets up networking; CSI mounts volumes; probes start; endpoints controller adds ready Pods to EndpointSlices; kube-proxy programs rules."
+  ],
+  "verifyCommands": [
+    "kubectl get events shows Scheduled, Pulling, Pulled, Created, Started"
+  ],
+  "certificationDomains": {
+    "cka": "Cluster Architecture, Installation & Configuration"
+  },
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "`kubectl apply` sends the manifest to the API server, which authenticates, authorizes (RBAC), runs mutating then validating admission, validates the schema and persists the Deployment in etcd. The Deployment controller (in kube-controller-manager) sees it through a watch and creates a ReplicaSet; the ReplicaSet controller creates Pod objects.",
+    "The scheduler watches unscheduled Pods, filters nodes (resources, taints, affinity), scores them and binds the Pod by setting `spec.nodeName`. The kubelet on that node sees the Pod, asks the CRI runtime to create the sandbox, the CNI plugin sets up networking, volumes are attached and mounted, images pulled, init containers run in order, app containers start, probes run, and the kubelet reports status. When readiness passes, the EndpointSlice controller adds the Pod to Service endpoints and kube-proxy/dataplane rules route to it.",
+    "Everything is level-triggered reconciliation through watches on the API server; components never talk to each other directly. Failures appear at each stage: admission rejection, Pending (scheduling), ContainerCreating (volumes/CNI/image), CrashLoopBackOff (runtime), NotReady (probes)."
+  ],
+  "walkthrough": [
+    {
+      "title": "Apply a Deployment and watch the events",
+      "why": "Events show each controller's step.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment trace --image=nginx:1.27-alpine --replicas=2",
+        "kubectl -n kl-lab rollout status deployment/trace --timeout=90s",
+        "kubectl -n kl-lab get events --sort-by=.lastTimestamp"
+      ],
+      "expect": "ScalingReplicaSet, SuccessfulCreate, Scheduled, Pulling, Pulled, Created, Started."
+    },
+    {
+      "title": "Follow the ownership chain",
+      "why": "Deployment, ReplicaSet and Pod are linked by ownerReferences.",
+      "commands": [
+        "kubectl -n kl-lab get deploy,rs,pods -l app=trace",
+        "kubectl -n kl-lab get pod -l app=trace -o jsonpath='{.items[0].metadata.ownerReferences[0].kind}{\"\\n\"}'"
+      ],
+      "expect": "A ReplicaSet owns Pods; the Deployment owns the ReplicaSet."
+    },
+    {
+      "title": "See scheduling and kubelet status",
+      "why": "Binding sets nodeName; the kubelet reports conditions.",
+      "commands": [
+        "kubectl -n kl-lab get pod -l app=trace -o wide",
+        "kubectl -n kl-lab get pod -l app=trace -o jsonpath='{range .items[0].status.conditions[*]}{.type}={.status}{\"\\n\"}{end}'"
+      ],
+      "expect": "PodScheduled, Initialized, ContainersReady, Ready all True."
+    },
+    {
+      "title": "Observe the endpoint step",
+      "why": "Ready Pods become Service endpoints.",
+      "commands": [
+        "kubectl -n kl-lab expose deployment trace --port=80",
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=trace"
+      ],
+      "expect": "Two Pod IPs."
+    },
+    {
+      "title": "Watch the control loop self-heal",
+      "why": "Delete a Pod; the ReplicaSet recreates it.",
+      "commands": [
+        "kubectl -n kl-lab delete pod -l app=trace --wait=false",
+        "sleep 8",
+        "kubectl -n kl-lab get pods -l app=trace"
+      ],
+      "expect": "Replacement Pods already running."
+    },
+    {
+      "title": "Look at admission failure and clean up",
+      "why": "A rejected object never reaches etcd.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF' 2>&1 | tail -2\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: bad}\nspec:\n  replicas: 1\n  selector: {matchLabels: {app: bad}}\n  template:\n    metadata: {labels: {app: other}}\n    spec:\n      containers: [{name: c, image: nginx}]\nEOF",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "`selector does not match template labels`. Lab removed."
+    }
+  ],
+  "interviewAnswer": "kubectl apply goes through authentication, authorization and admission to be stored in etcd. The Deployment controller creates a ReplicaSet, which creates Pods; the scheduler binds each Pod to a node; the kubelet sets up the sandbox, networking, volumes and images through the CRI and CNI, runs init and app containers and reports status; when readiness passes the EndpointSlice controller adds it to Service endpoints and the dataplane routes to it. All components reconcile through API server watches, and failures show up as stage-specific states like Pending, ContainerCreating or CrashLoopBackOff.",
+  "commonMistakes": [
+    "Believing components call each other directly.",
+    "Forgetting admission.",
+    "Confusing Pending and ContainerCreating."
+  ],
+  "followUps": [
+    "Where does admission sit?",
+    "What does the CNI do?",
+    "What triggers a rollout?"
+  ]
+}

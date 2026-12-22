@@ -1,0 +1,135 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-quota-limitrange",
+  "version": "1.0.0",
+  "title": "How do ResourceQuota and LimitRange differ?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "ResourceQuota limits aggregate consumption in a namespace, including counts or summed resource requests and limits. LimitRange can set per-object defaults, minimums, maximums, or ratios for resources. A Pod can be rejected at admission due to quota or invalid resource settings; inspect the API error and namespace events. Neither object measures actual node capacity.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "ckad"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Read the exact admission error and `kubectl describe resourcequota` Used versus Hard.",
+    "For Deployments, look at ReplicaSet events (`FailedCreate`) because the Deployment itself looks accepted.",
+    "A quota on requests/limits forces Pods to declare them; LimitRange defaults can supply them.",
+    "Quota counts declared values, not actual usage or free node capacity."
+  ],
+  "solutions": [
+    "Set intentional defaults and capacity limits, then ensure workloads specify requests that allow both admission and scheduling."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "ckad": "Application Environment, Configuration and Security"
+  },
+  "solutionAnalysis": {
+    "optimized": "Set intentional defaults and capacity limits, then ensure workloads specify requests that allow both admission and scheduling.",
+    "optimizedWhy": "Intentional defaults plus namespace capacity limits, with workloads declaring realistic requests, give predictable admission and scheduling.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Removing or inflating the guardrails to get unblocked removes tenant isolation and does not address requests that are unrealistic or missing."
+  },
+  "deepDive": [
+    "ResourceQuota and LimitRange are both namespace-scoped, enforced at admission, and solve different problems. A ResourceQuota caps the aggregate of a namespace: sum of CPU/memory requests and limits, number of Pods, Services, PVCs, ConfigMaps, storage requested per class, and so on, optionally scoped (priority class, terminating Pods). Exceeding it fails creation with `exceeded quota: <name>, requested: X, used: Y, limited: Z`. A LimitRange constrains and defaults individual objects: per-container or per-Pod min and max, default request and default limit, max limit/request ratio, and min/max PVC size.",
+    "The two interact. If a quota covers `requests.cpu` or `limits.memory`, every new Pod must specify those fields, otherwise admission rejects it with `must specify limits.cpu`. A LimitRange with defaults fills missing values before quota evaluation, which is why they are usually deployed together: LimitRange makes Pods admissible and bounded, ResourceQuota bounds the namespace. A Deployment whose Pods are rejected shows its ReplicaSet with `FailedCreate` events, and the Deployment simply reports fewer available replicas, so the failure hides at the ReplicaSet level.",
+    "Neither object looks at real capacity or real usage. Quota counts declared requests/limits, so a namespace can be within quota while the cluster has no free CPU (Pods then stay Pending), and a namespace can use far less than its quota. Updating a quota does not evict existing Pods; usage counts are recalculated.",
+    "Debug with `kubectl describe resourcequota -n <ns>` (Used versus Hard), `kubectl describe limitrange -n <ns>`, ReplicaSet and Job events, and the exact API error. Fix by setting realistic requests, raising the quota through the right approval path, or cleaning unused objects, not by removing the quota."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a namespace with a quota and a LimitRange",
+      "why": "Together they define the guardrails.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: ResourceQuota\nmetadata: {name: q}\nspec:\n  hard: {pods: '3', requests.cpu: 300m, requests.memory: 300Mi, limits.cpu: '1', limits.memory: 600Mi}\n---\napiVersion: v1\nkind: LimitRange\nmetadata: {name: lr}\nspec:\n  limits:\n  - type: Container\n    defaultRequest: {cpu: 100m, memory: 100Mi}\n    default: {cpu: 200m, memory: 200Mi}\n    max: {cpu: 500m, memory: 400Mi}\nEOF",
+        "kubectl -n kl-lab describe resourcequota q",
+        "kubectl -n kl-lab describe limitrange lr"
+      ],
+      "expect": "Quota Used 0 of the Hard values and the LimitRange defaults and maxima."
+    },
+    {
+      "title": "Run a Pod with no resources and see the defaults applied",
+      "why": "LimitRange fills requests and limits at admission.",
+      "commands": [
+        "kubectl -n kl-lab run p1 --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab get pod p1 -o jsonpath='{.spec.containers[0].resources}{\"\\n\"}'",
+        "kubectl -n kl-lab describe resourcequota q | sed -n '/Resource/,$p'"
+      ],
+      "expect": "requests cpu 100m memory 100Mi and limits cpu 200m memory 200Mi were injected; quota Used shows them."
+    },
+    {
+      "title": "Exceed the per-object maximum",
+      "why": "A request above the LimitRange max is rejected immediately.",
+      "commands": [
+        "kubectl -n kl-lab run toobig --image=busybox:1.36 --restart=Never --overrides='{\"spec\":{\"containers\":[{\"name\":\"c\",\"image\":\"busybox:1.36\",\"command\":[\"sleep\",\"3600\"],\"resources\":{\"limits\":{\"memory\":\"1Gi\"}}}]}}'"
+      ],
+      "expect": "`Forbidden: maximum memory usage per Container is 400Mi, but limit is 1Gi`."
+    },
+    {
+      "title": "Exceed the aggregate quota through a Deployment",
+      "why": "The Deployment is accepted but its ReplicaSet cannot create all Pods.",
+      "commands": [
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine --replicas=5",
+        "sleep 10",
+        "kubectl -n kl-lab get deploy web",
+        "kubectl -n kl-lab get rs",
+        "kubectl -n kl-lab describe rs -l app=web | grep -i -A2 'FailedCreate' | head -8"
+      ],
+      "expect": "READY lower than 5; ReplicaSet events say `exceeded quota: q, requested: ..., used: ..., limited: ...`."
+    },
+    {
+      "title": "Read the quota consumption to find the culprit",
+      "why": "Used versus Hard shows which resource is exhausted.",
+      "commands": [
+        "kubectl -n kl-lab describe resourcequota q | sed -n '/Resource/,$p'",
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "pods 3/3 or requests.cpu 300m/300m exhausted."
+    },
+    {
+      "title": "Fix properly: right-size or raise through the right process, then clean up",
+      "why": "Shrinking requests or removing unused workloads is better than deleting the quota.",
+      "commands": [
+        "kubectl -n kl-lab delete pod p1",
+        "kubectl -n kl-lab patch resourcequota q --type merge -p '{\"spec\":{\"hard\":{\"pods\":\"6\",\"requests.cpu\":\"600m\",\"requests.memory\":\"600Mi\"}}}'",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=120s || kubectl -n kl-lab get deploy web",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "The Deployment's ReplicaSet creates the remaining Pods within the new quota (if the cluster has capacity). Lab removed."
+    }
+  ],
+  "interviewAnswer": "ResourceQuota caps the aggregate consumption of a namespace, such as summed requests and limits and object counts, while LimitRange sets per-object defaults, minimums, maximums and ratios. If a quota covers CPU or memory requests, Pods must declare them, which is why LimitRange defaults are usually paired with quota. Violations appear as admission errors, and for Deployments as FailedCreate events on the ReplicaSet, so I read the API error and `kubectl describe resourcequota` for Used versus Hard. Neither measures real node capacity, so I also check scheduling, and I fix requests or raise limits through the proper approval rather than deleting the guardrails.",
+  "commonMistakes": [
+    "Deleting the ResourceQuota to unblock a deployment instead of right-sizing.",
+    "Not realizing the failure hides in the ReplicaSet events.",
+    "Having a quota on requests without a LimitRange default, so Pods without resources are rejected.",
+    "Assuming a namespace within quota will schedule; the cluster may be full.",
+    "Setting LimitRange max values smaller than what system sidecars need."
+  ],
+  "followUps": [
+    "How do scoped quotas (priority class, terminating) work?",
+    "How does quota interact with HPA scale-ups?",
+    "What is a hierarchical namespace or multi-tenant quota model?",
+    "How do you monitor quota usage and alert before teams hit it?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

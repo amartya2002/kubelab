@@ -1,0 +1,119 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-k8s-networking-model",
+  "version": "1.1.0",
+  "title": "Explain the Kubernetes networking model: Pod IPs, Services and kube-proxy",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "How can a Pod reach another Pod on a different node, and how does a Service's virtual IP actually route traffic?",
+  "collections": [
+    "cka",
+    "interview"
+  ],
+  "tags": [
+    "cni",
+    "kube-proxy",
+    "kubernetes",
+    "networking"
+  ],
+  "estimatedMinutes": 15,
+  "points": 150,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "States the three rules: Pod-to-Pod without NAT, node-to-Pod, Pod sees its own IP as others see it.",
+      "Explains ClusterIP is virtual and implemented by kube-proxy/eBPF DNAT.",
+      "Mentions EndpointSlices and readiness."
+    ],
+    "inefficientApproaches": [
+      "'The Service is a load balancer Pod.'",
+      "Thinking ClusterIP is pingable on an interface."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "States the three rules: Pod-to-Pod without NAT, node-to-Pod, Pod sees its own IP as others see it.\nExplains ClusterIP is virtual and implemented by kube-proxy/eBPF DNAT.\nMentions EndpointSlices and readiness.",
+    "optimizedWhy": "Kubernetes requires a flat network: every Pod gets a unique IP and can reach every other Pod without NAT, implemented by the CNI plugin (overlay like VXLAN, or routed/eBPF). A Service ClusterIP is a virtual IP that exists only in kube-proxy's iptables/IPVS rules (or Cilium eBPF): packets to the ClusterIP are DNATed to one of the ready endpoint Pod IPs from the EndpointSlice. DNS (CoreDNS) maps service names to ClusterIPs.",
+    "unoptimized": "'The Service is a load balancer Pod.'\nThinking ClusterIP is pingable on an interface.",
+    "unoptimizedWhy": "Services are rules, not processes; ICMP to a ClusterIP fails because nothing answers on it."
+  },
+  "solutions": [
+    "Kubernetes requires a flat network: every Pod gets a unique IP and can reach every other Pod without NAT, implemented by the CNI plugin (overlay like VXLAN, or routed/eBPF). A Service ClusterIP is a virtual IP that exists only in kube-proxy's iptables/IPVS rules (or Cilium eBPF): packets to the ClusterIP are DNATed to one of the ready endpoint Pod IPs from the EndpointSlice. DNS (CoreDNS) maps service names to ClusterIPs."
+  ],
+  "interviewAnswer": "Kubernetes requires a flat network: every Pod gets a unique IP and can reach every other Pod without NAT, implemented by the CNI plugin (overlay like VXLAN, or routed/eBPF). A Service ClusterIP is a virtual IP that exists only in kube-proxy's iptables/IPVS rules (or Cilium eBPF): packets to the ClusterIP are DNATed to one of the ready endpoint Pod IPs from the EndpointSlice. DNS (CoreDNS) maps service names to ClusterIPs.",
+  "deepDive": [
+    "The CNI plugin is responsible for Pod IP assignment (IPAM), creating the veth pair into the Pod's network namespace, and routes between nodes. Different CNIs choose different data planes (Calico BGP, Flannel VXLAN, Cilium eBPF, AWS VPC CNI with ENIs).",
+    "A ClusterIP is not assigned to any interface. kube-proxy watches Services and EndpointSlices and programs rules in the nat table (KUBE-SERVICES chain) that pick a backend randomly (iptables) or by algorithm (IPVS). Traffic is DNATed on the source node and conntrack remembers the mapping.",
+    "NodePort opens a port on every node and forwards to the Service. LoadBalancer asks the cloud to create an LB that targets NodePorts (or Pod IPs with the AWS LB Controller in IP mode). Ingress/Gateway adds L7 routing in front of Services.",
+    "Source IP preservation: externalTrafficPolicy: Local avoids the extra SNAT hop and keeps client IPs but only nodes with a local endpoint receive traffic."
+  ],
+  "followUps": [
+    "What changes with IPVS or eBPF replacing kube-proxy?",
+    "What happens to existing connections when an endpoint is removed? (conntrack)",
+    "Why does externalTrafficPolicy: Local help preserve client IP?"
+  ],
+  "commonMistakes": [
+    "Saying Pods use NAT to talk to each other.",
+    "Assuming ClusterIP works outside the cluster."
+  ],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Create a Deployment and Service",
+      "why": "Two replicas behind one ClusterIP.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl create deployment web --image=nginx:1.27-alpine --replicas=2 -n kl-lab",
+        "kubectl expose deployment web --port=80 -n kl-lab"
+      ],
+      "expect": "service/web exposed"
+    },
+    {
+      "title": "Compare Service and endpoint IPs",
+      "why": "The ClusterIP is virtual; endpoints are real Pod IPs.",
+      "commands": [
+        "kubectl get svc web -n kl-lab",
+        "kubectl get endpointslices -n kl-lab -l kubernetes.io/service-name=web -o wide"
+      ],
+      "expect": "ClusterIP vs two Pod IPs"
+    },
+    {
+      "title": "Look at the kube-proxy rules (on a node)",
+      "why": "In kind the node is a container.",
+      "commands": [
+        "kubectl get cm kube-proxy -n kube-system -o jsonpath='{.data.config\\.conf}' | grep -i mode"
+      ],
+      "expect": "mode: iptables (or empty meaning iptables)"
+    }
+  ],
+  "setupCommands": [
+    "kubectl create namespace kl-lab",
+    "kubectl create deployment web --image=nginx:1.27-alpine --replicas=2 -n kl-lab",
+    "kubectl expose deployment web --port=80 -n kl-lab",
+    "kubectl get svc web -n kl-lab",
+    "kubectl get endpointslices -n kl-lab -l kubernetes.io/service-name=web -o wide",
+    "kubectl get cm kube-proxy -n kube-system -o jsonpath='{.data.config\\.conf}' | grep -i mode"
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab   # skip if you already created it",
+    "Create a Deployment and Service: `kubectl create namespace kl-lab`",
+    "Compare Service and endpoint IPs: `kubectl get svc web -n kl-lab`",
+    "Look at the kube-proxy rules (on a node): `kubectl get cm kube-proxy -n kube-system -o jsonpath='{.data.config\\.conf}' | grep -i mode`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  },
+  "certificationDomains": {
+    "cka": "Services & Networking"
+  }
+}

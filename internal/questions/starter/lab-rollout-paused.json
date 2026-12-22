@@ -1,0 +1,165 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-rollout-paused",
+  "version": "1.1.0",
+  "title": "Config change not applied: Deployment rollout is paused",
+  "type": "troubleshooting",
+  "difficulty": "beginner",
+  "description": "A new image was set, but nothing changes. The Deployment was paused during a batched edit and never resumed.",
+  "collections": [
+    "cka",
+    "ckad",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "deployments",
+    "kubernetes",
+    "rollout"
+  ],
+  "estimatedMinutes": 20,
+  "points": 50,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\",\"labels\":{\"app\":\"web\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.26-alpine\",\"ports\":[{\"containerPort\":80}]}],\"terminationGracePeriodSeconds\":1}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "kubectl rollout status: Waiting... paused / deployment is paused.",
+    "No new ReplicaSet appears after set image."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "`kubectl rollout status deployment/web --timeout=90s`",
+    "`kubectl rollout pause deployment/web`",
+    "`kubectl set image deployment/web web=nginx:1.27-alpine`",
+    "Wait ~3s, then confirm the broken state: `kubectl get deploy web -o jsonpath='{.spec.paused}'`"
+  ],
+  "setupCommands": [
+    "kubectl get deploy web -o jsonpath='{.spec.paused}'",
+    "kubectl rollout status deployment/web --timeout=5s",
+    "kubectl get pods -l app=web -o jsonpath='{.items[*].spec.containers[0].image}'",
+    "kubectl rollout resume deployment/web",
+    "kubectl rollout status deployment/web",
+    "kubectl get pods -l app=web -o jsonpath='{.items[*].spec.containers[0].image}'"
+  ],
+  "walkthrough": [
+    {
+      "title": "Check rollout state",
+      "why": "Paused Deployments accept edits but create no new ReplicaSet.",
+      "commands": [
+        "kubectl get deploy web -o jsonpath='{.spec.paused}'",
+        "kubectl rollout status deployment/web --timeout=5s"
+      ],
+      "expect": "true"
+    },
+    {
+      "title": "Pods still run the old image",
+      "why": "Template changed but no rollout.",
+      "commands": [
+        "kubectl get pods -l app=web -o jsonpath='{.items[*].spec.containers[0].image}'"
+      ],
+      "expect": "nginx:1.26-alpine"
+    },
+    {
+      "title": "Resume",
+      "why": "Resuming applies all queued template edits in one rollout.",
+      "commands": [
+        "kubectl rollout resume deployment/web"
+      ],
+      "expect": "deployment.apps/web resumed"
+    },
+    {
+      "title": "Verify",
+      "why": "A single new revision is created.",
+      "commands": [
+        "kubectl rollout status deployment/web",
+        "kubectl get pods -l app=web -o jsonpath='{.items[*].spec.containers[0].image}'"
+      ],
+      "expect": "nginx:1.27-alpine"
+    }
+  ],
+  "hints": [
+    "kubectl get deploy web -o yaml | grep paused"
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Check spec.paused and run kubectl rollout resume."
+    ],
+    "inefficientApproaches": [
+      "Delete the Deployment."
+    ],
+    "rootCause": "spec.paused is true, so the Deployment controller does not roll out template changes."
+  },
+  "solutionAnalysis": {
+    "optimized": "Check spec.paused and run kubectl rollout resume.",
+    "optimizedWhy": "Pause is meant for batching edits; resume completes the intended rollout.",
+    "unoptimized": "Delete the Deployment.",
+    "unoptimizedWhy": "Needless downtime."
+  },
+  "solutions": [
+    "Root cause: spec.paused is true, so the Deployment controller does not roll out template changes.",
+    "Correct approach: Check spec.paused and run kubectl rollout resume."
+  ],
+  "fixCommands": [
+    "kubectl rollout resume deployment/web"
+  ],
+  "verifyCommands": [
+    "kubectl rollout status deployment/web",
+    "kubectl get pods -l app=web -o jsonpath='{.items[*].spec.containers[0].image}'"
+  ],
+  "interviewAnswer": "kubectl rollout pause lets me batch several template edits and release them as one revision; if nobody resumes, changes sit unapplied. I check spec.paused first.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl get pods -l app=web -o jsonpath='{.items[*].spec.containers[0].image}'   # expect: nginx:1.27-alpine"
+  ],
+  "brokenStateVerification": [
+    "kubectl get deploy web -o jsonpath='{.spec.paused}'   # expect: true"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get pods -l app=web -o jsonpath='{.items[*].spec.containers[0].image}'"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 3,
+    "broken": {
+      "command": "kubectl get deploy web -o jsonpath='{.spec.paused}'",
+      "contains": "true"
+    },
+    "fixed": {
+      "command": "kubectl get pods -l app=web -o jsonpath='{.items[*].spec.containers[0].image}'",
+      "contains": "nginx:1.27-alpine"
+    }
+  },
+  "contentStatus": "live-verified",
+  "labPrepare": [
+    "kubectl rollout status deployment/web --timeout=90s",
+    "kubectl rollout pause deployment/web",
+    "kubectl set image deployment/web web=nginx:1.27-alpine"
+  ],
+  "certificationDomains": {
+    "ckad": "Application Deployment",
+    "cka": "Troubleshooting"
+  }
+}

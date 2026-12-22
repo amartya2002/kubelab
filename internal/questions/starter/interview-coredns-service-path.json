@@ -1,0 +1,139 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-coredns-service-path",
+  "version": "1.0.0",
+  "title": "A Service name resolves to a ClusterIP, but HTTP fails. What should you check next?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Successful DNS resolution proves that a name was resolved, not that backends are ready or reachable. Check Service selector, EndpointSlices, port and targetPort, Pod listener, readiness, NetworkPolicies, and the client’s namespace and protocol. If traffic enters through a gateway, continue tracing that specific hop.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka",
+    "ckad"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Use the resolved IP as the boundary: from now on debug Service routing, not DNS.",
+    "`kubectl get endpointslices -l kubernetes.io/service-name=<svc>` shows whether any ready backend exists.",
+    "Test the Pod IP and port directly from the client Pod. If that works but the Service does not, the Service port mapping or selector is wrong.",
+    "Refused usually means no endpoints or listener; a timeout usually means a NetworkPolicy or network drop."
+  ],
+  "solutions": [
+    "Follow the packet path hop by hop and test at each layer with the same source Pod and protocol."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Services & Networking",
+    "ckad": "Services and Networking"
+  },
+  "solutionAnalysis": {
+    "optimized": "Follow the packet path hop by hop and test at each layer with the same source Pod and protocol.",
+    "optimizedWhy": "Following the packet path hop by hop with the same source Pod, from selector and endpoints to port, listener and policy, localizes the failure to one layer using evidence.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Continuing to treat it as a DNS problem or restarting cluster components ignores that the name already resolved; it changes shared infrastructure while the actual defect (selector, port or policy) remains."
+  },
+  "deepDive": [
+    "A DNS answer ends the DNS part of the story. If `nslookup web` returns `10.96.x.x`, the name exists and CoreDNS is working. A ClusterIP is a virtual IP: no interface holds it. kube-proxy (iptables, IPVS or nftables mode) or the CNI (Cilium eBPF) rewrites traffic to it into one of the Service's ready endpoint IPs and ports. So HTTP failing after successful DNS means a problem in that rewrite path or in the destination.",
+    "Walk the path in order. (1) Does the Service select any Pods? `kubectl get endpointslices` shows the ready addresses; empty means the selector does not match labels or Pods are not Ready (readiness probe failing). (2) Do the Service `port` and `targetPort` match what the app listens on? (3) Is the Pod actually listening on the Pod IP, not only localhost? (4) Does a NetworkPolicy on the client (egress) or the server (ingress) block that port? (5) Is it protocol-specific (UDP vs TCP, HTTP vs gRPC, HTTPS to an HTTP port)? (6) Is traffic going through a gateway or mesh whose own rules apply?",
+    "Use the same source as the failing client. A test from your laptop or a different namespace goes through different network policy and DNS, and answers a different question. `curl -v` tells you the stage: `Connection refused` (nothing listening or no endpoints and kube-proxy REJECT), `timed out` (dropped by policy or no route), `Empty reply`/`reset` (listener present but speaking another protocol or crashing).",
+    "Services with no ready endpoints behave differently by mode: kube-proxy installs a REJECT rule, so you get an immediate `connection refused`. A NetworkPolicy drop gives a timeout. That distinction alone narrows the cause."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a working backend and a client",
+      "why": "Start from a known good state so each following break is attributable.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine",
+        "kubectl -n kl-lab expose deployment web --port=80 --target-port=80",
+        "kubectl -n kl-lab run client --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/client --timeout=90s",
+        "kubectl -n kl-lab exec client -- wget -qO- -T 3 http://web | head -3"
+      ],
+      "expect": "The nginx welcome page HTML is printed."
+    },
+    {
+      "title": "Break the selector and observe a resolving but failing Service",
+      "why": "A selector that matches nothing leaves the Service with a ClusterIP and no endpoints.",
+      "commands": [
+        "kubectl -n kl-lab patch service web -p '{\"spec\":{\"selector\":{\"app\":\"wrong\"}}}'",
+        "kubectl -n kl-lab exec client -- nslookup web",
+        "kubectl -n kl-lab exec client -- wget -qO- -T 3 http://web"
+      ],
+      "expect": "nslookup returns the ClusterIP; wget fails with `Connection refused` quickly. DNS is not the problem."
+    },
+    {
+      "title": "Prove it with EndpointSlices",
+      "why": "Empty endpoints plus a selector that matches no Pods is a complete explanation.",
+      "commands": [
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web",
+        "kubectl -n kl-lab get svc web -o jsonpath='{.spec.selector}{\"\\n\"}'",
+        "kubectl -n kl-lab get pods --show-labels"
+      ],
+      "expect": "The EndpointSlice has no endpoints; the selector `app=wrong` does not equal the Pod label `app=web`."
+    },
+    {
+      "title": "Fix the selector and break the targetPort instead",
+      "why": "A second, different failure from the same symptom.",
+      "commands": [
+        "kubectl -n kl-lab patch service web -p '{\"spec\":{\"selector\":{\"app\":\"web\"},\"ports\":[{\"port\":80,\"targetPort\":8080}]}}'",
+        "kubectl -n kl-lab exec client -- wget -qO- -T 3 http://web"
+      ],
+      "expect": "Endpoints exist now but the connection is refused, because nothing listens on 8080 in the Pod."
+    },
+    {
+      "title": "Test the Pod directly to separate app from Service",
+      "why": "A direct request to the Pod IP isolates the destination from the Service layer.",
+      "commands": [
+        "POD_IP=$(kubectl -n kl-lab get pod -l app=web -o jsonpath='{.items[0].status.podIP}')",
+        "kubectl -n kl-lab exec client -- wget -qO- -T 3 http://$POD_IP:80 | head -2",
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{.items[0].ports}{\"\\n\"}'"
+      ],
+      "expect": "Direct 80 works, EndpointSlice shows port 8080. The Service targetPort is the culprit."
+    },
+    {
+      "title": "Add a NetworkPolicy to see the timeout signature",
+      "why": "Policy drops behave differently from refusals. This needs a CNI that enforces NetworkPolicy; on kind's default CNI it has no effect.",
+      "commands": [
+        "kubectl -n kl-lab patch service web -p '{\"spec\":{\"ports\":[{\"port\":80,\"targetPort\":80}]}}'",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: {name: deny-all-ingress}\nspec:\n  podSelector: {matchLabels: {app: web}}\n  policyTypes: [Ingress]\nEOF",
+        "kubectl -n kl-lab exec client -- wget -qO- -T 3 http://web"
+      ],
+      "expect": "With an enforcing CNI the request times out instead of being refused. Without enforcement it still works, which tells you your cluster does not enforce policies."
+    }
+  ],
+  "interviewAnswer": "A resolved ClusterIP only proves DNS worked, so I stop debugging DNS and follow the Service path with the same source Pod. I check that the Service selector matches Pod labels and that EndpointSlices have ready addresses, then that port and targetPort match the real listener, then test the Pod IP directly to separate the app from the Service. The failure signature helps: an immediate connection refused usually means no endpoints or no listener, a timeout points to a NetworkPolicy drop or routing, and a reset or empty reply points to a protocol mismatch. Finally I check readiness, NetworkPolicies and any gateway or mesh in the path.",
+  "commonMistakes": [
+    "Restarting CoreDNS because a Service call fails even though the name resolves.",
+    "Testing from a different namespace or from the node and drawing conclusions about the client Pod's path.",
+    "Ignoring readiness: Pods that are Running but not Ready are not endpoints.",
+    "Mixing up Service `port` (what clients use) and `targetPort` (what the container listens on).",
+    "Forgetting that a NetworkPolicy has no effect unless the CNI enforces it, so a test on one cluster does not transfer to another."
+  ],
+  "followUps": [
+    "What does kube-proxy do with a ClusterIP in iptables mode versus IPVS?",
+    "Why does a Service with no endpoints give `connection refused` while a NetworkPolicy drop gives a timeout?",
+    "How do EndpointSlices differ from Endpoints and why were they introduced?",
+    "How would you trace the same request through an Ingress or Gateway hop?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

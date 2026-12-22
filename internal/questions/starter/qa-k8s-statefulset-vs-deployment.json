@@ -1,0 +1,110 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-k8s-statefulset-vs-deployment",
+  "version": "1.1.0",
+  "title": "StatefulSet vs Deployment vs DaemonSet: how do you choose?",
+  "type": "interview",
+  "difficulty": "beginner",
+  "description": "A team wants to run Postgres, a stateless API and a log shipper. Which workload controller for each and why?",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview"
+  ],
+  "tags": [
+    "daemonset",
+    "deployment",
+    "kubernetes",
+    "statefulset"
+  ],
+  "estimatedMinutes": 12,
+  "points": 50,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Maps each workload to the right controller.",
+      "Knows the StatefulSet guarantees and its limits.",
+      "Mentions operators for databases."
+    ],
+    "inefficientApproaches": [
+      "Running a database as a Deployment with a shared PVC."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Maps each workload to the right controller.\nKnows the StatefulSet guarantees and its limits.\nMentions operators for databases.",
+    "optimizedWhy": "Stateless API: Deployment (interchangeable Pods, rolling updates). Postgres/Kafka/etcd: StatefulSet (stable network identity, stable per-Pod storage via volumeClaimTemplates, ordered start/stop and updates), ideally an operator for backups/failover. Log shipper: DaemonSet (one Pod per node). Batch work: Job/CronJob.",
+    "unoptimized": "Running a database as a Deployment with a shared PVC.",
+    "unoptimizedWhy": "Replicas would share one ReadWriteOnce volume and have no stable identity; corruption or scheduling failures follow."
+  },
+  "solutions": [
+    "Stateless API: Deployment (interchangeable Pods, rolling updates). Postgres/Kafka/etcd: StatefulSet (stable network identity, stable per-Pod storage via volumeClaimTemplates, ordered start/stop and updates), ideally an operator for backups/failover. Log shipper: DaemonSet (one Pod per node). Batch work: Job/CronJob."
+  ],
+  "interviewAnswer": "Stateless API: Deployment (interchangeable Pods, rolling updates). Postgres/Kafka/etcd: StatefulSet (stable network identity, stable per-Pod storage via volumeClaimTemplates, ordered start/stop and updates), ideally an operator for backups/failover. Log shipper: DaemonSet (one Pod per node). Batch work: Job/CronJob.",
+  "deepDive": [
+    "StatefulSet guarantees: ordinal names (db-0), stable DNS via a headless Service, a PVC per replica that survives rescheduling, ordered creation/deletion (OrderedReady) or parallel (Parallel policy). It does not provide replication or backups by itself.",
+    "Deleting a StatefulSet does not delete its PVCs (retention policy configurable since 1.27 with persistentVolumeClaimRetentionPolicy).",
+    "DaemonSets use tolerations to run on tainted nodes (control-plane) and respect nodeSelector; updates roll node by node with maxUnavailable."
+  ],
+  "followUps": [
+    "What is podManagementPolicy: Parallel?",
+    "What happens to PVCs when you scale down?",
+    "How do you do partitioned (canary) updates? (updateStrategy.rollingUpdate.partition)"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Create a StatefulSet and see stable identity",
+      "why": "Ordered Pods and PVCs.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl apply -n kl-lab -f - <<'EOF'\napiVersion: v1\nkind: Service\nmetadata: {name: db}\nspec: {clusterIP: None, selector: {app: db}, ports: [{port: 80}]}\n---\napiVersion: apps/v1\nkind: StatefulSet\nmetadata: {name: db}\nspec:\n  serviceName: db\n  replicas: 2\n  selector: {matchLabels: {app: db}}\n  template:\n    metadata: {labels: {app: db}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      containers: [{name: db, image: 'nginx:1.27-alpine'}]\nEOF",
+        "kubectl rollout status statefulset/db -n kl-lab",
+        "kubectl get pods -n kl-lab -l app=db"
+      ],
+      "expect": "db-0 then db-1"
+    },
+    {
+      "title": "Delete a Pod and see the same identity return",
+      "why": "Same name, same volume.",
+      "commands": [
+        "kubectl delete pod db-0 -n kl-lab",
+        "kubectl wait --for=condition=Ready pod/db-0 -n kl-lab --timeout=60s",
+        "kubectl get pod db-0 -n kl-lab"
+      ],
+      "expect": "db-0 recreated"
+    }
+  ],
+  "setupCommands": [
+    "kubectl create namespace kl-lab",
+    "kubectl apply -n kl-lab -f - <<'EOF'\napiVersion: v1\nkind: Service\nmetadata: {name: db}\nspec: {clusterIP: None, selector: {app: db}, ports: [{port: 80}]}\n---\napiVersion: apps/v1\nkind: StatefulSet\nmetadata: {name: db}\nspec:\n  serviceName: db\n  replicas: 2\n  selector: {matchLabels: {app: db}}\n  template:\n    metadata: {labels: {app: db}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      containers: [{name: db, image: 'nginx:1.27-alpine'}]\nEOF",
+    "kubectl rollout status statefulset/db -n kl-lab",
+    "kubectl get pods -n kl-lab -l app=db",
+    "kubectl delete pod db-0 -n kl-lab",
+    "kubectl wait --for=condition=Ready pod/db-0 -n kl-lab --timeout=60s",
+    "kubectl get pod db-0 -n kl-lab"
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab   # skip if you already created it",
+    "Create a StatefulSet and see stable identity: `kubectl create namespace kl-lab`",
+    "Delete a Pod and see the same identity return: `kubectl delete pod db-0 -n kl-lab`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  },
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling",
+    "ckad": "Application Design and Build"
+  }
+}

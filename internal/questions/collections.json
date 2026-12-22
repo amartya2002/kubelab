@@ -1,0 +1,67 @@
+{
+  "schemaVersion": "1.0.0",
+  "curriculumCheckedAt": "2026-11-27",
+  "collections": [
+    {
+      "id": "cka",
+      "title": "Certified Kubernetes Administrator (CKA)",
+      "source": "https://www.cncf.io/training/certification/cka/",
+      "curriculumVersion": "CNCF domain weights checked 2026-11-27",
+      "domains": [
+        {
+          "name": "Cluster Architecture, Installation & Configuration",
+          "weight": 25
+        },
+        {
+          "name": "Workloads & Scheduling",
+          "weight": 15
+        },
+        {
+          "name": "Services & Networking",
+          "weight": 20
+        },
+        {
+          "name": "Storage",
+          "weight": 10
+        },
+        {
+          "name": "Troubleshooting",
+          "weight": 30
+        }
+      ]
+    },
+    {
+      "id": "ckad",
+      "title": "Certified Kubernetes Application Developer (CKAD)",
+      "source": "https://www.cncf.io/training/certification/ckad/",
+      "curriculumVersion": "CNCF domain weights checked 2026-11-27",
+      "domains": [
+        {
+          "name": "Application Design and Build",
+          "weight": 20
+        },
+        {
+          "name": "Application Deployment",
+          "weight": 20
+        },
+        {
+          "name": "Application Observability and Maintenance",
+          "weight": 15
+        },
+        {
+          "name": "Application Environment, Configuration and Security",
+          "weight": 25
+        },
+        {
+          "name": "Services and Networking",
+          "weight": 20
+        }
+      ]
+    },
+    {
+      "id": "interview",
+      "title": "Kubernetes Interview",
+      "description": "Original Kubernetes interview practice questions."
+    }
+  ]
+}

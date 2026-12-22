@@ -1,0 +1,151 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-task-mount-configmap-as-file",
+  "version": "1.1.0",
+  "title": "Task: mount a ConfigMap as a file and prove the app reads it",
+  "type": "task",
+  "difficulty": "beginner",
+  "description": "CKAD-style task: the Deployment runs but has no config file. Mount ConfigMap app-config at /etc/app so /etc/app/app.properties exists, read-only.",
+  "collections": [
+    "ckad"
+  ],
+  "tags": [
+    "configmap",
+    "kubernetes",
+    "task",
+    "volumes"
+  ],
+  "estimatedMinutes": 20,
+  "points": 50,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\",\"metadata\":{\"name\":\"app-config\"},\"data\":{\"app.properties\":\"greeting=hello\\nmode=prod\\n\"}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"app\",\"labels\":{\"app\":\"app\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"app\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"app\"}},\"spec\":{\"containers\":[{\"name\":\"app\",\"image\":\"busybox:1.36\",\"command\":[\"sh\",\"-c\",\"sleep 3600\"]}],\"terminationGracePeriodSeconds\":1}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "cat /etc/app/app.properties: No such file or directory."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~5s, then confirm the broken state: `kubectl exec deploy/app -- cat /etc/app/app.properties 2>&1`"
+  ],
+  "setupCommands": [
+    "kubectl exec deploy/app -- cat /etc/app/app.properties 2>&1",
+    "kubectl patch deployment app --type=json -p '[{\"op\":\"add\",\"path\":\"/spec/template/spec/volumes\",\"value\":[{\"name\":\"cfg\",\"configMap\":{\"name\":\"app-config\"}}]},{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/volumeMounts\",\"value\":[{\"name\":\"cfg\",\"mountPath\":\"/etc/app\",\"readOnly\":true}]}]'",
+    "kubectl rollout status deployment/app",
+    "kubectl exec deploy/app -- cat /etc/app/app.properties"
+  ],
+  "walkthrough": [
+    {
+      "title": "Confirm the file is missing",
+      "why": "The Pod does not mount the ConfigMap.",
+      "commands": [
+        "kubectl exec deploy/app -- cat /etc/app/app.properties 2>&1"
+      ],
+      "expect": "No such file or directory"
+    },
+    {
+      "title": "Add volume and mount",
+      "why": "Each ConfigMap key becomes a file. readOnly is the default for ConfigMap volumes.",
+      "commands": [
+        "kubectl patch deployment app --type=json -p '[{\"op\":\"add\",\"path\":\"/spec/template/spec/volumes\",\"value\":[{\"name\":\"cfg\",\"configMap\":{\"name\":\"app-config\"}}]},{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/volumeMounts\",\"value\":[{\"name\":\"cfg\",\"mountPath\":\"/etc/app\",\"readOnly\":true}]}]'"
+      ],
+      "expect": "deployment.apps/app patched"
+    },
+    {
+      "title": "Verify",
+      "why": "The file exists with the ConfigMap content.",
+      "commands": [
+        "kubectl rollout status deployment/app",
+        "kubectl exec deploy/app -- cat /etc/app/app.properties"
+      ],
+      "expect": "greeting=hello"
+    },
+    {
+      "title": "Exam tip",
+      "why": "Generate YAML quickly: kubectl create deployment ... --dry-run=client -o yaml, then add volumes/volumeMounts, or use kubectl edit.",
+      "commands": [],
+      "expect": ""
+    }
+  ],
+  "hints": [
+    "volumes at Pod level, volumeMounts at container level."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Declare a configMap volume and mount it at the path; verify with exec cat."
+    ],
+    "inefficientApproaches": [
+      "Copy the file into the image."
+    ],
+    "rootCause": "Task: the manifest has no volume/volumeMount for the ConfigMap."
+  },
+  "solutionAnalysis": {
+    "optimized": "Declare a configMap volume and mount it at the path; verify with exec cat.",
+    "optimizedWhy": "Keys become files and update automatically (except subPath mounts).",
+    "unoptimized": "Copy the file into the image.",
+    "unoptimizedWhy": "Couples config to the image and needs a rebuild per change."
+  },
+  "solutions": [
+    "Root cause: Task: the manifest has no volume/volumeMount for the ConfigMap.",
+    "Correct approach: Declare a configMap volume and mount it at the path; verify with exec cat."
+  ],
+  "fixCommands": [
+    "kubectl patch deployment app --type=json -p '[{\"op\":\"add\",\"path\":\"/spec/template/spec/volumes\",\"value\":[{\"name\":\"cfg\",\"configMap\":{\"name\":\"app-config\"}}]},{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/volumeMounts\",\"value\":[{\"name\":\"cfg\",\"mountPath\":\"/etc/app\",\"readOnly\":true}]}]'"
+  ],
+  "verifyCommands": [
+    "kubectl exec deploy/app -- cat /etc/app/app.properties"
+  ],
+  "interviewAnswer": "Mount a ConfigMap by declaring spec.volumes[].configMap and a volumeMount in the container; each key becomes a file under the mount path.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl exec deploy/app -- cat /etc/app/app.properties   # expect: greeting=hello"
+  ],
+  "brokenStateVerification": [
+    "kubectl exec deploy/app -- cat /etc/app/app.properties 2>&1   # expect: No such file"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl exec deploy/app -- cat /etc/app/app.properties"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 5,
+    "broken": {
+      "command": "kubectl exec deploy/app -- cat /etc/app/app.properties 2>&1",
+      "contains": "No such file"
+    },
+    "fixed": {
+      "command": "kubectl exec deploy/app -- cat /etc/app/app.properties",
+      "contains": "greeting=hello"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "ckad": "Application Environment, Configuration and Security"
+  }
+}

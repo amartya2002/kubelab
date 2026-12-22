@@ -1,0 +1,141 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-replicaset-ownership",
+  "version": "1.0.0",
+  "title": "What happens if you manually scale a ReplicaSet controlled by a Deployment?",
+  "type": "interview",
+  "difficulty": "beginner",
+  "description": "The Deployment controller reconciles its desired replica count and manages ReplicaSets as part of rollout history. A direct scale of a child ReplicaSet can be overwritten by the Deployment’s reconciliation. Change the Deployment scale or replica field in its authoritative configuration, and inspect rollout state if the value quickly changes back.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "ckad"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Follow ownerReferences from Pod to ReplicaSet to Deployment to find the authoritative object.",
+    "Scale the Deployment (or its source of truth), not the child ReplicaSet.",
+    "If the value keeps changing back, check for an HPA, GitOps controller or operator also writing it.",
+    "Use `kubectl rollout status` and `kubectl get rs` to see current and old revisions."
+  ],
+  "solutions": [
+    "Change the Deployment or its source of truth, then let its controller converge the child ReplicaSet."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "ckad": "Application Deployment"
+  },
+  "solutionAnalysis": {
+    "optimized": "Change the Deployment or its source of truth, then let its controller converge the child ReplicaSet.",
+    "optimizedWhy": "Changing the Deployment or its source of truth lets the controller converge the child ReplicaSet, so the change persists and rollout history stays consistent.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Scaling the child ReplicaSet fights the owning controller, so the change is silently reverted or disturbs a rollout in progress."
+  },
+  "deepDive": [
+    "A Deployment does not run Pods itself. It creates ReplicaSets (one per Pod template revision) and sets their `replicas`, and each ReplicaSet creates Pods. Ownership is explicit in `metadata.ownerReferences` (Pod to ReplicaSet to Deployment). The Deployment controller keeps its desired total replicas (spec.replicas) split across the current and previous ReplicaSets according to the update strategy.",
+    "If you scale a child ReplicaSet directly (`kubectl scale rs <name> --replicas=10`), the ReplicaSet controller obeys at once, but the Deployment controller notices that the ReplicaSet's replicas differ from what it wants and rewrites them within seconds. For the active ReplicaSet this is a revert to the Deployment's `spec.replicas`; for old ReplicaSets (kept for rollback, normally at 0) the Deployment resets them to 0 or the rollout-computed value. So manual changes to children do not persist, and during a rollout they can disturb the rollout arithmetic.",
+    "Where to make changes: scale the Deployment (`kubectl scale deployment`, or `spec.replicas` in the source of truth, or let an HPA manage it). Do not keep `replicas` in Git manifests if an HPA owns the field. If a value keeps changing back, find all writers: GitOps controller, HPA, operator, another person's script. Look at `kubectl rollout status`, the Deployment conditions, and `kubectl get rs` to see the revision history (`revisionHistoryLimit`, default 10).",
+    "Edge cases worth knowing: a ReplicaSet created manually without an owner is not touched by the Deployment but also not managed by it; Pods adopt or orphan based on label selectors and ownerReferences (orphaning Pods with `--cascade=orphan` leaves them running); and overlapping selectors between ReplicaSets or Deployments cause fights over Pods, which is why selectors must be unique per controller."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a Deployment and look at its ReplicaSet and ownership",
+      "why": "The chain Deployment -> ReplicaSet -> Pod is visible through ownerReferences.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine --replicas=2",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab get rs,pods",
+        "kubectl -n kl-lab get rs -o jsonpath='{.items[0].metadata.ownerReferences[0].kind}/{.items[0].metadata.ownerReferences[0].name}{\"\\n\"}'"
+      ],
+      "expect": "One ReplicaSet owned by `Deployment/web` with 2 Pods."
+    },
+    {
+      "title": "Scale the child ReplicaSet directly",
+      "why": "The ReplicaSet obeys immediately.",
+      "commands": [
+        "RS=$(kubectl -n kl-lab get rs -l app=web -o jsonpath='{.items[0].metadata.name}')",
+        "kubectl -n kl-lab scale rs $RS --replicas=6",
+        "kubectl -n kl-lab get rs $RS -o jsonpath='{.spec.replicas}{\"\\n\"}'"
+      ],
+      "expect": "6, briefly."
+    },
+    {
+      "title": "Watch the Deployment controller revert it",
+      "why": "The authoritative object wins.",
+      "commands": [
+        "sleep 5",
+        "kubectl -n kl-lab get rs $RS -o jsonpath='{.spec.replicas}{\"\\n\"}'",
+        "kubectl -n kl-lab get pods",
+        "kubectl -n kl-lab get events --sort-by=.lastTimestamp | grep -i -E 'ScalingReplicaSet' | tail -4"
+      ],
+      "expect": "Back to 2, with `Scaled up replica set ... to 6` and `Scaled down ... to 2` events from the Deployment controller."
+    },
+    {
+      "title": "Change the Deployment instead",
+      "why": "The right place to change replicas.",
+      "commands": [
+        "kubectl -n kl-lab scale deployment web --replicas=4",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab get rs"
+      ],
+      "expect": "The same ReplicaSet now has 4."
+    },
+    {
+      "title": "Create a second revision and inspect old ReplicaSets",
+      "why": "Old ReplicaSets stay at 0 for rollback and the Deployment controls them too.",
+      "commands": [
+        "kubectl -n kl-lab set image deployment/web nginx=nginx:1.27.1-alpine",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=120s",
+        "kubectl -n kl-lab get rs -o custom-columns=NAME:.metadata.name,DESIRED:.spec.replicas,READY:.status.readyReplicas,REVISION:.metadata.annotations.deployment\\.kubernetes\\.io/revision",
+        "OLD=$(kubectl -n kl-lab get rs -o jsonpath='{range .items[?(@.spec.replicas==0)]}{.metadata.name}{\"\\n\"}{end}' | head -1)",
+        "kubectl -n kl-lab scale rs $OLD --replicas=3",
+        "sleep 6",
+        "kubectl -n kl-lab get rs"
+      ],
+      "expect": "Two ReplicaSets; scaling the old one to 3 is reverted to 0 again."
+    },
+    {
+      "title": "Orphan the Pods to see ownership matter, then clean up",
+      "why": "Deleting with --cascade=orphan removes the controller but not the Pods.",
+      "commands": [
+        "kubectl -n kl-lab delete deployment web --cascade=orphan",
+        "kubectl -n kl-lab get rs,pods",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "ReplicaSets and Pods remain without a Deployment (ownerReferences are removed from the ReplicaSets); the namespace deletion removes everything."
+    }
+  ],
+  "interviewAnswer": "A Deployment owns ReplicaSets and continuously reconciles their replica counts and templates, so scaling a child ReplicaSet directly is reverted within seconds by the Deployment controller. The authoritative object is the Deployment, or the Git manifest or HPA that drives it, so I scale there. If a replica count keeps changing back, I look for all writers: the Deployment itself, an HPA, a GitOps controller or an operator, and I keep replicas out of the manifest when an HPA owns it. I inspect rollout status, the ownerReferences chain and the ReplicaSet history to understand what the controller is trying to do.",
+  "commonMistakes": [
+    "Scaling a ReplicaSet to fix capacity and being surprised that the Deployment resets it.",
+    "Keeping `replicas` in a manifest while an HPA also manages the Deployment.",
+    "Deleting old ReplicaSets by hand and losing rollback history.",
+    "Using overlapping label selectors between controllers, causing Pods to be fought over.",
+    "Deleting a Deployment with `--cascade=orphan` by mistake and leaving unmanaged Pods running."
+  ],
+  "followUps": [
+    "What is `revisionHistoryLimit` and how does `rollout undo` use old ReplicaSets?",
+    "How does `kubectl delete --cascade` (foreground, background, orphan) change ownership handling?",
+    "How do Pods get adopted by a ReplicaSet through matching selectors?",
+    "How do HPA and Deployment `replicas` interact in GitOps workflows?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

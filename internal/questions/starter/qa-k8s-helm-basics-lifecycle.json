@@ -1,0 +1,121 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-k8s-helm-basics-lifecycle",
+  "version": "1.1.0",
+  "title": "Helm: charts, releases, values, upgrades and rollbacks",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Explain what Helm adds on top of kubectl apply. How do values, templates and release history work, and how do you roll back a bad upgrade?",
+  "collections": [
+    "ckad",
+    "devops-gitops",
+    "interview"
+  ],
+  "tags": [
+    "helm",
+    "kubernetes",
+    "packaging"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Describes release secrets and revision history.",
+      "Knows values precedence and helm template.",
+      "Mentions rollback creates a new revision."
+    ],
+    "inefficientApproaches": [
+      "Editing live objects with kubectl after a Helm install."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Describes release secrets and revision history.\nKnows values precedence and helm template.\nMentions rollback creates a new revision.",
+    "optimizedWhy": "Helm packages manifests as charts with Go templates and default values. helm install creates a release (name + namespace) and stores each revision's rendered manifest and values as a Secret (sh.helm.release.v1.NAME.vN) in the release namespace. helm upgrade renders new manifests, three-way merges against the live state and records a new revision; helm rollback re-applies a previous revision's manifest as a new revision. Values layer: chart values.yaml < -f files (in order) < --set. Use helm template to render without a cluster, --dry-run=server to validate, and helm diff plugin in CI.",
+    "unoptimized": "Editing live objects with kubectl after a Helm install.",
+    "unoptimizedWhy": "The next helm upgrade can overwrite or conflict with manual edits (drift)."
+  },
+  "solutions": [
+    "Helm packages manifests as charts with Go templates and default values. helm install creates a release (name + namespace) and stores each revision's rendered manifest and values as a Secret (sh.helm.release.v1.NAME.vN) in the release namespace. helm upgrade renders new manifests, three-way merges against the live state and records a new revision; helm rollback re-applies a previous revision's manifest as a new revision. Values layer: chart values.yaml < -f files (in order) < --set. Use helm template to render without a cluster, --dry-run=server to validate, and helm diff plugin in CI."
+  ],
+  "interviewAnswer": "Helm packages manifests as charts with Go templates and default values. helm install creates a release (name + namespace) and stores each revision's rendered manifest and values as a Secret (sh.helm.release.v1.NAME.vN) in the release namespace. helm upgrade renders new manifests, three-way merges against the live state and records a new revision; helm rollback re-applies a previous revision's manifest as a new revision. Values layer: chart values.yaml < -f files (in order) < --set. Use helm template to render without a cluster, --dry-run=server to validate, and helm diff plugin in CI.",
+  "deepDive": [
+    "Release state lives in the cluster, so two people running helm upgrade on different laptops see the same history. helm uninstall deletes the objects but --keep-history preserves revisions.",
+    "Chart structure: Chart.yaml, values.yaml, templates/ (with _helpers.tpl), charts/ (dependencies), crds/ (installed once, never upgraded or deleted by Helm).",
+    "Hooks (pre-install, post-upgrade) run Jobs at lifecycle points; failures can leave a release in pending-upgrade/failed. Fix with helm rollback or helm uninstall after inspection.",
+    "Pitfalls: secrets in values committed to git (use helm-secrets/SOPS/External Secrets), templates with unquoted strings, forgetting to bump image tags, or CRD upgrades."
+  ],
+  "followUps": [
+    "How do you manage CRDs with Helm?",
+    "Helm vs Kustomize: when would you pick each?",
+    "What does --atomic do?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Create and install a minimal chart",
+      "why": "helm create scaffolds a chart.",
+      "commands": [
+        "mkdir -p /tmp/kl-helm && cd /tmp/kl-helm && helm create demo >/dev/null",
+        "helm install demo /tmp/kl-helm/demo -n kl-lab --create-namespace --set replicaCount=1 --set image.tag=1.27-alpine --set image.repository=nginx",
+        "helm list -n kl-lab"
+      ],
+      "expect": "STATUS deployed, REVISION 1"
+    },
+    {
+      "title": "Upgrade then roll back",
+      "why": "History shows both.",
+      "commands": [
+        "helm upgrade demo /tmp/kl-helm/demo -n kl-lab --set replicaCount=2 --set image.repository=nginx --set image.tag=1.27-alpine",
+        "helm history demo -n kl-lab",
+        "helm rollback demo 1 -n kl-lab",
+        "helm history demo -n kl-lab"
+      ],
+      "expect": "revision 3 = rollback to 1"
+    },
+    {
+      "title": "Inspect the stored release",
+      "why": "Helm keeps state as Secrets.",
+      "commands": [
+        "kubectl get secrets -n kl-lab -l owner=helm"
+      ],
+      "expect": "sh.helm.release.v1.demo.v1..v3"
+    }
+  ],
+  "setupCommands": [
+    "mkdir -p /tmp/kl-helm && cd /tmp/kl-helm && helm create demo >/dev/null",
+    "helm install demo /tmp/kl-helm/demo -n kl-lab --create-namespace --set replicaCount=1 --set image.tag=1.27-alpine --set image.repository=nginx",
+    "helm list -n kl-lab",
+    "helm upgrade demo /tmp/kl-helm/demo -n kl-lab --set replicaCount=2 --set image.repository=nginx --set image.tag=1.27-alpine",
+    "helm history demo -n kl-lab",
+    "helm rollback demo 1 -n kl-lab",
+    "helm history demo -n kl-lab",
+    "kubectl get secrets -n kl-lab -l owner=helm"
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab   # skip if you already created it",
+    "Create and install a minimal chart: `mkdir -p /tmp/kl-helm && cd /tmp/kl-helm && helm create demo >/dev/null`",
+    "Upgrade then roll back: `helm upgrade demo /tmp/kl-helm/demo -n kl-lab --set replicaCount=2 --set image.repository=nginx --set image.tag=1.27-alpine`",
+    "Inspect the stored release: `kubectl get secrets -n kl-lab -l owner=helm`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "helm uninstall demo -n kl-lab",
+      "kubectl delete namespace kl-lab --wait=false",
+      "rm -rf /tmp/kl-helm"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  },
+  "certificationDomains": {
+    "ckad": "Application Deployment"
+  }
+}

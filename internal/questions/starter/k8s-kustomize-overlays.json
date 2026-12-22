@@ -1,0 +1,143 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "k8s-kustomize-overlays",
+  "version": "1.0.0",
+  "title": "Manage dev/prod differences without copy-paste YAML",
+  "type": "interview",
+  "difficulty": "beginner",
+  "description": "Your team copies whole manifest folders per environment and they drift. Propose a structure.",
+  "collections": [
+    "ckad",
+    "devops-gitops",
+    "interview"
+  ],
+  "tags": [
+    "helm",
+    "kubernetes",
+    "kustomize"
+  ],
+  "estimatedMinutes": 15,
+  "points": 50,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "reproductionSteps": [
+    "mkdir -p base overlays/prod && kubectl create deployment web --image=nginx:1.27-alpine --dry-run=client -o yaml > base/deploy.yaml",
+    "printf 'resources: [deploy.yaml]\\n' > base/kustomization.yaml",
+    "printf 'resources: [../../base]\\nreplicas: [{name: web, count: 5}]\\n' > overlays/prod/kustomization.yaml"
+  ],
+  "setupCommands": [
+    "kubectl kustomize overlays/prod"
+  ],
+  "hints": [
+    "Base plus overlays.",
+    "Render and diff.",
+    "Generators with hashes."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Kustomize base + overlays (patches, replicas, images, configMapGenerator), or a Helm chart with per-env values. Render in CI and diff."
+    ],
+    "inefficientApproaches": [
+      "Copy folders per env."
+    ],
+    "rootCause": "Duplication without a shared base."
+  },
+  "solutionAnalysis": {
+    "optimized": "Kustomize base + overlays (patches, replicas, images, configMapGenerator), or a Helm chart with per-env values. Render in CI and diff.",
+    "optimizedWhy": "Overlays keep a single source of truth and make differences explicit and reviewable.",
+    "unoptimized": "Copy folders per env.",
+    "unoptimizedWhy": "Copied folders drift silently and multiply fixes."
+  },
+  "solutions": [
+    "Root cause: Duplication without a shared base.",
+    "Correct approach: Kustomize base + overlays (patches, replicas, images, configMapGenerator), or a Helm chart with per-env values. Render in CI and diff."
+  ],
+  "fixCommands": [
+    "kubectl apply -k overlays/prod"
+  ],
+  "verifyCommands": [
+    "kubectl get deploy web -o jsonpath='{.spec.replicas}'   # 5"
+  ],
+  "certificationDomains": {
+    "ckad": "Application Deployment"
+  },
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Kustomize builds environment variants from a shared `base` plus per-environment `overlays` that patch only what differs (replicas, resources, image tags, config, namespaces), with no templating and no copy-paste, so environments cannot silently drift. `kubectl kustomize overlays/prod` renders the result; `kubectl apply -k` applies it.",
+    "Structure: `base/` (deployment, service, kustomization.yaml listing resources), `overlays/dev|staging|prod/kustomization.yaml` referencing `../../base`, with `patches` (strategic merge or JSON6902), `images:` for tags/digests, `replicas:`, `namePrefix`/`namespace`, and `configMapGenerator`/`secretGenerator` (hash suffix triggers rollouts on change). Components share optional features.",
+    "Compared with Helm: Kustomize patches plain YAML and is simple for in-house apps; Helm packages and parameterizes third-party charts. They combine: render Helm then patch. In GitOps, each overlay maps to an Application. Keep secrets out of Git."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a base",
+      "why": "Common manifests.",
+      "commands": [
+        "mkdir -p /tmp/kz/base /tmp/kz/overlays/dev /tmp/kz/overlays/prod",
+        "cat > /tmp/kz/base/deploy.yaml <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  replicas: 1\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n    spec:\n      containers: [{name: c, image: nginx, resources: {requests: {cpu: 50m, memory: 64Mi}}}]\nEOF",
+        "cat > /tmp/kz/base/kustomization.yaml <<'EOF'\nresources: [deploy.yaml]\nEOF"
+      ],
+      "expect": "Base files exist."
+    },
+    {
+      "title": "Create dev and prod overlays",
+      "why": "Only differences are declared.",
+      "commands": [
+        "cat > /tmp/kz/overlays/dev/kustomization.yaml <<'EOF'\nresources: [../../base]\nnamespace: dev\nimages: [{name: nginx, newTag: 1.27-alpine}]\nEOF",
+        "cat > /tmp/kz/overlays/prod/kustomization.yaml <<'EOF'\nresources: [../../base]\nnamespace: prod\nreplicas: [{name: web, count: 4}]\nimages: [{name: nginx, newTag: 1.26-alpine}]\npatches:\n- target: {kind: Deployment, name: web}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/resources/requests/cpu\n      value: 500m\nEOF"
+      ],
+      "expect": "Two small overlays."
+    },
+    {
+      "title": "Render and compare",
+      "why": "Inspect output before applying.",
+      "commands": [
+        "kubectl kustomize /tmp/kz/overlays/dev | grep -E 'namespace|replicas|image:|cpu'",
+        "kubectl kustomize /tmp/kz/overlays/prod | grep -E 'namespace|replicas|image:|cpu'",
+        "diff <(kubectl kustomize /tmp/kz/overlays/dev) <(kubectl kustomize /tmp/kz/overlays/prod)"
+      ],
+      "expect": "dev: 1 replica, 1.27; prod: 4 replicas, 1.26, 500m CPU."
+    },
+    {
+      "title": "Generate ConfigMaps with a hash suffix",
+      "why": "Content changes roll out automatically.",
+      "commands": [
+        "cat > /tmp/kz/overlays/dev/kustomization.yaml <<'EOF'\nresources: [../../base]\nnamespace: dev\nconfigMapGenerator: [{name: app-config, literals: [MODE=dev]}]\nEOF",
+        "kubectl kustomize /tmp/kz/overlays/dev | grep -E 'name: app-config'"
+      ],
+      "expect": "`app-config-<hash>`: changing the literal changes the name and the Pods that reference it."
+    },
+    {
+      "title": "Apply to a disposable namespace and clean up",
+      "why": "Dry-run first.",
+      "commands": [
+        "kubectl create namespace dev",
+        "kubectl apply -k /tmp/kz/overlays/dev --dry-run=server",
+        "kubectl delete namespace dev --wait=false; rm -rf /tmp/kz"
+      ],
+      "expect": "Server dry-run passes; cleanup done."
+    }
+  ],
+  "interviewAnswer": "I put shared manifests in a base and create per-environment overlays that reference it and declare only differences: namespace, replicas, image tags or digests, resource patches and generated ConfigMaps whose hash suffix triggers rollouts. I render with kubectl kustomize, diff environments, apply with kubectl apply -k or via GitOps Applications per overlay, keep secrets out of Git, and use Helm for third-party charts when appropriate.",
+  "commonMistakes": [
+    "Copying folders per environment.",
+    "Huge patches that duplicate the base.",
+    "Secrets in Git."
+  ],
+  "followUps": [
+    "Components?",
+    "Kustomize vs Helm?",
+    "GitOps mapping?"
+  ]
+}

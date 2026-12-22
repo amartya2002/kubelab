@@ -1,0 +1,162 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "k8s-hpa-unknown-metrics",
+  "version": "1.0.0",
+  "title": "HPA shows <unknown> targets and never scales",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "An HPA targeting 70% CPU never scales. kubectl get hpa shows TARGETS <unknown>/70%. Fix it.",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview"
+  ],
+  "tags": [
+    "autoscaling",
+    "hpa",
+    "kubernetes",
+    "metrics"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "TARGETS <unknown>/70%.",
+    "Events: failed to get cpu utilization: missing request for cpu."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab && kubectl config set-context --current --namespace kl-lab",
+    "kubectl create deployment cpu --image=nginx:1.27-alpine",
+    "kubectl autoscale deployment cpu --cpu-percent=70 --min=1 --max=5",
+    "kubectl get hpa"
+  ],
+  "setupCommands": [
+    "kubectl describe hpa cpu",
+    "kubectl get apiservice v1beta1.metrics.k8s.io",
+    "kubectl top pods"
+  ],
+  "hints": [
+    "`kubectl describe hpa` events.",
+    "Utilization needs requests.",
+    "Check metrics-server APIService."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Check metrics-server is installed and the APIService is Available.",
+      "Set CPU requests on the target containers: utilization is computed as usage/request."
+    ],
+    "inefficientApproaches": [
+      "Switch to a fixed replica count of 10.",
+      "Restart the HPA object."
+    ],
+    "rootCause": "Utilization percent needs a CPU request as the denominator, and metrics-server as the data source."
+  },
+  "solutionAnalysis": {
+    "optimized": "Check metrics-server is installed and the APIService is Available.\nSet CPU requests on the target containers: utilization is computed as usage/request.",
+    "optimizedWhy": "Requests plus a healthy metrics pipeline make HPA computable.",
+    "unoptimized": "Switch to a fixed replica count of 10.\nRestart the HPA object.",
+    "unoptimizedWhy": "Tuning thresholds cannot compute a missing metric."
+  },
+  "solutions": [
+    "Root cause: Utilization percent needs a CPU request as the denominator, and metrics-server as the data source.",
+    "Correct approach: Check metrics-server is installed and the APIService is Available. Set CPU requests on the target containers: utilization is computed as usage/request."
+  ],
+  "fixCommands": [
+    "kubectl set resources deployment/cpu --requests=cpu=100m",
+    "# if metrics API is missing: kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml"
+  ],
+  "verifyCommands": [
+    "kubectl get hpa cpu   # TARGETS 0%/70%"
+  ],
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling",
+    "ckad": "Application Deployment"
+  },
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "HPA TARGETS `<unknown>/70%` means the controller cannot get the metric. Common causes: metrics-server missing or unhealthy (`kubectl get apiservice v1beta1.metrics.k8s.io` not Available), the target Pods have no CPU `requests` (utilization is a percentage of requests, so it cannot be computed), wrong scaleTargetRef, or Pods not yet reporting.",
+    "Fix in order: ensure metrics-server runs (`kubectl top pods` works), set CPU requests on the target containers, then re-check HPA events (`FailedGetResourceMetric: missing request for cpu`).",
+    "Scaling needs headroom: HPA reacts to utilization relative to requests, and the cluster must have capacity or an autoscaler."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Deployment without CPU requests and an HPA targeting 70% CPU (needs metrics-server).",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine --replicas=1",
+        "kubectl -n kl-lab autoscale deployment web --cpu-percent=70 --min=1 --max=4",
+        "sleep 45"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab get hpa web"
+      ],
+      "expect": "TARGETS `<unknown>/70%`."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab describe hpa web | grep -i -E 'missing request|unable|FailedGet' | head -3",
+        "kubectl get apiservice v1beta1.metrics.k8s.io",
+        "kubectl top nodes 2>&1 | head -2"
+      ],
+      "expect": "`missing request for cpu` (or metrics API unavailable)."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab set resources deployment/web --requests=cpu=50m",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "sleep 60"
+      ],
+      "expect": "Requests exist, so utilization can be computed."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get hpa web"
+      ],
+      "expect": "A real percentage such as `0%/70%`."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "Unknown targets mean the HPA cannot compute utilization. I check metrics-server availability and kubectl top, then HPA events; the usual cause is missing CPU requests on the target Pods, since utilization is relative to requests. I set requests, wait for metrics and verify the target shows a percentage and scaling works.",
+  "commonMistakes": [
+    "Setting limits only.",
+    "Wrong scaleTargetRef.",
+    "Not waiting for the first metric window."
+  ],
+  "followUps": [
+    "Custom/external metrics?",
+    "Scale-down stabilization?",
+    "HPA and VPA together?"
+  ]
+}

@@ -1,0 +1,152 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "k8s-job-backofflimit",
+  "version": "1.0.0",
+  "title": "Job keeps failing silently and stops retrying",
+  "type": "troubleshooting",
+  "difficulty": "beginner",
+  "description": "A migration Job shows 0/1 completions and condition BackoffLimitExceeded. Find out why it failed.",
+  "collections": [
+    "ckad"
+  ],
+  "tags": [
+    "jobs",
+    "kubernetes"
+  ],
+  "estimatedMinutes": 15,
+  "points": 50,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "Job Failed: BackoffLimitExceeded."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab && kubectl config set-context --current --namespace kl-lab",
+    "kubectl create job migrate --image=busybox:1.36 -- sh -c 'echo connecting; exit 3'",
+    "kubectl get jobs -w"
+  ],
+  "setupCommands": [
+    "kubectl describe job migrate",
+    "kubectl get pods -l job-name=migrate",
+    "kubectl logs -l job-name=migrate --tail=20"
+  ],
+  "hints": [
+    "Logs of failed Pods persist with Never.",
+    "Read the exit codes.",
+    "New Job for the fix."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Read logs of the failed Pods (they're kept unless ttl removes them). Fix the cause, then delete and recreate the Job (Jobs are immutable in template)."
+    ],
+    "inefficientApproaches": [
+      "Set backoffLimit: 1000."
+    ],
+    "rootCause": "The container exits non-zero every time; after backoffLimit (6) retries the Job is marked failed."
+  },
+  "solutionAnalysis": {
+    "optimized": "Read logs of the failed Pods (they're kept unless ttl removes them). Fix the cause, then delete and recreate the Job (Jobs are immutable in template).",
+    "optimizedWhy": "Reading the real error and fixing it, idempotently, solves the failure.",
+    "unoptimized": "Set backoffLimit: 1000.",
+    "unoptimizedWhy": "More retries repeat the failure."
+  },
+  "solutions": [
+    "Root cause: The container exits non-zero every time; after backoffLimit (6) retries the Job is marked failed.",
+    "Correct approach: Read logs of the failed Pods (they're kept unless ttl removes them). Fix the cause, then delete and recreate the Job (Jobs are immutable in template)."
+  ],
+  "fixCommands": [
+    "kubectl delete job migrate",
+    "kubectl create job migrate --image=busybox:1.36 -- sh -c 'echo ok'"
+  ],
+  "verifyCommands": [
+    "kubectl wait --for=condition=complete job/migrate --timeout=60s"
+  ],
+  "certificationDomains": {
+    "ckad": "Application Design and Build"
+  },
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "`BackoffLimitExceeded` is the end state after the Job's Pods failed `backoffLimit` times. It does not say why; the reason is in the failed Pods' logs and exit codes, which persist when `restartPolicy: Never`.",
+    "Read: `describe job`, list Pods by `job-name`, `logs -l job-name=...`, and `lastState`/`state.terminated` for exit codes (1/2 app, 127 not found, 137 killed). Fix the cause (credentials, migration SQL, image) and create a new Job.",
+    "Do not raise backoffLimit to hide a deterministic failure."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "A migration that fails deterministically.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: batch/v1\nkind: Job\nmetadata: {name: migrate}\nspec:\n  backoffLimit: 2\n  template:\n    spec:\n      restartPolicy: Never\n      terminationGracePeriodSeconds: 1\n      containers: [{name: c, image: 'busybox:1.36', command: [sh, -c, 'echo applying migration; echo \"ERROR: relation users already exists\" >&2; exit 1']}]\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 50",
+        "kubectl -n kl-lab get job migrate",
+        "kubectl -n kl-lab get pods -l job-name=migrate"
+      ],
+      "expect": "0/1 completions; Error Pods."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab describe job migrate | sed -n '/Pods Statuses/,/Events/p'",
+        "kubectl -n kl-lab logs -l job-name=migrate --tail=2 --prefix"
+      ],
+      "expect": "`BackoffLimitExceeded`; `ERROR: relation users already exists` in each log."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab delete job migrate",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: batch/v1\nkind: Job\nmetadata: {name: migrate}\nspec:\n  backoffLimit: 1\n  template:\n    spec:\n      restartPolicy: Never\n      terminationGracePeriodSeconds: 1\n      containers: [{name: c, image: 'busybox:1.36', command: [sh, -c, 'echo applying idempotent migration; exit 0']}]\nEOF"
+      ],
+      "expect": "Idempotent migration in a new Job."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab wait --for=condition=complete job/migrate --timeout=60s",
+        "kubectl -n kl-lab logs job/migrate"
+      ],
+      "expect": "Complete."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "BackoffLimitExceeded only says retries ran out. I read the failed Pods' logs and exit codes to find the cause, fix it (here a non-idempotent migration), and run a new Job since the template is immutable, keeping backoffLimit low for deterministic work.",
+  "commonMistakes": [
+    "Raising backoffLimit.",
+    "Deleting Pods first.",
+    "Non-idempotent migrations."
+  ],
+  "followUps": [
+    "Migration Jobs and Helm hooks?",
+    "podFailurePolicy?",
+    "Job TTL?"
+  ]
+}

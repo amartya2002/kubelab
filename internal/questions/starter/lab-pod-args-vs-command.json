@@ -1,0 +1,153 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-pod-args-vs-command",
+  "version": "1.1.0",
+  "title": "RunContainerError: executable file not found (command vs args)",
+  "type": "troubleshooting",
+  "difficulty": "beginner",
+  "description": "A developer passed a flag in command: instead of args:, replacing the image ENTRYPOINT with the flag itself.",
+  "collections": [
+    "ckad",
+    "interview"
+  ],
+  "tags": [
+    "args",
+    "command",
+    "entrypoint",
+    "kubernetes"
+  ],
+  "estimatedMinutes": 20,
+  "points": 50,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"tool\",\"labels\":{\"app\":\"tool\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"tool\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"tool\"}},\"spec\":{\"containers\":[{\"name\":\"tool\",\"image\":\"busybox:1.36\",\"command\":[\"--verbose\"]}],\"terminationGracePeriodSeconds\":1}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "STATUS StartError / RunContainerError.",
+    "Event: exec: \"--verbose\": executable file not found in $PATH."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~12s, then confirm the broken state: `kubectl describe pod -l app=tool`"
+  ],
+  "setupCommands": [
+    "kubectl get pods -l app=tool",
+    "kubectl describe pod -l app=tool | grep -i 'executable'",
+    "kubectl get deploy tool -o jsonpath='{.spec.template.spec.containers[0].command}'",
+    "kubectl patch deployment tool --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/command\",\"value\":[\"sh\",\"-c\"]},{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/args\",\"value\":[\"echo ok; sleep 3600\"]}]'"
+  ],
+  "walkthrough": [
+    {
+      "title": "Status",
+      "why": "The container cannot be started at all.",
+      "commands": [
+        "kubectl get pods -l app=tool"
+      ],
+      "expect": "StartError / RunContainerError / CrashLoopBackOff"
+    },
+    {
+      "title": "Event text",
+      "why": "It says which executable it tried to run.",
+      "commands": [
+        "kubectl describe pod -l app=tool | grep -i 'executable'"
+      ],
+      "expect": "exec: \"--verbose\": executable file not found in $PATH"
+    },
+    {
+      "title": "Recall the mapping",
+      "why": "Kubernetes command overrides the image ENTRYPOINT; args overrides CMD.",
+      "commands": [
+        "kubectl get deploy tool -o jsonpath='{.spec.template.spec.containers[0].command}'"
+      ],
+      "expect": "[\"--verbose\"]"
+    },
+    {
+      "title": "Fix",
+      "why": "Put the binary in command and flags in args.",
+      "commands": [
+        "kubectl patch deployment tool --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/command\",\"value\":[\"sh\",\"-c\"]},{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/args\",\"value\":[\"echo ok; sleep 3600\"]}]'"
+      ],
+      "expect": "deployment.apps/tool patched"
+    }
+  ],
+  "hints": [
+    "Docker ENTRYPOINT = Kubernetes command; Docker CMD = Kubernetes args."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Use command for the executable and args for its arguments (args alone keeps the image ENTRYPOINT)."
+    ],
+    "inefficientApproaches": [
+      "Change the image.",
+      "Wrap everything in a shell string without understanding the override."
+    ],
+    "rootCause": "command replaces the ENTRYPOINT, so the runtime tries to execute the string --verbose as a program."
+  },
+  "solutionAnalysis": {
+    "optimized": "Use command for the executable and args for its arguments (args alone keeps the image ENTRYPOINT).",
+    "optimizedWhy": "Matches Docker ENTRYPOINT/CMD semantics.",
+    "unoptimized": "Change the image.\nWrap everything in a shell string without understanding the override.",
+    "unoptimizedWhy": "The image is fine; blindly wrapping hides the real ENTRYPOINT/CMD mapping."
+  },
+  "solutions": [
+    "Root cause: command replaces the ENTRYPOINT, so the runtime tries to execute the string --verbose as a program.",
+    "Correct approach: Use command for the executable and args for its arguments (args alone keeps the image ENTRYPOINT)."
+  ],
+  "fixCommands": [
+    "kubectl patch deployment tool --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/command\",\"value\":[\"sh\",\"-c\"]},{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/args\",\"value\":[\"echo ok; sleep 3600\"]}]'"
+  ],
+  "verifyCommands": [
+    "kubectl rollout status deployment/tool",
+    "kubectl logs deploy/tool   # ok"
+  ],
+  "interviewAnswer": "In Kubernetes, command overrides the image ENTRYPOINT and args overrides CMD. Putting a flag in command makes the runtime try to execute it as a binary.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl logs deploy/tool   # expect: ok"
+  ],
+  "brokenStateVerification": [
+    "kubectl describe pod -l app=tool   # expect: executable file not found"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl logs deploy/tool"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 12,
+    "broken": {
+      "command": "kubectl describe pod -l app=tool",
+      "contains": "executable file not found"
+    },
+    "fixed": {
+      "command": "kubectl logs deploy/tool",
+      "contains": "ok"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "ckad": "Application Design and Build"
+  }
+}

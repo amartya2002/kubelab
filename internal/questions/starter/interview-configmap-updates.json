@@ -1,0 +1,129 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-configmap-updates",
+  "version": "1.0.0",
+  "title": "What happens to a running application when a ConfigMap changes?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Environment variables sourced from a ConfigMap are fixed when a container starts; changing the ConfigMap does not mutate the existing process environment. A projected ConfigMap volume is eventually updated by kubelet, but the application must reread the file. A `subPath` mount does not receive projected updates. Applications may need an explicit reload or controlled rollout.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "ckad"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes control-plane or workload behavior.",
+    "Name the evidence that distinguishes likely causes.",
+    "Choose a safe, scoped remediation and describe how to verify it."
+  ],
+  "hints": [
+    "Ask how the value is consumed: environment variable, volume, or volume with subPath.",
+    "Environment variables are copied at container start. Only a new container sees a changed value.",
+    "Volume files update eventually (kubelet sync plus cache), but subPath mounts never update, and the app must reread the file.",
+    "For automatic rollouts, change something in the Pod template when config changes: checksum annotation or a hashed ConfigMap name."
+  ],
+  "solutions": [
+    "Do not assume a changed ConfigMap means the running process has adopted the new configuration. Verify the observed value in the application and plan a reload or rollout."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "ckad": "Application Environment, Configuration and Security"
+  },
+  "solutionAnalysis": {
+    "optimized": "Do not assume a changed ConfigMap means the running process has adopted the new configuration. Verify the observed value in the application and plan a reload or rollout.",
+    "optimizedWhy": "Checking the consumption mode and the value inside the container shows what the process actually sees. A planned reload or rollout then applies the change deterministically and is easy to roll back.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Assuming the running process adopted the new ConfigMap leaves the app on stale configuration, and restarting Pods blindly can hide a missing reload mechanism that will fail again at the next change."
+  },
+  "deepDive": [
+    "A ConfigMap is just an API object. What matters is how a Pod consumes it, because the three consumption modes behave differently after the ConfigMap changes. Environment variables (`env.valueFrom.configMapKeyRef` or `envFrom`) are copied into the container process when it starts and never change afterward. A volume mount (`volumes[].configMap`) is a projected directory the kubelet refreshes in place, on a sync period plus cache delay that is typically within a minute or two. A `subPath` mount bypasses that mechanism: the file is bind-mounted once and never updated.",
+    "Even when the file on disk updates, the application only benefits if it rereads it. Many programs (nginx, most web servers, Spring without refresh scope) read configuration once at start. Some reload on SIGHUP, some watch the file (via inotify), some need a restart. The kubelet updates files by atomically swapping a `..data` symlink, so naive file watchers that watch a single file path can miss the update. Check what your application documents, do not assume.",
+    "To roll a Deployment when configuration changes you have three patterns. Change a hash annotation in the Pod template (Helm does this with `checksum/config`), use `kubectl rollout restart`, or create a new ConfigMap name per version (immutable ConfigMaps with a hash suffix, which Kustomize `configMapGenerator` does) so the template changes and the rollout is automatic. Immutable ConfigMaps (`immutable: true`) also cut kube-apiserver watch load.",
+    "Debugging checklist: how is the value consumed (env, volume, subPath), has the kubelet synced it (`cat` inside the container), and has the app reread it (check app logs or an endpoint that reports config)."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a ConfigMap and a Pod that consumes it three ways",
+      "why": "One Pod showing env, volume and subPath side by side makes the difference visible.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create configmap app-config --from-literal=MODE=blue",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: reader\nspec:\n  terminationGracePeriodSeconds: 1\n  containers:\n  - name: c\n    image: busybox:1.36\n    command: [sh, -c, 'sleep 3600']\n    env:\n    - name: MODE\n      valueFrom:\n        configMapKeyRef: {name: app-config, key: MODE}\n    volumeMounts:\n    - {name: cfg, mountPath: /etc/cfg}\n    - {name: cfg, mountPath: /etc/pinned/MODE, subPath: MODE}\n  volumes:\n  - name: cfg\n    configMap: {name: app-config}\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/reader --timeout=90s"
+      ],
+      "expect": "Pod is Ready."
+    },
+    {
+      "title": "Record the starting values",
+      "why": "You need a baseline for each consumption mode before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab exec reader -- sh -c 'echo env=$MODE; echo volume=$(cat /etc/cfg/MODE); echo subpath=$(cat /etc/pinned/MODE)'"
+      ],
+      "expect": "env=blue, volume=blue, subpath=blue."
+    },
+    {
+      "title": "Change the ConfigMap",
+      "why": "A normal declarative change, with no Pod restart.",
+      "commands": [
+        "kubectl -n kl-lab patch configmap app-config --type merge -p '{\"data\":{\"MODE\":\"green\"}}'",
+        "kubectl -n kl-lab get configmap app-config -o jsonpath='{.data.MODE}{\"\\n\"}'"
+      ],
+      "expect": "The API object now says green."
+    },
+    {
+      "title": "Wait for the kubelet sync and read again",
+      "why": "The volume updates eventually (usually within about a minute). Poll instead of assuming.",
+      "commands": [
+        "for i in $(seq 1 24); do kubectl -n kl-lab exec reader -- sh -c 'echo env=$MODE volume=$(cat /etc/cfg/MODE) subpath=$(cat /etc/pinned/MODE)'; sleep 5; done | uniq"
+      ],
+      "expect": "env stays blue and subpath stays blue forever; volume changes from blue to green after the kubelet syncs. This is the core of the question."
+    },
+    {
+      "title": "Make the env var pick up the change",
+      "why": "Env vars are fixed at process start, so a new Pod is required. For a Deployment, roll it.",
+      "commands": [
+        "kubectl -n kl-lab delete pod reader --wait=true",
+        "# for a Deployment you would run: kubectl rollout restart deployment/<name>"
+      ],
+      "expect": "A recreated Pod reads MODE=green from the environment."
+    },
+    {
+      "title": "Automate rollouts for config changes",
+      "why": "Make the Pod template change whenever the config changes, so a rollout happens without a manual step.",
+      "commands": [
+        "# Helm: annotations: checksum/config: {{ include (print $.Template.BasePath \"/configmap.yaml\") . | sha256sum }}",
+        "# Kustomize: configMapGenerator creates app-config-<hash> and rewrites references",
+        "kubectl -n kl-lab get configmap -o name"
+      ],
+      "expect": "With generated, hash-suffixed ConfigMaps the Deployment template changes, so Kubernetes does a normal rolling update."
+    }
+  ],
+  "interviewAnswer": "It depends on how the ConfigMap is consumed. Environment variables are set when the container starts and never change, so they need a Pod restart. A ConfigMap volume is refreshed by the kubelet within about a minute, but the application only sees the new values if it rereads the file, so I check whether it watches, supports reload on a signal or needs a restart. A subPath mount never updates. In practice I make config changes trigger a rollout, using a checksum annotation in Helm or a hashed ConfigMap name from Kustomize, so Pods and config stay consistent and rollbacks restore both.",
+  "commonMistakes": [
+    "Expecting a changed ConfigMap to update environment variables in running Pods.",
+    "Using subPath to mount a single file and then wondering why updates never appear.",
+    "Assuming the application rereads the file when the file changes; many apps read configuration only at start.",
+    "Editing a ConfigMap in place for a Deployment, so a rollback of the Deployment does not roll back the configuration.",
+    "Testing from the ConfigMap object (`kubectl get`) instead of inside the container where the process reads it."
+  ],
+  "followUps": [
+    "How do immutable ConfigMaps help scale and safety?",
+    "How would you hot-reload nginx or Prometheus configuration without restarting the Pod?",
+    "What is the difference between ConfigMap and Secret updates in a mounted volume?",
+    "Why do file watchers sometimes miss ConfigMap updates (the `..data` symlink swap)?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

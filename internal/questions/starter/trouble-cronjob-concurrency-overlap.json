@@ -1,0 +1,166 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-cronjob-concurrency-overlap",
+  "version": "1.0.0",
+  "title": "CronJob starts overlapping runs that contend for shared work",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "The task can run longer than its schedule interval and concurrencyPolicy is Allow. Prevent overlapping executions if the job is not concurrency-safe.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "cronjob"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the stated failure from the supplied manifests or reproduction steps.",
+    "Use Kubernetes status and Events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and kubectl access.",
+    "NetworkPolicy cases need an enforcing CNI; Ingress cases need a compatible controller."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"batch/v1\",\"kind\":\"CronJob\",\"metadata\":{\"name\":\"report\"},\"spec\":{\"schedule\":\"*/1 * * * *\",\"concurrencyPolicy\":\"Allow\",\"successfulJobsHistoryLimit\":1,\"failedJobsHistoryLimit\":1,\"jobTemplate\":{\"spec\":{\"template\":{\"spec\":{\"restartPolicy\":\"Never\",\"containers\":[{\"name\":\"report\",\"image\":\"busybox:1.36\",\"command\":[\"sh\",\"-c\",\"sleep 90\"]}]}}}}}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl get cronjob,job -n kl-question-lab -o wide",
+    "kubectl get cronjob report -n kl-question-lab -o yaml"
+  ],
+  "expectedSymptoms": [
+    "A second Job starts while the previous run remains active."
+  ],
+  "reproductionSteps": [
+    "Create a disposable namespace: kubectl create namespace kl-question-lab",
+    "Download this question YAML and apply it: kubectl apply --namespace kl-question-lab --filename trouble-cronjob-concurrency-overlap.yaml",
+    "Run the investigation commands shown below to confirm the failure.",
+    "Apply the repair and verify healthy state. Clean up with: kubectl delete namespace kl-question-lab"
+  ],
+  "hints": [
+    "Check `.spec.concurrencyPolicy` and `.status.active`.",
+    "Forbid skips, Replace cancels.",
+    "Add a deadline."
+  ],
+  "solutions": [
+    "Set concurrencyPolicy to Forbid when overlapping work is unsafe, then verify active Jobs do not overlap.",
+    "Root cause: The task can run longer than its schedule interval and concurrencyPolicy is Allow. Prevent overlapping executions if the job is not concurrency-safe."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Set concurrencyPolicy to Forbid when overlapping work is unsafe, then verify active Jobs do not overlap.",
+    "optimizedWhy": "Forbid plus a deadline prevents contention and stuck schedules.",
+    "unoptimized": "Add external locking without considering skipped schedules or Job ownership.",
+    "unoptimizedWhy": "Allow lets runs pile up and fight over shared state."
+  },
+  "healthyStateChecks": [
+    "The relevant workload condition or request path recovers.",
+    "The scenario-specific unhealthy status is cleared."
+  ],
+  "brokenStateVerification": [
+    "A second Job starts while the previous run remains active."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get cronjob,job -n kl-question-lab -o wide",
+      "kubectl get cronjob report -n kl-question-lab -o yaml"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the disposable namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Deployment"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "CronJob `concurrencyPolicy: Allow` (default) starts a new Job at each tick even if the previous run is still active. For work that is not safe to overlap, set `Forbid` (skip) or `Replace` (cancel the old run).",
+    "Pair it with `activeDeadlineSeconds` so a hung run cannot block all future runs, and history limits for cleanup. Skipped ticks are visible in events.",
+    "Make the job idempotent: manual runs (`create job --from`) bypass the policy."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "A one-minute CronJob whose run takes 130 seconds.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: batch/v1\nkind: CronJob\nmetadata: {name: report}\nspec:\n  schedule: '* * * * *'\n  jobTemplate:\n    spec:\n      template:\n        spec:\n          restartPolicy: Never\n          terminationGracePeriodSeconds: 1\n          containers: [{name: c, image: 'busybox:1.36', command: [sh, -c, 'sleep 130']}]\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 135",
+        "kubectl -n kl-lab get jobs",
+        "kubectl -n kl-lab get cronjob report -o jsonpath='{.spec.concurrencyPolicy}{\"\\n\"}'"
+      ],
+      "expect": "More than one active Job; policy `Allow`."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get pods -l job-name -o wide",
+        "kubectl -n kl-lab get cronjob report -o jsonpath='{.status.active}{\"\\n\"}'"
+      ],
+      "expect": "Several active Jobs listed."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab delete jobs --all",
+        "kubectl -n kl-lab patch cronjob report -p '{\"spec\":{\"concurrencyPolicy\":\"Forbid\",\"jobTemplate\":{\"spec\":{\"activeDeadlineSeconds\":300}}}}'"
+      ],
+      "expect": "Policy changed to Forbid with a deadline."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "sleep 150",
+        "kubectl -n kl-lab get jobs",
+        "kubectl -n kl-lab get events --sort-by=.lastTimestamp | grep -i -E 'JobAlreadyActive|SuccessfulCreate' | tail -3"
+      ],
+      "expect": "At most one active Job; skipped ticks logged."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "The default Allow starts overlapping runs. I set concurrencyPolicy to Forbid (or Replace if only the latest matters), add activeDeadlineSeconds and history limits, and verify there is never more than one active Job. The work should still be idempotent because manual runs bypass the policy.",
+  "commonMistakes": [
+    "Leaving Allow for non-reentrant work.",
+    "Forbid without a deadline.",
+    "Ignoring manual runs."
+  ],
+  "followUps": [
+    "What is startingDeadlineSeconds?",
+    "How do you set a time zone?",
+    "How do you pause a CronJob?"
+  ]
+}

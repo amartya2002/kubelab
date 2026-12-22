@@ -1,0 +1,91 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-aws-eks-iam-irsa-pod-identity",
+  "version": "1.1.0",
+  "title": "IAM for EKS workloads: node role vs IRSA vs EKS Pod Identity",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "How do Pods get AWS permissions safely? Compare instance profiles, IRSA and EKS Pod Identity and explain the trust policy mechanics.",
+  "collections": [
+    "aws",
+    "cks",
+    "interview"
+  ],
+  "tags": [
+    "aws",
+    "eks",
+    "iam",
+    "irsa"
+  ],
+  "estimatedMinutes": 15,
+  "points": 150,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Explains the three options and why node role is bad.",
+      "Describes the trust policy sub/aud conditions.",
+      "Mentions IMDS hardening."
+    ],
+    "inefficientApproaches": [
+      "Putting access keys in Kubernetes Secrets."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Explains the three options and why node role is bad.\nDescribes the trust policy sub/aud conditions.\nMentions IMDS hardening.",
+    "optimizedWhy": "Giving permissions to the node's instance role means every Pod on the node inherits them (too broad). IRSA (IAM Roles for Service Accounts) uses the cluster's OIDC provider: a ServiceAccount is annotated with a role ARN, the pod identity webhook injects a projected service account token and AWS_ROLE_ARN/AWS_WEB_IDENTITY_TOKEN_FILE; the SDK calls sts:AssumeRoleWithWebIdentity and the role's trust policy restricts it to system:serviceaccount:NAMESPACE:NAME via the sub claim (and aud sts.amazonaws.com). EKS Pod Identity is the newer mechanism: an agent on nodes serves credentials, you create a pod identity association (cluster, namespace, ServiceAccount, role) without per-cluster OIDC trust policies, easier to reuse roles across clusters. Both give least-privilege per workload.",
+    "unoptimized": "Putting access keys in Kubernetes Secrets.",
+    "unoptimizedWhy": "Static keys do not expire and are readable by anyone with secret access."
+  },
+  "solutions": [
+    "Giving permissions to the node's instance role means every Pod on the node inherits them (too broad). IRSA (IAM Roles for Service Accounts) uses the cluster's OIDC provider: a ServiceAccount is annotated with a role ARN, the pod identity webhook injects a projected service account token and AWS_ROLE_ARN/AWS_WEB_IDENTITY_TOKEN_FILE; the SDK calls sts:AssumeRoleWithWebIdentity and the role's trust policy restricts it to system:serviceaccount:NAMESPACE:NAME via the sub claim (and aud sts.amazonaws.com). EKS Pod Identity is the newer mechanism: an agent on nodes serves credentials, you create a pod identity association (cluster, namespace, ServiceAccount, role) without per-cluster OIDC trust policies, easier to reuse roles across clusters. Both give least-privilege per workload."
+  ],
+  "interviewAnswer": "Giving permissions to the node's instance role means every Pod on the node inherits them (too broad). IRSA (IAM Roles for Service Accounts) uses the cluster's OIDC provider: a ServiceAccount is annotated with a role ARN, the pod identity webhook injects a projected service account token and AWS_ROLE_ARN/AWS_WEB_IDENTITY_TOKEN_FILE; the SDK calls sts:AssumeRoleWithWebIdentity and the role's trust policy restricts it to system:serviceaccount:NAMESPACE:NAME via the sub claim (and aud sts.amazonaws.com). EKS Pod Identity is the newer mechanism: an agent on nodes serves credentials, you create a pod identity association (cluster, namespace, ServiceAccount, role) without per-cluster OIDC trust policies, easier to reuse roles across clusters. Both give least-privilege per workload.",
+  "deepDive": [
+    "Always scope trust policies with the sub condition; a missing condition lets any ServiceAccount in the cluster assume the role.",
+    "Block IMDS access for Pods (hop limit 1 / IMDSv2 required) so Pods cannot steal the node role. Keep node roles minimal (ECR pull, CNI).",
+    "Debug: kubectl describe pod (env vars/mounts), aws sts get-caller-identity from inside the Pod, CloudTrail for AssumeRoleWithWebIdentity AccessDenied, check OIDC provider thumbprint/URL."
+  ],
+  "followUps": [
+    "How would you debug AccessDenied from a Pod?",
+    "What is the difference between IRSA and Pod Identity?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Inspect a ServiceAccount annotated for IRSA (shape only)",
+      "why": "The annotation is the link.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl create serviceaccount s3-reader -n kl-lab",
+        "kubectl annotate serviceaccount s3-reader -n kl-lab eks.amazonaws.com/role-arn=arn:aws:iam::111122223333:role/s3-reader",
+        "kubectl get sa s3-reader -n kl-lab -o yaml"
+      ],
+      "expect": "Annotation shown (no effect outside EKS)"
+    }
+  ],
+  "setupCommands": [
+    "kubectl create namespace kl-lab",
+    "kubectl create serviceaccount s3-reader -n kl-lab",
+    "kubectl annotate serviceaccount s3-reader -n kl-lab eks.amazonaws.com/role-arn=arn:aws:iam::111122223333:role/s3-reader",
+    "kubectl get sa s3-reader -n kl-lab -o yaml"
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab   # skip if you already created it",
+    "Inspect a ServiceAccount annotated for IRSA (shape only): `kubectl create namespace kl-lab`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  }
+}

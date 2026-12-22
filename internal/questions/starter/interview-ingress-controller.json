@@ -1,0 +1,136 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-ingress-controller",
+  "version": "1.0.0",
+  "title": "What is the difference between an Ingress resource and an ingress controller?",
+  "type": "interview",
+  "difficulty": "beginner",
+  "description": "An Ingress object is an API configuration describing host/path routing to Services. It does not itself implement a data plane. An ingress controller watches those resources and configures a proxy; the selected ingressClass, controller health, external address, DNS, TLS configuration, and backend Service endpoints all matter.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka",
+    "ckad"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes control-plane or workload behavior.",
+    "Name the evidence that distinguishes likely causes.",
+    "Choose a safe, scoped remediation and describe how to verify it."
+  ],
+  "hints": [
+    "Verify an actual controller is installed and that its IngressClass matches `spec.ingressClassName` before debugging rule semantics.",
+    "`kubectl get ingress` ADDRESS empty usually means no controller is acting on the Ingress or its load balancer is pending.",
+    "Test routing with a Host header against the controller address; 404, 503, 502 and 504 each come from a different layer.",
+    "Check the backend path as for any Service: selector, EndpointSlices, ports and readiness."
+  ],
+  "solutions": [
+    "Trace DNS and external listener to controller, then Ingress rule, Service, EndpointSlice, and Pod listener. Record the controller-specific response rather than assuming an HTTP status."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Services & Networking",
+    "ckad": "Services and Networking"
+  },
+  "solutionAnalysis": {
+    "optimized": "Trace DNS and external listener to controller, then Ingress rule, Service, EndpointSlice, and Pod listener. Record the controller-specific response rather than assuming an HTTP status.",
+    "optimizedWhy": "Tracing DNS, controller, rule, Service and Pod in order and using the response code to identify the failing hop gives targeted fixes and avoids guessing across components.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Assuming the Ingress object implements routing leads to endless edits of rules that nothing reads, and treating every error as an app problem hides controller, class or Service faults."
+  },
+  "deepDive": [
+    "An Ingress is only configuration: a Kubernetes object that says 'requests for host X and path Y go to Service Z' plus optional TLS. Nothing happens unless an ingress controller (ingress-nginx, Traefik, HAProxy, AWS Load Balancer Controller, GKE Ingress, Istio) is installed. The controller watches Ingress objects and programs a data plane (a proxy or cloud load balancer). Without a controller the Ingress shows no address and traffic never flows.",
+    "`ingressClassName` (an `IngressClass` object) links an Ingress to a controller. An Ingress with no class is handled by the controller marked as default, or by nobody. The path to a response is: client DNS -> external IP or hostname (the Ingress status address) -> controller proxy -> Ingress rule (host, path, `pathType` Exact/Prefix/ImplementationSpecific) -> backend Service port -> EndpointSlice -> Pod listener. TLS adds a Secret of type `kubernetes.io/tls` in the Ingress's namespace.",
+    "Typical failures map to layers: no address (no controller, wrong class, LoadBalancer pending), 404 from the controller (host/path rule does not match, wrong `pathType`, default backend), 503 (Service has no endpoints or backend Pods not Ready), 502/504 (backend crashed or too slow), and TLS errors (missing or wrong certificate Secret, wrong SNI host). Each status code is produced by a specific component, so the response itself is evidence.",
+    "The Ingress API is frozen in favor of Gateway API, which separates roles (GatewayClass, Gateway, HTTPRoute) and supports more protocols. Controller-specific behavior (rewrites, timeouts, body size) lives in annotations, which are not portable."
+  ],
+  "walkthrough": [
+    {
+      "title": "Check whether a controller and class exist",
+      "why": "No controller means Ingress objects are inert.",
+      "commands": [
+        "kubectl get ingressclass",
+        "kubectl get pods -A | grep -i -E 'ingress|traefik|haproxy|contour' || echo 'no ingress controller Pods found'"
+      ],
+      "expect": "At least one IngressClass and running controller Pods. On a plain kind cluster there is none until you install one."
+    },
+    {
+      "title": "Create a backend and an Ingress even without a controller",
+      "why": "The API accepts the object whether or not anything acts on it.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine",
+        "kubectl -n kl-lab expose deployment web --port=80",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: web}\nspec:\n  rules:\n  - host: web.example.test\n    http:\n      paths:\n      - {path: /, pathType: Prefix, backend: {service: {name: web, port: {number: 80}}}}\nEOF",
+        "kubectl -n kl-lab get ingress web"
+      ],
+      "expect": "The Ingress exists, but ADDRESS is empty and CLASS is `<none>` when no controller owns it."
+    },
+    {
+      "title": "Explain the missing address with evidence",
+      "why": "Events and class ownership show whether any controller picked it up.",
+      "commands": [
+        "kubectl -n kl-lab describe ingress web | sed -n '/Events:/,$p'",
+        "kubectl get ingressclass -o jsonpath='{range .items[*]}{.metadata.name}{\" default=\"}{.metadata.annotations.ingressclass\\.kubernetes\\.io/is-default-class}{\"\\n\"}{end}'"
+      ],
+      "expect": "No events from any controller and no default class: nothing is reconciling this Ingress."
+    },
+    {
+      "title": "(Optional) install ingress-nginx on a kind cluster and retry",
+      "why": "Shows the controller turning configuration into a data plane. Skip on shared clusters.",
+      "commands": [
+        "kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/main/deploy/static/provider/kind/deploy.yaml",
+        "kubectl -n ingress-nginx wait --for=condition=Ready pod -l app.kubernetes.io/component=controller --timeout=180s"
+      ],
+      "expect": "The controller Pod is Ready and an IngressClass named nginx exists. Verify the manifest URL and version before applying."
+    },
+    {
+      "title": "Attach the class and test routing by Host header",
+      "why": "A Host header test works without DNS and exercises the controller's rule matching.",
+      "commands": [
+        "kubectl -n kl-lab patch ingress web --type merge -p '{\"spec\":{\"ingressClassName\":\"nginx\"}}'",
+        "kubectl -n ingress-nginx port-forward svc/ingress-nginx-controller 8080:80 &",
+        "sleep 3; curl -s -o /dev/null -w '%{http_code}\\n' -H 'Host: web.example.test' http://127.0.0.1:8080/",
+        "curl -s -o /dev/null -w '%{http_code}\\n' -H 'Host: other.example.test' http://127.0.0.1:8080/"
+      ],
+      "expect": "200 for the matching host and 404 for an unknown host: the 404 comes from the controller's default backend, not your app."
+    },
+    {
+      "title": "Use status codes to localize failures, then clean up",
+      "why": "A 503 means the controller has the rule but no ready backend; a 404 means no matching rule.",
+      "commands": [
+        "kubectl -n kl-lab scale deployment web --replicas=0",
+        "curl -s -o /dev/null -w '%{http_code}\\n' -H 'Host: web.example.test' http://127.0.0.1:8080/",
+        "kill %1 2>/dev/null; kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "503 with zero endpoints. Then the lab is removed. If you installed ingress-nginx just for this, remove it with `kubectl delete -f` on the same manifest."
+    }
+  ],
+  "interviewAnswer": "An Ingress is just routing configuration; an ingress controller is the component that watches it and programs a proxy or cloud load balancer. So I first confirm a controller is installed and owns the IngressClass, then trace the path: DNS to the external address, controller, Ingress rule (host, path and pathType), Service port, EndpointSlices, Pod listener, plus TLS secret and SNI. The response code localizes the fault: no address means no controller or class, a controller 404 means no rule matched, 503 means no ready endpoints, and 502 or 504 means the backend failed or is slow. I use controller-specific annotations sparingly and consider Gateway API for new work.",
+  "commonMistakes": [
+    "Debugging Ingress rules when no controller is installed or the class does not match.",
+    "Using `pathType: Exact` or the wrong path prefix and receiving 404 for sub-paths.",
+    "Putting the TLS Secret in a different namespace from the Ingress.",
+    "Copying annotations from one controller to another; they are controller-specific.",
+    "Testing with the service IP directly and skipping the controller, which hides routing and TLS problems."
+  ],
+  "followUps": [
+    "How does Gateway API differ from Ingress, and why was it created?",
+    "How do you issue TLS certificates automatically with cert-manager?",
+    "What are the differences between Prefix, Exact and ImplementationSpecific path types?",
+    "How does an AWS ALB ingress differ from an in-cluster nginx controller?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

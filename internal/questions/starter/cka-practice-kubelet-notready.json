@@ -1,0 +1,141 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "cka-practice-kubelet-notready",
+  "version": "1.0.0",
+  "title": "Investigate a NotReady node",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "A worker becomes NotReady and workloads are being evicted.",
+  "collections": [
+    "cka"
+  ],
+  "tags": [
+    "kubernetes",
+    "cka",
+    "practice",
+    "troubleshooting"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl describe node NODE; kubectl get events -A --sort-by=.lastTimestamp"
+  ],
+  "hints": [
+    "`kubectl describe node` conditions, taints and events show whether the kubelet is silent or reporting a failure.",
+    "On the node: `systemctl status kubelet containerd`, `journalctl -u kubelet`, `crictl info`.",
+    "Check disk, inodes, memory, swap, time sync, certificate dates and API reachability.",
+    "Fix the dependency and restart containerd then kubelet; replace the node only if it cannot be repaired."
+  ],
+  "solutions": [
+    "Use node conditions and events to identify kubelet, runtime, disk, or network pressure; inspect the relevant host service and recover the failing dependency."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Use node conditions and events to identify kubelet, runtime, disk, or network pressure; inspect the relevant host service and recover the failing dependency.",
+    "optimizedWhy": "Following the dependency chain from kubelet to runtime to host resources to network finds the failing layer and repairs it without needless replacement.",
+    "unoptimized": "Deleting the Node object removes API state but leaves the host fault unresolved.",
+    "unoptimizedWhy": "Reboots or node deletion before evidence destroys diagnostic data and may repeat the failure on the replacement."
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A node becomes `NotReady` when the node lifecycle controller stops receiving kubelet heartbeats (Lease renewals every 10s, status updates every 5 minutes or on change) for `node-monitor-grace-period` (default 40s), or when the kubelet itself reports `Ready=False`. Then taints `node.kubernetes.io/not-ready` or `unreachable` (NoExecute) are added, and Pods without a toleration are evicted after 300 seconds by default, which is why workloads move after a while.",
+    "A systematic check on the node: (1) is the kubelet running (`systemctl status kubelet`, `journalctl -u kubelet -n 100`)? Typical messages: `failed to run Kubelet: unable to load bootstrap kubeconfig`, `x509: certificate has expired`, `failed to get container runtime`, `PLEG is not healthy`, `node not found`, `swap is enabled`. (2) Is the container runtime up (`systemctl status containerd`, `crictl info`)? (3) Resource pressure: `df -h`, `df -i`, `free -m`, `dmesg -T | tail` (`DiskPressure`, `MemoryPressure`, `PIDPressure` conditions show in `kubectl describe node`). (4) Network: can the node reach `https://<apiserver>:6443/healthz`, is DNS working, is the time in sync (certificate validity depends on it)? (5) CNI: `NetworkUnavailable` or `cni plugin not initialized` keeps Ready false.",
+    "Fix the failing dependency rather than replace the node: restart a crashed kubelet or containerd after fixing why, free disk (prune images, rotate logs), renew certificates, correct the kubelet config (cgroup driver mismatch with containerd is a classic after upgrades), disable swap, fix connectivity. When the node recovers, remove manual taints if you added any and check workloads. If the node is unrecoverable, cordon, drain (if reachable), and replace it."
+  ],
+  "walkthrough": [
+    {
+      "title": "Identify the node and its reported condition",
+      "why": "The reason in conditions often points to the failing subsystem.",
+      "commands": [
+        "kubectl get nodes",
+        "kubectl describe node <node> | sed -n '/Taints:/p;/Conditions:/,/Addresses:/p'",
+        "kubectl get events -A --sort-by=.lastTimestamp | grep -i <node> | tail"
+      ],
+      "expect": "Ready False/Unknown with a message and taints `node.kubernetes.io/not-ready` or `unreachable`."
+    },
+    {
+      "title": "Check the kubelet service and logs on the node",
+      "why": "Start with the kubelet because it reports readiness.",
+      "commands": [
+        "systemctl status kubelet --no-pager",
+        "journalctl -u kubelet --since '15 min ago' --no-pager | tail -40"
+      ],
+      "expect": "Active (running) or `failed`/`activating (auto-restart)` plus log lines naming the problem."
+    },
+    {
+      "title": "Check containerd and the CRI endpoint",
+      "why": "A dead runtime makes the kubelet report not ready.",
+      "commands": [
+        "systemctl status containerd --no-pager",
+        "sudo crictl info | head -20",
+        "sudo crictl ps | head"
+      ],
+      "expect": "Active runtime, `RuntimeReady true` and `NetworkReady true` in crictl info."
+    },
+    {
+      "title": "Check resources, time and API reachability",
+      "why": "The usual root causes outside the services themselves.",
+      "commands": [
+        "df -h / /var/lib/kubelet /var/lib/containerd; df -i /",
+        "free -m",
+        "swapon --show",
+        "timedatectl status | grep -E 'synchronized|Time zone'",
+        "curl -sk https://<apiserver>:6443/healthz; echo",
+        "sudo dmesg -T | tail -20"
+      ],
+      "expect": "Free disk and inodes, no swap on kubelet hosts (unless configured), synchronized time, API `ok` and no kernel I/O or OOM errors."
+    },
+    {
+      "title": "Fix the cause, restart the service and watch recovery",
+      "why": "For example restart after freeing space or fixing the cgroup driver.",
+      "commands": [
+        "sudo crictl rmi --prune   # frees unused images",
+        "grep -E 'cgroupDriver' /var/lib/kubelet/config.yaml; grep -E 'SystemdCgroup' /etc/containerd/config.toml",
+        "sudo systemctl restart containerd && sudo systemctl restart kubelet",
+        "kubectl get nodes -w"
+      ],
+      "expect": "The node returns to Ready within about a minute; the not-ready taint is removed automatically."
+    },
+    {
+      "title": "Verify workloads and decide on replacement if it was not recoverable",
+      "why": "Confirm the node is truly healthy before leaving it.",
+      "commands": [
+        "kubectl get pods -A -o wide --field-selector spec.nodeName=<node> | head",
+        "kubectl uncordon <node>   # only if you cordoned it",
+        "# unrecoverable: kubectl cordon <node>; kubectl drain <node> --ignore-daemonsets --delete-emptydir-data; replace the machine; kubectl delete node <node>"
+      ],
+      "expect": "Pods Running on the node; replaced nodes join through `kubeadm join`."
+    }
+  ],
+  "interviewAnswer": "I read the node's conditions, taints and events to see whether the kubelet is reporting a failure or has gone silent, then work on the node: kubelet service and logs, container runtime and CRI status, disk, inodes, memory, swap, time sync, kernel messages, certificates and connectivity to the API server, plus CNI readiness. I fix the failing dependency, for example freeing disk, correcting the cgroup driver, renewing certificates or restoring the network, restart the services in order and watch the node return to Ready. I only cordon and drain and replace the machine when it cannot be repaired, and I preserve logs first.",
+  "commonMistakes": [
+    "Restarting the kubelet repeatedly without reading its logs.",
+    "Draining or deleting the node object before collecting evidence.",
+    "Overlooking a cgroup driver mismatch after an upgrade.",
+    "Ignoring disk or inode exhaustion.",
+    "Forgetting NTP: clock skew breaks TLS validity."
+  ],
+  "followUps": [
+    "How does the node lifecycle controller decide to taint and evict?",
+    "What is PLEG and why does `PLEG is not healthy` mark a node NotReady?",
+    "How do kubelet certificate rotation and bootstrap tokens work?",
+    "How do `--cgroup-driver` settings need to match between kubelet and containerd?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

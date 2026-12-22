@@ -1,0 +1,139 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-statefulset-identity",
+  "version": "1.0.0",
+  "title": "What guarantees does a StatefulSet provide that a Deployment does not?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "StatefulSets provide stable ordinal Pod identities, ordered or parallel management according to policy, and association with per-ordinal persistent volume claims from a claim template. They do not automatically replicate application data or guarantee a database is safe to scale. Headless Services commonly provide stable network identities. Storage retention behavior and update strategy must be understood before deletion or rollout.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "ckad"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes control-plane or workload behavior.",
+    "Name the evidence that distinguishes likely causes.",
+    "Choose a safe, scoped remediation and describe how to verify it."
+  ],
+  "hints": [
+    "Look for what is stable: Pod name, DNS name via the headless Service, and the PVC per ordinal.",
+    "StatefulSets do not replicate data; replication and failover are application concerns.",
+    "PVCs are retained on scale-down and deletion by default; check retention policy and costs.",
+    "A Pod stuck on an unreachable node is not recreated elsewhere until the old instance is confirmed gone."
+  ],
+  "solutions": [
+    "Use a StatefulSet when stable identity and storage association are needed, and design application-level quorum, backup, and recovery separately."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "ckad": "Application Deployment"
+  },
+  "solutionAnalysis": {
+    "optimized": "Use a StatefulSet when stable identity and storage association are needed, and design application-level quorum, backup, and recovery separately.",
+    "optimizedWhy": "Using a StatefulSet for identity and storage association and designing replication, quorum and backups separately gives clear responsibility for what Kubernetes provides and what the application must provide.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Expecting the StatefulSet to protect data or handle failover leads to data loss during node failures or scale operations."
+  },
+  "deepDive": [
+    "A StatefulSet gives each Pod a sticky identity that Deployments do not. Pods are named `<name>-0`, `<name>-1`, ... (stable ordinals). With a headless Service named in `spec.serviceName`, each Pod gets a stable DNS name `<pod>.<service>.<ns>.svc.cluster.local`. Each Pod gets its own PersistentVolumeClaim from `volumeClaimTemplates` (`data-<name>-0`), which is re-attached to the same ordinal when the Pod is rescheduled. Pods are created in order (0, 1, 2) and terminated in reverse order by default (`podManagementPolicy: OrderedReady`); `Parallel` removes the ordering for faster scaling when the app does not need it.",
+    "What it does not do: it does not replicate or protect data, elect leaders, handle quorum or backups, or make a database safe to scale. The application (or an operator) must implement replication and failover. The StatefulSet only provides identity and storage association. It also makes at-most-one semantics for a given ordinal a goal: if a node fails, the controller will not create a second `db-0` until the first is confirmed gone, which keeps data safe but means manual action (or fencing) is needed when a node is unreachable.",
+    "Update and delete behavior to know: `updateStrategy.rollingUpdate` updates from the highest ordinal down, with `partition` to stage canary updates; PVCs are retained after scale-down or deletion by default (change with `persistentVolumeClaimRetentionPolicy`), so storage costs persist and old data is reattached on scale-up; volumes are usually zone-bound, so Pods must schedule in the same zone as their PVC; deleting the StatefulSet does not delete Pods in order unless scaled down first.",
+    "Use a StatefulSet when you need stable network identity or per-replica storage (databases, Kafka, etcd, Elasticsearch). Prefer managed services or operators for production databases, and use Deployments for stateless services."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a StatefulSet with a headless Service and per-Pod storage",
+      "why": "All three identity pieces in one manifest.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Service\nmetadata: {name: db}\nspec:\n  clusterIP: None\n  selector: {app: db}\n  ports: [{port: 80, name: web}]\n---\napiVersion: apps/v1\nkind: StatefulSet\nmetadata: {name: db}\nspec:\n  serviceName: db\n  replicas: 3\n  selector: {matchLabels: {app: db}}\n  template:\n    metadata: {labels: {app: db}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      containers:\n      - name: c\n        image: busybox:1.36\n        command: [sh, -c, 'hostname > /data/who; sleep 3600']\n        volumeMounts: [{name: data, mountPath: /data}]\n  volumeClaimTemplates:\n  - metadata: {name: data}\n    spec:\n      accessModes: [ReadWriteOnce]\n      resources: {requests: {storage: 100Mi}}\nEOF",
+        "kubectl -n kl-lab rollout status statefulset/db --timeout=180s",
+        "kubectl -n kl-lab get pods,pvc"
+      ],
+      "expect": "Pods db-0, db-1, db-2 created in order and PVCs data-db-0, data-db-1, data-db-2 bound."
+    },
+    {
+      "title": "Check stable DNS names",
+      "why": "Each Pod is addressable by name even if its IP changes.",
+      "commands": [
+        "kubectl -n kl-lab run client --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/client --timeout=60s",
+        "kubectl -n kl-lab exec client -- nslookup db-1.db.kl-lab.svc.cluster.local"
+      ],
+      "expect": "An A record for db-1's current IP."
+    },
+    {
+      "title": "Delete a Pod and watch identity and storage come back",
+      "why": "Same name, same PVC, usually a new IP.",
+      "commands": [
+        "kubectl -n kl-lab get pod db-1 -o jsonpath='{.status.podIP} {.metadata.uid}{\"\\n\"}'",
+        "kubectl -n kl-lab delete pod db-1 --wait=true",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/db-1 --timeout=120s",
+        "kubectl -n kl-lab get pod db-1 -o jsonpath='{.status.podIP} {.metadata.uid} {.spec.volumes[?(@.name==\"data\")].persistentVolumeClaim.claimName}{\"\\n\"}'",
+        "kubectl -n kl-lab exec db-1 -- cat /data/who"
+      ],
+      "expect": "A new UID and possibly a new IP, but the same name db-1, the same PVC `data-db-1` and the file written by the previous instance."
+    },
+    {
+      "title": "Observe ordered scale-down and retained PVCs",
+      "why": "Scale-down removes the highest ordinal first and keeps its storage.",
+      "commands": [
+        "kubectl -n kl-lab scale statefulset db --replicas=1",
+        "sleep 20",
+        "kubectl -n kl-lab get pods,pvc"
+      ],
+      "expect": "Only db-0 remains; PVCs for db-1 and db-2 still exist (Bound)."
+    },
+    {
+      "title": "Scale back up and see data reattached",
+      "why": "Ordinals map to their old volumes.",
+      "commands": [
+        "kubectl -n kl-lab scale statefulset db --replicas=3",
+        "kubectl -n kl-lab rollout status statefulset/db --timeout=180s",
+        "kubectl -n kl-lab exec db-2 -- cat /data/who"
+      ],
+      "expect": "db-2 returns with its previous data (`db-2`)."
+    },
+    {
+      "title": "Stage an update with a partition and clean up",
+      "why": "Update only the highest ordinals first, like a canary.",
+      "commands": [
+        "kubectl -n kl-lab patch statefulset db -p '{\"spec\":{\"updateStrategy\":{\"rollingUpdate\":{\"partition\":2}}}}'",
+        "kubectl -n kl-lab set image statefulset/db c=busybox:1.37",
+        "sleep 20",
+        "kubectl -n kl-lab get pods -o custom-columns=NAME:.metadata.name,IMAGE:.spec.containers[0].image",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Only db-2 runs the new image. The namespace deletion removes PVCs too (the PVs follow the reclaim policy)."
+    }
+  ],
+  "interviewAnswer": "A StatefulSet provides stable ordinal Pod names, stable DNS identities through a headless Service, per-ordinal PersistentVolumeClaims that are reattached after rescheduling, and ordered creation, update and termination (or Parallel if chosen). It does not provide replication, quorum, leader election, backup or safe scaling: those belong to the application or an operator. I also account for retained PVCs after scale-down, zone-bound volumes, at-most-one semantics when a node is lost, and rolling update partitions for staged updates. I use StatefulSets when identity and per-replica storage matter, and Deployments otherwise.",
+  "commonMistakes": [
+    "Assuming a StatefulSet makes a database highly available by itself.",
+    "Forgetting the headless Service (`serviceName`), so per-Pod DNS does not work.",
+    "Deleting a StatefulSet and its PVCs without backups.",
+    "Force-deleting Pods from a failed node and risking two writers on the same volume.",
+    "Scheduling constraints that place a Pod in a zone where its volume does not exist."
+  ],
+  "followUps": [
+    "How do `OrderedReady` and `Parallel` pod management policies differ?",
+    "What does `persistentVolumeClaimRetentionPolicy` control?",
+    "How do you do a canary update with `partition`?",
+    "Why are operators commonly used to manage databases instead of plain StatefulSets?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

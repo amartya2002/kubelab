@@ -1,0 +1,151 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "helm-upgrade-failed-pending",
+  "version": "1.0.0",
+  "title": "Helm release stuck in pending-upgrade",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "helm upgrade fails with 'another operation (install/upgrade/rollback) is in progress'. The previous CI job timed out.",
+  "collections": [
+    "devops-gitops",
+    "interview"
+  ],
+  "tags": [
+    "helm",
+    "kubernetes"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "helm status shows pending-upgrade."
+  ],
+  "reproductionSteps": [
+    "helm install demo bitnami/nginx && helm upgrade demo bitnami/nginx --set image.tag=doesnotexist --wait --timeout 10s & sleep 3; kill %1"
+  ],
+  "setupCommands": [
+    "helm history demo",
+    "kubectl get secrets -l owner=helm,name=demo"
+  ],
+  "hints": [
+    "helm history.",
+    "Rollback first.",
+    "Delete only the pending Secret."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Check history, then helm rollback demo LAST_DEPLOYED_REVISION (clears pending). Use --atomic in CI so failures roll back automatically."
+    ],
+    "inefficientApproaches": [
+      "helm uninstall and reinstall.",
+      "Delete random helm secrets."
+    ],
+    "rootCause": "The release record (Secret) is left in pending-upgrade status after the client was killed."
+  },
+  "solutionAnalysis": {
+    "optimized": "Check history, then helm rollback demo LAST_DEPLOYED_REVISION (clears pending). Use --atomic in CI so failures roll back automatically.",
+    "optimizedWhy": "Supported rollback first and minimal state surgery second keeps history and safety.",
+    "unoptimized": "helm uninstall and reinstall.\nDelete random helm secrets.",
+    "unoptimizedWhy": "Deleting release state indiscriminately orphans resources."
+  },
+  "solutions": [
+    "Root cause: The release record (Secret) is left in pending-upgrade status after the client was killed.",
+    "Correct approach: Check history, then helm rollback demo LAST_DEPLOYED_REVISION (clears pending). Use --atomic in CI so failures roll back automatically."
+  ],
+  "fixCommands": [
+    "helm rollback demo REVISION",
+    "# CI: helm upgrade --install --atomic --timeout 5m"
+  ],
+  "verifyCommands": [
+    "helm status demo   # deployed"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Helm stores release state in Secrets (`sh.helm.release.v1.<name>.vN`) with status. If an upgrade is killed (CI timeout), the latest revision stays `pending-upgrade`, and later operations fail with `another operation (install/upgrade/rollback) is in progress` because Helm treats it as locked.",
+    "Safe recovery: confirm no Helm process is still running; inspect `helm history`; first try `helm rollback <release> <last-good-revision>`. If the stuck revision blocks rollback, delete only the pending revision's Secret (`kubectl delete secret sh.helm.release.v1.<name>.v<N>`) after checking it is the pending one, then re-run upgrade. Understand what the interrupted upgrade already changed in the cluster.",
+    "Prevent recurrence with `--atomic --timeout`, CI job timeouts longer than the Helm timeout, single concurrency per release, and `helm upgrade --install`."
+  ],
+  "walkthrough": [
+    {
+      "title": "Inspect history and the lock",
+      "why": "Find the pending revision.",
+      "commands": [
+        "helm history demo",
+        "kubectl get secrets -l owner=helm,name=demo --sort-by=.metadata.creationTimestamp",
+        "helm status demo"
+      ],
+      "expect": "A latest revision with status `pending-upgrade`."
+    },
+    {
+      "title": "Make sure nothing is still running",
+      "why": "Do not remove state under a live operation.",
+      "commands": [
+        "ps aux | grep '[h]elm'",
+        "kubectl get pods -A | grep -i helm"
+      ],
+      "expect": "No running Helm process or hook Pod for this release."
+    },
+    {
+      "title": "Try the supported fix first: rollback",
+      "why": "Rollback to the last deployed revision.",
+      "commands": [
+        "helm rollback demo <last-good-revision> --wait --timeout 5m",
+        "helm history demo | tail -3"
+      ],
+      "expect": "A new revision `deployed` (rollback)."
+    },
+    {
+      "title": "If rollback is blocked, remove only the pending revision record",
+      "why": "Check the status label before deleting.",
+      "commands": [
+        "kubectl get secret sh.helm.release.v1.demo.v<N> -o jsonpath='{.metadata.labels.status}{\"\\n\"}'",
+        "kubectl delete secret sh.helm.release.v1.demo.v<N>",
+        "helm history demo | tail -3"
+      ],
+      "expect": "Label `pending-upgrade`; after deleting, history shows the previous revision as latest."
+    },
+    {
+      "title": "Re-run the upgrade safely",
+      "why": "Atomic with a timeout.",
+      "commands": [
+        "helm upgrade --install demo ./chart --atomic --timeout 5m --wait",
+        "helm status demo"
+      ],
+      "expect": "`deployed`; failures roll back automatically."
+    },
+    {
+      "title": "Prevent recurrence in CI",
+      "why": "Avoid orphaned operations.",
+      "commands": [
+        "# CI job timeout > helm --timeout",
+        "# serialize deployments per release (concurrency group)",
+        "# alert on releases stuck in pending-*"
+      ],
+      "expect": "No more locked releases."
+    }
+  ],
+  "interviewAnswer": "A killed upgrade leaves the release revision in pending-upgrade, which Helm treats as an operation in progress. I verify no Helm process is running, read helm history, try helm rollback to the last good revision, and only if that is blocked delete the pending revision's release Secret after checking its status label, then re-run upgrade --install with --atomic and a timeout. In CI I align job timeouts, serialize deployments per release and alert on pending releases.",
+  "commonMistakes": [
+    "Deleting all release Secrets.",
+    "Running while an operation is live.",
+    "No --atomic."
+  ],
+  "followUps": [
+    "Helm release storage?",
+    "Hooks and failures?",
+    "helm diff plugin?"
+  ]
+}

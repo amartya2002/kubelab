@@ -1,0 +1,133 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-readonly-rootfs",
+  "version": "1.0.0",
+  "title": "What changes when a container uses a read-only root filesystem?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "The process cannot write to the image filesystem. Writable paths must be provided through suitable volumes such as emptyDir or projected configuration, with correct ownership and permissions. Applications may also need writable temporary, cache, or PID paths. A read-only root filesystem reduces persistence and tampering opportunities but can expose undocumented write assumptions.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "ckad"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Read the crash log: the `Read-only file system` or `Permission denied` message names the path that needs a volume.",
+    "Mount `emptyDir` at specific paths (tmp, cache, run) rather than disabling the read-only root.",
+    "Check ownership and `fsGroup` for non-root users on the writable volumes.",
+    "Test locally with `docker run --read-only --tmpfs /tmp` to find write paths before deploying."
+  ],
+  "solutions": [
+    "Keep the root filesystem read-only and mount narrowly scoped writable volumes only for required runtime data."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "ckad": "Application Environment, Configuration and Security"
+  },
+  "solutionAnalysis": {
+    "optimized": "Keep the root filesystem read-only and mount narrowly scoped writable volumes only for required runtime data.",
+    "optimizedWhy": "Keeping the root read-only and mounting narrow writable volumes preserves the hardening while giving the application exactly the paths it needs.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Disabling the control or mounting broad writable paths removes the protection, and only hides the undocumented write assumption."
+  },
+  "deepDive": [
+    "`securityContext.readOnlyRootFilesystem: true` mounts the container's root filesystem read-only. The image layers can no longer be modified at runtime, so an attacker who gets code execution cannot drop binaries, modify configuration or persist in the filesystem, and accidental writes into the image layer (which are lost on restart anyway) are impossible. It is part of the Pod Security `restricted` profile expectations and of most hardening baselines.",
+    "Applications often assume they can write somewhere: `/tmp`, `/var/run` for PID files, `/var/cache/nginx`, `/var/log`, language runtime caches (`~/.cache`, `__pycache__`, Java hsperfdata in `/tmp`), upload directories, SQLite databases. With a read-only root these fail with `Read-only file system` or `Permission denied`, usually at startup, so the container crashes (CrashLoopBackOff) or fails readiness. The logs name the path, and that path is the one to give a writable volume.",
+    "The fix is to keep the root read-only and mount narrow writable volumes only where needed: `emptyDir` (optionally `medium: Memory` and `sizeLimit`) for temp and cache paths, a PVC for durable data, and projected ConfigMap/Secret for configuration (these are read-only anyway). Mind ownership: with `runAsUser`/`fsGroup`, the volume must be writable by that user (`fsGroup` sets group ownership on supported volume types). Also check `ephemeral-storage` limits since emptyDir counts against them.",
+    "Limits: read-only root does not stop writes to mounted volumes, does not isolate a hostile workload from the kernel, and does not replace dropping capabilities, running as non-root and seccomp. Combine them. Testing locally with `docker run --read-only --tmpfs /tmp` finds write paths before deployment."
+  ],
+  "walkthrough": [
+    {
+      "title": "Run nginx with a read-only root and observe the failure",
+      "why": "nginx writes cache, PID and temp files at startup.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: ro}\nspec:\n  terminationGracePeriodSeconds: 1\n  containers:\n  - name: nginx\n    image: nginx:1.27-alpine\n    securityContext: {readOnlyRootFilesystem: true}\nEOF",
+        "sleep 15",
+        "kubectl -n kl-lab get pod ro",
+        "kubectl -n kl-lab logs ro --tail=5"
+      ],
+      "expect": "STATUS Error or CrashLoopBackOff and logs like `mkdir() \"/var/cache/nginx/client_temp\" failed (30: Read-only file system)`."
+    },
+    {
+      "title": "Read the paths from the error and confirm the read-only mount",
+      "why": "The message lists the exact paths the app needs.",
+      "commands": [
+        "kubectl -n kl-lab logs ro --previous --tail=10 2>/dev/null || kubectl -n kl-lab logs ro --tail=10",
+        "kubectl -n kl-lab get pod ro -o jsonpath='{.spec.containers[0].securityContext}{\"\\n\"}'"
+      ],
+      "expect": "Paths such as /var/cache/nginx and /var/run/nginx.pid."
+    },
+    {
+      "title": "Prove writes fail on the root but work on a mounted volume",
+      "why": "A simple busybox test makes the rule explicit.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: probe}\nspec:\n  terminationGracePeriodSeconds: 1\n  volumes: [{name: scratch, emptyDir: {}}]\n  containers:\n  - name: c\n    image: busybox:1.36\n    command: [sleep, '3600']\n    securityContext: {readOnlyRootFilesystem: true}\n    volumeMounts: [{name: scratch, mountPath: /scratch}]\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/probe --timeout=60s",
+        "kubectl -n kl-lab exec probe -- sh -c 'echo x > /etc/test; echo rc=$?'",
+        "kubectl -n kl-lab exec probe -- sh -c 'echo x > /scratch/test; echo rc=$?'"
+      ],
+      "expect": "Root write: `Read-only file system` rc=1. /scratch write: rc=0."
+    },
+    {
+      "title": "Give nginx narrowly scoped writable volumes",
+      "why": "Mount emptyDir only at the paths that need writes.",
+      "commands": [
+        "kubectl -n kl-lab delete pod ro --wait=true",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: ro}\nspec:\n  terminationGracePeriodSeconds: 1\n  volumes:\n  - {name: cache, emptyDir: {}}\n  - {name: run, emptyDir: {}}\n  containers:\n  - name: nginx\n    image: nginx:1.27-alpine\n    securityContext: {readOnlyRootFilesystem: true}\n    volumeMounts:\n    - {name: cache, mountPath: /var/cache/nginx}\n    - {name: run, mountPath: /var/run}\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/ro --timeout=90s",
+        "kubectl -n kl-lab get pod ro"
+      ],
+      "expect": "Running 1/1 with a read-only root and two writable emptyDirs."
+    },
+    {
+      "title": "Verify the app serves and the root is still protected",
+      "why": "Both must hold.",
+      "commands": [
+        "kubectl -n kl-lab exec ro -- sh -c 'wget -qO- http://127.0.0.1 | head -3; touch /usr/share/nginx/html/x; echo rc=$?'"
+      ],
+      "expect": "The nginx page is served; touching a file in the image path fails with read-only rc=1."
+    },
+    {
+      "title": "Clean up",
+      "why": "Everything lives in the namespace.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "A read-only root filesystem means the process cannot write to the image layers, which blocks persistence and tampering but exposes any undocumented write path in the app: temp files, caches, PID files, logs. The symptoms are startup crashes with `Read-only file system` naming the path. I keep the root read-only and mount narrow writable volumes, usually emptyDir for temp and cache and a PVC for durable data, check ownership with runAsUser and fsGroup, and account for ephemeral-storage limits. It is one layer of defense, together with non-root, dropped capabilities and seccomp, not isolation from kernel vulnerabilities.",
+  "commonMistakes": [
+    "Turning off readOnlyRootFilesystem because the first startup failed.",
+    "Mounting a broad writable volume at `/` or at the application directory, which defeats the control.",
+    "Forgetting that emptyDir contents count towards ephemeral-storage limits.",
+    "Wrong ownership on the volume for non-root containers.",
+    "Assuming read-only root is isolation from kernel exploits."
+  ],
+  "followUps": [
+    "How does the Pod Security `restricted` profile relate to this setting?",
+    "How do you handle apps that write to their home directory or a runtime cache?",
+    "What is `medium: Memory` for emptyDir and when is it risky?",
+    "What other controls should accompany a read-only root filesystem?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

@@ -1,0 +1,173 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-networkpolicy-denies-backend-ingress",
+  "version": "1.0.0",
+  "title": "NetworkPolicy denies frontend traffic to backend Pods",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A default-deny ingress policy isolates backend Pods and no rule allows frontend traffic on TCP 8080. Add a narrowly scoped rule.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "networkpolicy"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the stated failure from the supplied manifests or reproduction steps.",
+    "Use Kubernetes status and Events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and kubectl access.",
+    "NetworkPolicy cases need an enforcing CNI; Ingress cases need a compatible controller."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"backend\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"backend\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"backend\"}},\"spec\":{\"containers\":[{\"name\":\"backend\",\"image\":\"busybox:1.36\",\"command\":[\"sh\",\"-c\",\"sleep 3600\"],\"ports\":[{\"containerPort\":8080}]}]}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"frontend\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"frontend\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"frontend\"}},\"spec\":{\"containers\":[{\"name\":\"frontend\",\"image\":\"busybox:1.36\",\"command\":[\"sh\",\"-c\",\"sleep 3600\"]}]}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"NetworkPolicy\",\"metadata\":{\"name\":\"deny-backend\"},\"spec\":{\"podSelector\":{\"matchLabels\":{\"app\":\"backend\"}},\"policyTypes\":[\"Ingress\"],\"ingress\":[]}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl get networkpolicy -n kl-question-lab -o yaml",
+    "kubectl get pods -n kl-question-lab --show-labels"
+  ],
+  "expectedSymptoms": [
+    "Backend endpoints exist, but frontend connections time out while ingress isolation is active."
+  ],
+  "reproductionSteps": [
+    "Create a disposable namespace: kubectl create namespace kl-question-lab",
+    "Download this question YAML and apply it: kubectl apply --namespace kl-question-lab --filename trouble-networkpolicy-denies-backend-ingress.yaml",
+    "Run the investigation commands shown below to confirm the failure.",
+    "Apply the repair and verify healthy state. Clean up with: kubectl delete namespace kl-question-lab"
+  ],
+  "hints": [
+    "Default deny has no ingress rules.",
+    "Allow rule selects the destination Pods.",
+    "Use the container port."
+  ],
+  "solutions": [
+    "Allow ingress only from frontend-labeled Pods on TCP 8080; test both allowed and denied paths on a policy-enforcing CNI.",
+    "Root cause: A default-deny ingress policy isolates backend Pods and no rule allows frontend traffic on TCP 8080. Add a narrowly scoped rule."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Allow ingress only from frontend-labeled Pods on TCP 8080; test both allowed and denied paths on a policy-enforcing CNI.",
+    "optimizedWhy": "A narrow additive allow rule restores required traffic and keeps isolation.",
+    "unoptimized": "Disable every namespace policy or open the backend to all Pods.",
+    "unoptimizedWhy": "Removing the deny policy opens the namespace."
+  },
+  "healthyStateChecks": [
+    "The relevant workload condition or request path recovers.",
+    "The scenario-specific unhealthy status is cleared."
+  ],
+  "brokenStateVerification": [
+    "Backend endpoints exist, but frontend connections time out while ingress isolation is active."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get networkpolicy -n kl-question-lab -o yaml",
+      "kubectl get pods -n kl-question-lab --show-labels"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the disposable namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Services and Networking"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A default-deny ingress policy (`podSelector: {}`, no ingress rules) isolates every Pod in the namespace. Frontend traffic to backend now times out until a policy allows it. Add a narrow allow rule: select the backend Pods, allow `from` frontend Pods on TCP 8080.",
+    "Policies are additive; the allow policy does not weaken the deny for others. Use matching labels and the container port. Test with allowed and non-allowed clients.",
+    "Requires an enforcing CNI."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Default-deny ingress for the namespace (enforcing CNI required).",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab run backend --image=nginx:1.27-alpine --labels=app=backend --port=80",
+        "kubectl -n kl-lab expose pod backend --port=8080 --target-port=80",
+        "kubectl -n kl-lab run frontend --image=busybox:1.36 --labels=app=frontend -- sleep 3600",
+        "kubectl -n kl-lab run other --image=busybox:1.36 --labels=app=other -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod --all --timeout=90s",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: {name: default-deny-ingress}\nspec:\n  podSelector: {}\n  policyTypes: [Ingress]\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab exec frontend -- wget -qO- -T 3 http://backend:8080; echo rc=$?"
+      ],
+      "expect": "Timeout, rc=1."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get networkpolicy",
+        "kubectl -n kl-lab get pods --show-labels"
+      ],
+      "expect": "Only the deny policy exists; labels `app=frontend` / `app=backend`."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: {name: allow-frontend-to-backend}\nspec:\n  podSelector: {matchLabels: {app: backend}}\n  policyTypes: [Ingress]\n  ingress:\n  - from: [{podSelector: {matchLabels: {app: frontend}}}]\n    ports: [{protocol: TCP, port: 80}]\nEOF"
+      ],
+      "expect": "Allows only frontend on the container port."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab exec frontend -- wget -qO- -T 3 http://backend:8080 | head -2",
+        "kubectl -n kl-lab exec other -- wget -qO- -T 3 http://backend:8080; echo rc=$?"
+      ],
+      "expect": "frontend gets the page; other still times out."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "The default-deny ingress policy isolates the backend. I check the policies and Pod labels, add an additive policy that selects backend Pods and allows only frontend Pods on the container port, and verify an allowed client succeeds while another Pod remains denied, on a CNI that enforces policy.",
+  "commonMistakes": [
+    "Deleting the default-deny.",
+    "Using the Service port.",
+    "Not testing a denied client."
+  ],
+  "followUps": [
+    "AND vs OR in from selectors?",
+    "Cross-namespace allows?",
+    "Observability of drops?"
+  ]
+}

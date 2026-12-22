@@ -1,0 +1,154 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "aws-eks-pods-cannot-get-ips",
+  "version": "1.0.0",
+  "title": "EKS: new Pods stuck ContainerCreating — no IPs",
+  "type": "troubleshooting",
+  "difficulty": "advanced",
+  "description": "On EKS, new Pods hang in ContainerCreating with 'failed to assign an IP address to container'. Nodes have spare CPU.",
+  "collections": [
+    "aws",
+    "interview",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "aws",
+    "eks",
+    "networking",
+    "vpc-cni"
+  ],
+  "estimatedMinutes": 15,
+  "points": 150,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "Events: failed to assign an IP address to container.",
+    "Subnet available IPs near 0."
+  ],
+  "reproductionSteps": [
+    "# scale a deployment past the node's ENI/IP limit: kubectl scale deploy web --replicas=200"
+  ],
+  "setupCommands": [
+    "aws ec2 describe-subnets --subnet-ids SUBNET --query 'Subnets[].AvailableIpAddressCount'",
+    "kubectl -n kube-system logs -l k8s-app=aws-node | tail",
+    "kubectl get node NODE -o jsonpath='{.status.allocatable.pods}'"
+  ],
+  "hints": [
+    "IP capacity is its own resource.",
+    "Subnet free IPs.",
+    "ENI/prefix limits per instance."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "VPC CNI assigns real VPC IPs per Pod, limited by ENIs per instance and subnet size. Enable prefix delegation (ENABLE_PREFIX_DELEGATION=true), add larger/secondary CIDR subnets (custom networking), or use larger instance types."
+    ],
+    "inefficientApproaches": [
+      "Add more nodes in the same exhausted subnet."
+    ],
+    "rootCause": "Subnet IP exhaustion or per-instance ENI/IP limits."
+  },
+  "solutionAnalysis": {
+    "optimized": "VPC CNI assigns real VPC IPs per Pod, limited by ENIs per instance and subnet size. Enable prefix delegation (ENABLE_PREFIX_DELEGATION=true), add larger/secondary CIDR subnets (custom networking), or use larger instance types.",
+    "optimizedWhy": "Fixing IP capacity at the subnet or CNI level addresses the real limit.",
+    "unoptimized": "Add more nodes in the same exhausted subnet.",
+    "unoptimizedWhy": "Adding nodes or resources does not create IP addresses."
+  },
+  "solutions": [
+    "Root cause: Subnet IP exhaustion or per-instance ENI/IP limits.",
+    "Correct approach: VPC CNI assigns real VPC IPs per Pod, limited by ENIs per instance and subnet size. Enable prefix delegation (ENABLE_PREFIX_DELEGATION=true), add larger/secondary CIDR subnets (custom networking), or use larger instance types."
+  ],
+  "fixCommands": [
+    "kubectl -n kube-system set env daemonset aws-node ENABLE_PREFIX_DELEGATION=true WARM_PREFIX_TARGET=1"
+  ],
+  "verifyCommands": [
+    "kubectl get pods -o wide   # Pods get IPs"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "With the default Amazon VPC CNI, each Pod gets a real VPC IP from the node's ENIs. The number of Pods per node is limited by instance type (ENIs x IPs per ENI), and IPs come from the node's subnet. `failed to assign an IP address to container` / `ipamd` errors mean either the node has no free IPs on its ENIs and cannot attach more (instance limit, ENI limit), or the subnet has no free addresses (`AvailableIpAddressCount` near 0), or the CNI lacks permissions.",
+    "Checks: `aws ec2 describe-subnets --query 'Subnets[].AvailableIpAddressCount'`, `kubectl -n kube-system logs ds/aws-node` (ipamd), `kubectl describe node` for allocatable Pods, and the `aws-node` IAM permissions. 'Nodes have spare CPU/memory' is irrelevant: IP capacity is a separate resource.",
+    "Fixes: add subnets or use secondary CIDR (100.64.0.0/10) with custom networking so Pods use different subnets; enable prefix delegation (`ENABLE_PREFIX_DELEGATION=true`, /28 prefixes per ENI slot, many more Pods per node); use larger instance types; tune `WARM_*` settings so ipamd does not hoard IPs; clean up leaked IPs. Plan subnet sizes for Pod count, not node count."
+  ],
+  "walkthrough": [
+    {
+      "title": "Read the Pod event and the CNI logs",
+      "why": "Confirms an IP assignment problem.",
+      "commands": [
+        "kubectl describe pod <pod> | sed -n '/Events:/,$p'",
+        "kubectl -n kube-system logs ds/aws-node -c aws-node --tail=50 | grep -i -E 'error|ip|eni'"
+      ],
+      "expect": "`failed to assign an IP address to container` and ipamd errors about no available IPs or ENI attach failures."
+    },
+    {
+      "title": "Check subnet free addresses",
+      "why": "A shared, small subnet is the usual cause.",
+      "commands": [
+        "aws ec2 describe-subnets --subnet-ids <subnet> --query 'Subnets[].{id:SubnetId,free:AvailableIpAddressCount,cidr:CidrBlock}'"
+      ],
+      "expect": "Free IPs near zero."
+    },
+    {
+      "title": "Check per-node Pod limits",
+      "why": "Instance type ENI math.",
+      "commands": [
+        "kubectl get node <node> -o jsonpath='{.status.allocatable.pods}{\"\\n\"}'",
+        "kubectl get pods -A --field-selector spec.nodeName=<node> --no-headers | wc -l",
+        "kubectl -n kube-system get ds aws-node -o jsonpath='{.spec.template.spec.containers[0].env}' | tr ',' '\\n' | grep -E 'WARM|PREFIX|CUSTOM'"
+      ],
+      "expect": "Pods near the node maximum; WARM settings visible."
+    },
+    {
+      "title": "Enable prefix delegation (more IPs per node)",
+      "why": "Allocates /28 blocks per ENI slot; requires Nitro instances and subnet space in contiguous /28s.",
+      "commands": [
+        "kubectl -n kube-system set env ds/aws-node ENABLE_PREFIX_DELEGATION=true WARM_PREFIX_TARGET=1",
+        "kubectl -n kube-system rollout status ds/aws-node",
+        "# roll nodes so max-pods is recalculated"
+      ],
+      "expect": "Higher Pod capacity per node after node replacement."
+    },
+    {
+      "title": "Or use custom networking with a secondary CIDR",
+      "why": "Pods get IPs from dedicated subnets.",
+      "commands": [
+        "aws ec2 associate-vpc-cidr-block --vpc-id <vpc> --cidr-block 100.64.0.0/16",
+        "# create subnets per AZ, an ENIConfig per AZ, then:",
+        "kubectl -n kube-system set env ds/aws-node AWS_VPC_K8S_CNI_CUSTOM_NETWORK_CFG=true ENI_CONFIG_LABEL_DEF=topology.kubernetes.io/zone"
+      ],
+      "expect": "New Pods draw from the secondary subnets."
+    },
+    {
+      "title": "Verify",
+      "why": "Pods get IPs again.",
+      "commands": [
+        "kubectl rollout restart deployment/<app>",
+        "kubectl get pods -o wide",
+        "aws ec2 describe-subnets --subnet-ids <subnet> --query 'Subnets[].AvailableIpAddressCount'"
+      ],
+      "expect": "Pods Running with VPC IPs; subnets have headroom."
+    }
+  ],
+  "interviewAnswer": "On EKS with the VPC CNI each Pod consumes a VPC IP, so ContainerCreating with failed to assign an IP address means the subnet or node ENI capacity is exhausted, not CPU or memory. I check the Pod events, aws-node (ipamd) logs, subnet AvailableIpAddressCount, per-node Pod limits and CNI settings, then add capacity with prefix delegation, custom networking on a secondary CIDR with dedicated Pod subnets, bigger instance types or tuned WARM settings, and plan subnets by Pod count.",
+  "commonMistakes": [
+    "Adding nodes in the same full subnet.",
+    "Ignoring WARM_* settings.",
+    "Not rolling nodes after enabling prefix delegation."
+  ],
+  "followUps": [
+    "Security groups for Pods?",
+    "Cilium on EKS?",
+    "IPv6 clusters?"
+  ]
+}

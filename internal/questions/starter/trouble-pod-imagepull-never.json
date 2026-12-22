@@ -1,0 +1,164 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-pod-imagepull-never",
+  "version": "1.0.0",
+  "title": "Pod cannot start because pull policy Never requires a local image",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "The Pod references an image absent from the node and uses imagePullPolicy Never. Set a usable image and pull policy.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "pod"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the stated failure from the supplied manifests or reproduction steps.",
+    "Use Kubernetes status and Events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and kubectl access.",
+    "NetworkPolicy cases need an enforcing CNI; Ingress cases need a compatible controller."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"web\",\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"registry.invalid/kubelab/web:v1\",\"imagePullPolicy\":\"Never\"}]}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl describe pod web -n kl-question-lab",
+    "kubectl get pod web -n kl-question-lab -o yaml"
+  ],
+  "expectedSymptoms": [
+    "Pod reports ErrImageNeverPull because the image is not cached locally."
+  ],
+  "reproductionSteps": [
+    "Create a disposable namespace: kubectl create namespace kl-question-lab",
+    "Download this question YAML and apply it: kubectl apply --namespace kl-question-lab --filename trouble-pod-imagepull-never.yaml",
+    "Run the investigation commands shown below to confirm the failure.",
+    "Apply the repair and verify healthy state. Clean up with: kubectl delete namespace kl-question-lab"
+  ],
+  "hints": [
+    "Event says not present with pull policy Never.",
+    "Check imagePullPolicy.",
+    "Local images must be on every node."
+  ],
+  "solutions": [
+    "Set a valid image and an appropriate IfNotPresent or Always policy; verify the container starts.",
+    "Root cause: The Pod references an image absent from the node and uses imagePullPolicy Never. Set a usable image and pull policy."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Set a valid image and an appropriate IfNotPresent or Always policy; verify the container starts.",
+    "optimizedWhy": "A pull policy matching where the image lives makes startup reliable.",
+    "unoptimized": "Assume Never will fetch the image from a registry or repeatedly restart the Pod.",
+    "unoptimizedWhy": "Keeping Never without the image locally guarantees failure."
+  },
+  "healthyStateChecks": [
+    "The relevant workload condition or request path recovers.",
+    "The scenario-specific unhealthy status is cleared."
+  ],
+  "brokenStateVerification": [
+    "Pod reports ErrImageNeverPull because the image is not cached locally."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl describe pod web -n kl-question-lab",
+      "kubectl get pod web -n kl-question-lab -o yaml"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the disposable namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Deployment"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "`imagePullPolicy: Never` tells the kubelet to use only images already on the node. If the image is not there the Pod fails with `ErrImageNeverPull` (`Container image ... is not present with pull policy of Never`). The default policy is IfNotPresent (Always for `:latest` or no tag).",
+    "Use `IfNotPresent` or `Always` with a registry image. `Never` is used for locally loaded images (kind load) in dev, which must be loaded into every node.",
+    "Fix the policy/image and recreate; Pod specs are largely immutable."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Pull policy Never with an image not preloaded on the node (use a tag that is not already cached).",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab run web --image=nginx:1.27-alpine --image-pull-policy=Never --restart=Never"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 8",
+        "kubectl -n kl-lab get pod web"
+      ],
+      "expect": "`ErrImageNeverPull` (if the image is already cached on the node, use a fresh tag such as nginx:1.27.1-alpine)."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab describe pod web | grep -i -E 'pull|never' | head -3",
+        "kubectl -n kl-lab get pod web -o jsonpath='{.spec.containers[0].imagePullPolicy}{\"\\n\"}'"
+      ],
+      "expect": "`Container image ... is not present with pull policy of Never`."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab delete pod web --wait=true",
+        "kubectl -n kl-lab run web --image=nginx:1.27-alpine --image-pull-policy=IfNotPresent --restart=Never",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/web --timeout=90s"
+      ],
+      "expect": "Image pulled and Pod runs."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get pod web -o jsonpath='{.spec.containers[0].imagePullPolicy} {.status.phase}{\"\\n\"}'"
+      ],
+      "expect": "`IfNotPresent Running`."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "Never forbids pulling, and the image is not on the node. I confirm from the event and the Pod's imagePullPolicy, recreate it with IfNotPresent or Always from a registry (or preload the image on every node for local dev), and verify it runs.",
+  "commonMistakes": [
+    "Using Never in shared clusters.",
+    "Loading the image on one node only.",
+    "Assuming latest behaves like IfNotPresent."
+  ],
+  "followUps": [
+    "Default pull policy rules?",
+    "kind load docker-image?",
+    "Pre-pulling with DaemonSets?"
+  ]
+}

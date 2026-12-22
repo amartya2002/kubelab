@@ -1,0 +1,206 @@
+{
+  "schemaVersion": "1.0.0",
+  "version": "1.0.0",
+  "type": "troubleshooting",
+  "collections": [
+    "http-errors-502-503-504",
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "networking",
+    "services",
+    "troubleshooting",
+    "502"
+  ],
+  "points": 100,
+  "id": "http-502-ingress-wrong-backend",
+  "title": "Ingress routes requests to the wrong Service backend",
+  "difficulty": "intermediate",
+  "estimatedMinutes": 25,
+  "description": "The application Pod and its Service are healthy inside the cluster, but requests through the ingress controller fail. Trace the Ingress backend Service name and port, and distinguish controller availability from backend configuration.",
+  "objectives": [
+    "Trace host/path routing from Ingress to Service to EndpointSlice.",
+    "Verify ingressClass and controller prerequisites.",
+    "Correct an invalid backend reference and test through the controller."
+  ],
+  "prerequisites": [
+    "A disposable cluster with an installed ingress controller and a known test hostname/address.",
+    "IngressClass supported by that controller."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"name\":\"http\",\"containerPort\":80}]}],\"terminationGracePeriodSeconds\":1}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"selector\":{\"app\":\"web\"},\"ports\":[{\"name\":\"http\",\"port\":80,\"targetPort\":80}]}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"Ingress\",\"metadata\":{\"name\":\"web\",\"annotations\":{}},\"spec\":{\"ingressClassName\":\"nginx\",\"rules\":[{\"host\":\"web.lab.test\",\"http\":{\"paths\":[{\"path\":\"/\",\"pathType\":\"Prefix\",\"backend\":{\"service\":{\"name\":\"web-missing\",\"port\":{\"number\":80}}}}]}}]}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl get ingress web -o yaml",
+    "kubectl describe ingress web",
+    "kubectl get svc,endpointslices",
+    "kubectl get ingressclass"
+  ],
+  "healthyStateChecks": [
+    "The ingress controller is Running and has an address.",
+    "Ingress host/path references Service web port 80.",
+    "Service has a ready endpoint.",
+    "A request with Host web.lab.test returns the application response."
+  ],
+  "brokenStateVerification": [
+    "The Ingress references web-missing:80, while the healthy Service is web:80.",
+    "Controller-specific response or error behavior varies; no particular HTTP status is guaranteed by this package."
+  ],
+  "expectedSymptoms": [
+    "Direct in-cluster access to Service web works, while the ingress route does not.",
+    "Ingress events or controller logs show a missing backend Service."
+  ],
+  "hints": [
+    "Test the Service directly.",
+    "describe ingress shows backends.",
+    "Check conflicts."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Verify the controller and ingressClass are installed and active.",
+      "Test Service web directly and confirm ready endpoints.",
+      "Inspect Ingress events and controller logs.",
+      "Correct the backend Service reference and port.",
+      "Test the host route through the controller address."
+    ],
+    "alternativeSolutions": [
+      "If the intended backend is actually named web-missing, create and validate that Service instead; preserve one clear routing target."
+    ],
+    "inefficientApproaches": [
+      "Rebuilding the healthy application Pod.",
+      "Changing DNS before confirming the controller and route.",
+      "Claiming HTTP 502/503/504 based only on the Ingress object; status depends on controller implementation and state."
+    ],
+    "rootCause": "The Ingress backend points to a Service that does not exist. The application and real Service can both be healthy while ingress routing remains broken."
+  },
+  "validation": {
+    "mode": "manual",
+    "checks": [
+      "Controller reports a valid backend for web.lab.test/.",
+      "Request through the controller reaches nginx.",
+      "Record the actual response from the selected controller; status codes are implementation-dependent."
+    ],
+    "automated": false
+  },
+  "cleanup": {
+    "mode": "delete-lab-session",
+    "instructions": "Delete the KubeLab lab session. The cluster ingress controller is a prerequisite and is not owned by this exercise.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "contentStatus": "draft-unverified",
+  "solutions": [
+    "Efficient approach: Verify the controller and ingressClass are installed and active. Test Service web directly and confirm ready endpoints. Inspect Ingress events and controller logs. Correct the backend Service reference and port. Test the host route through the controller address.",
+    "Root cause: The Ingress backend points to a Service that does not exist. The application and real Service can both be healthy while ingress routing remains broken.",
+    "Alternative valid solutions: If the intended backend is actually named web-missing, create and validate that Service instead; preserve one clear routing target.",
+    "Inefficient approaches to avoid: Rebuilding the healthy application Pod. Changing DNS before confirming the controller and route. Claiming HTTP 502/503/504 based only on the Ingress object; status depends on controller implementation and state."
+  ],
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Services and Networking"
+  },
+  "reproductionSteps": [
+    "Create an isolated namespace: kubectl create namespace kl-question-lab",
+    "Save each setup manifest shown below into one file named scenario.yaml, separated by a line containing --- .",
+    "Apply the broken scenario: kubectl apply --namespace kl-question-lab --filename scenario.yaml",
+    "Wait for workloads: kubectl --namespace kl-question-lab get pods --watch",
+    "Run the verification commands below to confirm the stated failure before changing resources."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Verify the controller and ingressClass are installed and active.\nTest Service web directly and confirm ready endpoints.\nInspect Ingress events and controller logs.\nCorrect the backend Service reference and port.\nTest the host route through the controller address.",
+    "optimizedWhy": "Correcting the rule fixes routing at its source.",
+    "unoptimized": "Rebuilding the healthy application Pod.\nChanging DNS before confirming the controller and route.\nClaiming HTTP 502/503/504 based only on the Ingress object; status depends on controller implementation and state.",
+    "unoptimizedWhy": "Touching the healthy app does not change Ingress routing."
+  },
+  "deepDive": [
+    "When the app and Service are healthy in-cluster but requests via the ingress go to the wrong place, the Ingress rule's backend (service name/port) or host/path routing is wrong. Compare with `describe ingress`, which shows the resolved backend and endpoint IPs, and curl the Service directly to separate Ingress problems from app problems.",
+    "Check for other Ingresses claiming the same host/path, a missing/wrong `ingressClassName`, and a backend pointing to a Service with no endpoints (controller returns 503/502).",
+    "Fix the Ingress, then test with Host headers."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Needs ingress-nginx. Ingress for web.example.test points at the Service `other`.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=hashicorp/http-echo:1.0 -- /http-echo -text=WEB -listen=:5678",
+        "kubectl -n kl-lab create deployment other --image=hashicorp/http-echo:1.0 -- /http-echo -text=OTHER -listen=:5678",
+        "kubectl -n kl-lab expose deployment web --port=80 --target-port=5678",
+        "kubectl -n kl-lab expose deployment other --port=80 --target-port=5678",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: web}\nspec:\n  ingressClassName: nginx\n  rules:\n  - host: web.example.test\n    http:\n      paths:\n      - {path: /, pathType: Prefix, backend: {service: {name: other, port: {number: 80}}}}\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "CIP=$(kubectl -n ingress-nginx get svc ingress-nginx-controller -o jsonpath='{.spec.clusterIP}')",
+        "kubectl -n kl-lab run curl --image=curlimages/curl:8.10.1 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/curl --timeout=90s",
+        "kubectl -n kl-lab exec curl -- curl -s -H 'Host: web.example.test' http://$CIP/"
+      ],
+      "expect": "`OTHER`."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab describe ingress web | sed -n '/Rules:/,/Events:/p'",
+        "kubectl -n kl-lab exec curl -- curl -s http://web/"
+      ],
+      "expect": "Ingress backend `other`; direct Service call returns `WEB`."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab patch ingress web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/rules/0/http/paths/0/backend/service/name\",\"value\":\"web\"}]'",
+        "sleep 5"
+      ],
+      "expect": "Backend corrected."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab exec curl -- curl -s -H 'Host: web.example.test' http://$CIP/"
+      ],
+      "expect": "`WEB`."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "I separate the layers: the Service answers correctly directly, but the Ingress routes elsewhere. I read the rule's resolved backend in describe ingress, check for conflicting Ingresses and the IngressClass, correct the backend, and verify with a Host-header request.",
+  "commonMistakes": [
+    "Changing the app.",
+    "Testing without Host.",
+    "Duplicate host rules."
+  ],
+  "followUps": [
+    "Gateway API?",
+    "Default backend?",
+    "Canary annotations?"
+  ]
+}

@@ -1,0 +1,158 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "docker-disk-full-node",
+  "version": "1.0.0",
+  "title": "Node disk full: images, logs and volumes",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A CI runner / node reports 'no space left on device'. Find what is using disk and recover safely.",
+  "collections": [
+    "devops-docker",
+    "devops-linux",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "disk",
+    "docker",
+    "linux"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "Builds fail with no space left on device.",
+    "Kubelet DiskPressure taint on k8s nodes."
+  ],
+  "reproductionSteps": [
+    "docker system df",
+    "df -h /var/lib/docker"
+  ],
+  "setupCommands": [
+    "docker system df -v",
+    "sudo du -xh --max-depth=1 /var/lib/docker | sort -h",
+    "sudo find /var/lib/docker/containers -name '*-json.log' -size +100M"
+  ],
+  "hints": [
+    "Measure before deleting.",
+    "Logs are a common culprit.",
+    "Be careful with volumes."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Measure first (system df, du). Prune dangling images/build cache, configure log rotation (max-size, max-file) in daemon.json, and set image GC thresholds on kubelet."
+    ],
+    "inefficientApproaches": [
+      "rm -rf /var/lib/docker/*",
+      "docker system prune -a --volumes on a shared host blindly."
+    ],
+    "rootCause": "Unbounded json-file logs and accumulated build cache/images fill the disk."
+  },
+  "solutionAnalysis": {
+    "optimized": "Measure first (system df, du). Prune dangling images/build cache, configure log rotation (max-size, max-file) in daemon.json, and set image GC thresholds on kubelet.",
+    "optimizedWhy": "Measured, least-risk cleanup recovers space without data loss.",
+    "unoptimized": "rm -rf /var/lib/docker/*\ndocker system prune -a --volumes on a shared host blindly.",
+    "unoptimizedWhy": "Blind prunes delete volumes and data."
+  },
+  "solutions": [
+    "Root cause: Unbounded json-file logs and accumulated build cache/images fill the disk.",
+    "Correct approach: Measure first (system df, du). Prune dangling images/build cache, configure log rotation (max-size, max-file) in daemon.json, and set image GC thresholds on kubelet."
+  ],
+  "fixCommands": [
+    "docker builder prune --filter until=72h -f",
+    "docker image prune -f",
+    "echo '{\"log-driver\":\"json-file\",\"log-opts\":{\"max-size\":\"50m\",\"max-file\":\"3\"}}' | sudo tee /etc/docker/daemon.json && sudo systemctl restart docker"
+  ],
+  "verifyCommands": [
+    "docker system df",
+    "df -h /var/lib/docker"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Disk exhaustion on Docker hosts comes from images (old layers), stopped containers, unused volumes, build cache and container logs (json-file logs grow without rotation). Measure before deleting: `docker system df -v` and `du` on `/var/lib/docker`.",
+    "Safe order: remove what is certainly unused (`docker container prune`, `docker image prune -a` for unused images, `docker builder prune`), truncate runaway logs, configure log rotation (`max-size`, `max-file` in daemon.json) and only then consider volumes: `docker volume prune` deletes data of volumes not attached to any container; confirm what they hold first.",
+    "Prevent recurrence with log rotation, scheduled pruning, CI cleanup and disk alerts at 80%."
+  ],
+  "walkthrough": [
+    {
+      "title": "Measure usage",
+      "why": "Find the biggest consumers first.",
+      "commands": [
+        "df -h /var/lib/docker /",
+        "docker system df",
+        "docker system df -v | head -30",
+        "sudo du -xh --max-depth=1 /var/lib/docker | sort -h | tail"
+      ],
+      "expect": "Breakdown of images, containers, volumes and build cache; largest directories."
+    },
+    {
+      "title": "Find oversized container logs",
+      "why": "json-file logs have no default limit.",
+      "commands": [
+        "sudo find /var/lib/docker/containers -name '*-json.log' -size +100M -exec ls -lh {} +"
+      ],
+      "expect": "Any huge log files and their container IDs."
+    },
+    {
+      "title": "Prune safely, least risky first",
+      "why": "Stopped containers, dangling images and cache.",
+      "commands": [
+        "docker container prune -f",
+        "docker image prune -f",
+        "docker builder prune -f"
+      ],
+      "expect": "Reclaimed space reported."
+    },
+    {
+      "title": "Remove unused images and review volumes before deleting",
+      "why": "Volumes can hold data.",
+      "commands": [
+        "docker image prune -a -f --filter 'until=168h'",
+        "docker volume ls -f dangling=true",
+        "# inspect before: docker run --rm -v VOL:/v busybox ls -la /v"
+      ],
+      "expect": "Old images removed; dangling volume list reviewed, not blindly deleted."
+    },
+    {
+      "title": "Stop a runaway log without restarting its container",
+      "why": "Truncate in place.",
+      "commands": [
+        "sudo truncate -s 0 /var/lib/docker/containers/<id>/<id>-json.log"
+      ],
+      "expect": "Space reclaimed immediately."
+    },
+    {
+      "title": "Prevent recurrence",
+      "why": "Rotation and alerts.",
+      "commands": [
+        "# /etc/docker/daemon.json: {\"log-driver\":\"json-file\",\"log-opts\":{\"max-size\":\"50m\",\"max-file\":\"3\"}}",
+        "sudo systemctl restart docker   # applies to new containers",
+        "# cron: docker system prune -f --filter until=168h; alert at 80% disk"
+      ],
+      "expect": "Bounded logs and scheduled cleanup."
+    }
+  ],
+  "interviewAnswer": "I measure first with docker system df and du on /var/lib/docker, then reclaim in order of risk: stopped containers, dangling images, build cache, old unused images, and runaway container logs by truncation; volumes only after checking their contents. I then add log rotation in daemon.json, scheduled pruning and disk alerts.",
+  "commonMistakes": [
+    "docker system prune -a --volumes blindly.",
+    "Deleting files under /var/lib/docker manually.",
+    "No log rotation."
+  ],
+  "followUps": [
+    "overlay2 internals?",
+    "Log drivers?",
+    "Kubernetes node image GC?"
+  ]
+}

@@ -1,0 +1,139 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "ckad-practice-ckad-readiness-probe",
+  "version": "1.0.0",
+  "title": "Stop routing traffic until the app is ready",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "The process starts quickly, but it needs 25 seconds to load data; avoid sending requests during initialization.",
+  "collections": [
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "ckad",
+    "practice",
+    "application-observability-and-maintenance"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl describe pod POD -n app; kubectl get endpointslices -n app"
+  ],
+  "hints": [
+    "Readiness controls traffic and rollout progress; liveness restarts containers.",
+    "Probe an endpoint that is true only when the app can serve, not just an open port.",
+    "Check `READY` in `kubectl get pods` and the ready condition in EndpointSlices.",
+    "Events `Readiness probe failed` show why the Pod is not ready."
+  ],
+  "solutions": [
+    "Add a readinessProbe that checks the real serving condition with initialDelaySeconds/periodSeconds appropriate to startup; confirm endpoint membership changes."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Add a readinessProbe that checks the real serving condition with initialDelaySeconds/periodSeconds appropriate to startup; confirm endpoint membership changes.",
+    "optimizedWhy": "A meaningful readiness probe keeps traffic away from initializing Pods and lets rollouts proceed only when new Pods can serve.",
+    "unoptimized": "A long initialDelay on liveness delays crash detection and does not remove an unready Pod from Service endpoints.",
+    "unoptimizedWhy": "No probe, or a trivial one, sends requests to Pods that cannot serve and lets bad releases roll out unchecked."
+  },
+  "certificationDomains": {
+    "ckad": "Application Observability and Maintenance"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A readiness probe tells Kubernetes whether a container is ready to receive traffic. While it fails, the Pod's `Ready` condition is false, it is removed from Service EndpointSlices, and rolling updates do not count it as available. It does not restart the container (that is liveness). For an app that starts quickly but needs 25 seconds to load data, a readiness probe on an endpoint that reports true only after loading prevents traffic during initialization.",
+    "Configure thoughtfully: `httpGet` (path, port) is typical, `tcpSocket` only proves the port is open, `exec` runs a command, `grpc` for gRPC health. Use `initialDelaySeconds` only as a hint; prefer a correct endpoint. Settings: `periodSeconds`, `timeoutSeconds`, `failureThreshold` (consecutive failures to mark unready), `successThreshold`. For the 25 second load, readiness failing for 25 seconds is expected and fine; the failure budget only matters for liveness/startup probes. The readiness endpoint should check what this instance needs to serve (loaded data, connection to its own required dependencies), but should not fail on every downstream blip, which can empty the whole Service at once.",
+    "Observe with `kubectl get pods` (READY 0/1 then 1/1), `kubectl describe pod` (events `Readiness probe failed: ...`), and `kubectl get endpointslices` to confirm that only ready Pods receive traffic. In rolling updates readiness gates the progress, so a broken readiness endpoint blocks rollouts (and protects you from bad releases)."
+  ],
+  "walkthrough": [
+    {
+      "title": "Deploy an app that needs 25 seconds before it is ready, without a probe",
+      "why": "Without readiness, traffic arrives immediately.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: slow}\nspec:\n  replicas: 2\n  selector: {matchLabels: {app: slow}}\n  template:\n    metadata: {labels: {app: slow}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      containers:\n      - name: c\n        image: busybox:1.36\n        command: [sh, -c, 'mkdir -p /www; (sleep 25; echo ready > /www/ready) & httpd -f -p 8080 -h /www']\n        ports: [{containerPort: 8080}]\nEOF",
+        "kubectl -n kl-lab expose deployment slow --port=80 --target-port=8080",
+        "sleep 5",
+        "kubectl -n kl-lab get pods",
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=slow -o jsonpath='{range .items[0].endpoints[*]}{.addresses[0]} ready={.conditions.ready}{\"\\n\"}{end}'"
+      ],
+      "expect": "Pods are 1/1 Ready and in the endpoints already, although the app is not ready."
+    },
+    {
+      "title": "Show requests failing during initialization",
+      "why": "A client gets 404 until the file appears.",
+      "commands": [
+        "kubectl -n kl-lab run client --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/client --timeout=60s",
+        "kubectl -n kl-lab exec client -- wget -S -qO- -T 3 http://slow/ready 2>&1 | head -3"
+      ],
+      "expect": "`404 Not Found` while within the first 25 seconds."
+    },
+    {
+      "title": "Add a readiness probe on the readiness file",
+      "why": "The probe passes only when the data is loaded.",
+      "commands": [
+        "kubectl -n kl-lab patch deployment slow --type=json -p '[{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/readinessProbe\",\"value\":{\"httpGet\":{\"path\":\"/ready\",\"port\":8080},\"periodSeconds\":3,\"failureThreshold\":3}}]'",
+        "sleep 8",
+        "kubectl -n kl-lab get pods",
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=slow -o jsonpath='{range .items[0].endpoints[*]}{.addresses[0]} ready={.conditions.ready}{\"\\n\"}{end}'"
+      ],
+      "expect": "New Pods are 0/1 Ready and not in the ready endpoints during initialization."
+    },
+    {
+      "title": "Watch readiness flip and the rollout proceed",
+      "why": "Rolling update waits for the new Pods to be ready.",
+      "commands": [
+        "kubectl -n kl-lab rollout status deployment/slow --timeout=120s",
+        "kubectl -n kl-lab get pods",
+        "kubectl -n kl-lab exec client -- wget -qO- -T 3 http://slow/ready",
+        "kubectl -n kl-lab describe pod -l app=slow | grep -i 'Readiness probe failed' | head -2"
+      ],
+      "expect": "After about 25 seconds Pods become 1/1 and `ready` is returned. Earlier events show `Readiness probe failed ... 404`."
+    },
+    {
+      "title": "Contrast readiness with liveness",
+      "why": "A failing liveness probe restarts the container; readiness never does.",
+      "commands": [
+        "kubectl -n kl-lab get pods -o custom-columns=NAME:.metadata.name,READY:.status.containerStatuses[0].ready,RESTARTS:.status.containerStatuses[0].restartCount"
+      ],
+      "expect": "RESTARTS 0 even though readiness failed for 25 seconds."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove the lab.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "I add a readinessProbe, normally an httpGet against an endpoint that returns success only after the data has loaded, with a sensible period and failureThreshold. While it fails the Pod is not Ready, is excluded from the Service's endpoints and does not count as available in rollouts, so no requests reach it during the 25 seconds of initialization. I verify by watching READY 0/1 become 1/1, the EndpointSlice ready conditions and Readiness probe failed events, and I keep readiness separate from liveness, which would restart the container.",
+  "commonMistakes": [
+    "Using only `tcpSocket`, which says the port is open but not that the app is ready.",
+    "Relying on `initialDelaySeconds` guesses rather than a real readiness signal.",
+    "Making readiness depend on every downstream service, so one blip removes all Pods.",
+    "Confusing readiness with liveness.",
+    "Having no readiness probe and sending traffic into an initializing app."
+  ],
+  "followUps": [
+    "When would you add a startup probe?",
+    "What are readiness gates?",
+    "How does readiness affect `maxUnavailable` and `maxSurge` in rolling updates?",
+    "How do you design `/healthz` vs `/readyz` endpoints?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

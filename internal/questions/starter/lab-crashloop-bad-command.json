@@ -1,0 +1,172 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-crashloop-bad-command",
+  "version": "1.1.0",
+  "title": "CrashLoopBackOff: container exits with code 1 on start",
+  "type": "troubleshooting",
+  "difficulty": "beginner",
+  "description": "A Deployment's Pod restarts every few seconds and the status flips between Error and CrashLoopBackOff. Learn the exact sequence an on-call engineer follows: status, events, previous logs, exit code, fix.",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "crashloop",
+    "kubernetes",
+    "pods"
+  ],
+  "estimatedMinutes": 20,
+  "points": 50,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"api\",\"labels\":{\"app\":\"api\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"api\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"api\"}},\"spec\":{\"containers\":[{\"name\":\"api\",\"image\":\"busybox:1.36\",\"command\":[\"sh\",\"-c\",\"echo 'booting api'; echo 'FATAL: DATABASE_URL is not set' >&2; exit 1\"]}],\"terminationGracePeriodSeconds\":1}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "kubectl get pods shows CrashLoopBackOff and a growing RESTARTS count.",
+    "Last State: Terminated, Reason: Error, Exit Code: 1."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~20s, then confirm the broken state: `kubectl get pods -l app=api`"
+  ],
+  "setupCommands": [
+    "kubectl get pods -l app=api",
+    "kubectl describe pod -l app=api | grep -A8 'Last State'",
+    "kubectl logs deploy/api --previous",
+    "kubectl get deploy api -o jsonpath='{.spec.template.spec.containers[0].env}'",
+    "kubectl set env deployment/api DATABASE_URL=postgres://db:5432/app",
+    "kubectl patch deployment api --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/command\",\"value\":[\"sh\",\"-c\",\"echo started; sleep 3600\"]}]'"
+  ],
+  "walkthrough": [
+    {
+      "title": "Read the pod status",
+      "why": "STATUS and RESTARTS tell you whether the container ever started and how often it is being retried.",
+      "commands": [
+        "kubectl get pods -l app=api"
+      ],
+      "expect": "STATUS is CrashLoopBackOff (briefly Error). RESTARTS keeps increasing."
+    },
+    {
+      "title": "Find the exit code",
+      "why": "The exit code separates application errors (1, 2...) from signals (137 = SIGKILL/OOM, 143 = SIGTERM).",
+      "commands": [
+        "kubectl describe pod -l app=api | grep -A8 'Last State'"
+      ],
+      "expect": "Reason: Error, Exit Code: 1."
+    },
+    {
+      "title": "Read the logs of the crashed run",
+      "why": "The current container may have just restarted and have no output yet, --previous shows the last crashed instance.",
+      "commands": [
+        "kubectl logs deploy/api --previous"
+      ],
+      "expect": "booting api / FATAL: DATABASE_URL is not set"
+    },
+    {
+      "title": "Decide: app bug or config?",
+      "why": "The log names a missing environment variable, so the Pod spec (not the image) is wrong.",
+      "commands": [
+        "kubectl get deploy api -o jsonpath='{.spec.template.spec.containers[0].env}'"
+      ],
+      "expect": "Empty: no env defined."
+    },
+    {
+      "title": "Fix the spec, do not poke the Pod",
+      "why": "Changing the Deployment template creates a new ReplicaSet; deleting Pods would only recreate the same broken Pod.",
+      "commands": [
+        "kubectl set env deployment/api DATABASE_URL=postgres://db:5432/app",
+        "kubectl patch deployment api --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/command\",\"value\":[\"sh\",\"-c\",\"echo started; sleep 3600\"]}]'"
+      ],
+      "expect": "deployment.apps/api patched"
+    }
+  ],
+  "hints": [
+    "--previous shows the last crashed container's logs.",
+    "Exit code 1 means the process chose to exit; it is not a kernel kill."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Read status and exit code, read logs with --previous, then fix the Deployment template (env/command) so a new ReplicaSet rolls out."
+    ],
+    "inefficientApproaches": [
+      "Delete the Pod over and over.",
+      "Increase replicas.",
+      "Set restartPolicy: Never on the Pod."
+    ],
+    "rootCause": "The container command prints a fatal error about DATABASE_URL and exits 1. Kubernetes restarts it with exponential back-off (10s, 20s, 40s ... capped at 5m), which is what CrashLoopBackOff means."
+  },
+  "solutionAnalysis": {
+    "optimized": "Read status and exit code, read logs with --previous, then fix the Deployment template (env/command) so a new ReplicaSet rolls out.",
+    "optimizedWhy": "Logs name the problem, and controller-owned objects are changed at their source so the fix is durable.",
+    "unoptimized": "Delete the Pod over and over.\nIncrease replicas.\nSet restartPolicy: Never on the Pod.",
+    "unoptimizedWhy": "Deleting recreates the same spec; replicas multiply the crash loop; restartPolicy Never on a Deployment is rejected (Deployments need Always)."
+  },
+  "solutions": [
+    "Root cause: The container command prints a fatal error about DATABASE_URL and exits 1. Kubernetes restarts it with exponential back-off (10s, 20s, 40s ... capped at 5m), which is what CrashLoopBackOff means.",
+    "Correct approach: Read status and exit code, read logs with --previous, then fix the Deployment template (env/command) so a new ReplicaSet rolls out."
+  ],
+  "fixCommands": [
+    "kubectl set env deployment/api DATABASE_URL=postgres://db:5432/app",
+    "kubectl patch deployment api --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/command\",\"value\":[\"sh\",\"-c\",\"echo started; sleep 3600\"]}]'"
+  ],
+  "verifyCommands": [
+    "kubectl rollout status deployment/api",
+    "kubectl get pods -l app=api   # Running, RESTARTS 0"
+  ],
+  "interviewAnswer": "CrashLoopBackOff means the container starts and dies repeatedly and the kubelet backs off between restarts. I check the exit code in describe, read logs with --previous, and fix the Deployment template. 137 means OOMKilled, 1 usually means an app/config error.",
+  "commonMistakes": [
+    "Reading only kubectl logs (empty after a restart) and forgetting --previous.",
+    "Deleting Pods instead of fixing the controller template."
+  ],
+  "healthyStateChecks": [
+    "kubectl rollout status deployment/api --timeout=60s   # expect: successfully rolled out"
+  ],
+  "brokenStateVerification": [
+    "kubectl get pods -l app=api   # expect: CrashLoopBackOff"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl rollout status deployment/api --timeout=60s"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 20,
+    "broken": {
+      "command": "kubectl get pods -l app=api",
+      "contains": "CrashLoopBackOff"
+    },
+    "fixed": {
+      "command": "kubectl rollout status deployment/api --timeout=60s",
+      "contains": "successfully rolled out"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Observability and Maintenance"
+  }
+}

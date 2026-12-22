@@ -1,0 +1,164 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-pvc-nonexistent-storageclass",
+  "version": "1.1.0",
+  "title": "PVC stuck Pending: StorageClass does not exist",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A PersistentVolumeClaim never binds. The claim names a StorageClass that is not installed, and a PVC's class cannot be edited.",
+  "collections": [
+    "cka",
+    "interview",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "kubernetes",
+    "pvc",
+    "storage"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"PersistentVolumeClaim\",\"metadata\":{\"name\":\"data\"},\"spec\":{\"accessModes\":[\"ReadWriteOnce\"],\"storageClassName\":\"fast-ssd\",\"resources\":{\"requests\":{\"storage\":\"100Mi\"}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "PVC STATUS Pending.",
+    "Event: storageclass.storage.k8s.io \"fast-ssd\" not found."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~4s, then confirm the broken state: `kubectl describe pvc data`"
+  ],
+  "setupCommands": [
+    "kubectl get pvc data",
+    "kubectl describe pvc data | sed -n '/Events/,$p'",
+    "kubectl get storageclass",
+    "kubectl delete pvc data",
+    "kubectl create -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: data\nspec:\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 100Mi\nEOF",
+    "kubectl get storageclass standard -o jsonpath='{.volumeBindingMode}'"
+  ],
+  "walkthrough": [
+    {
+      "title": "Check the claim",
+      "why": "Pending means no PV is bound.",
+      "commands": [
+        "kubectl get pvc data"
+      ],
+      "expect": "Pending"
+    },
+    {
+      "title": "Read events",
+      "why": "Names the missing class.",
+      "commands": [
+        "kubectl describe pvc data | sed -n '/Events/,$p'"
+      ],
+      "expect": "storageclass.storage.k8s.io \"fast-ssd\" not found"
+    },
+    {
+      "title": "List classes",
+      "why": "See what exists and which is default.",
+      "commands": [
+        "kubectl get storageclass"
+      ],
+      "expect": "standard (default)"
+    },
+    {
+      "title": "Recreate the claim",
+      "why": "spec.storageClassName is immutable, so delete and recreate with an existing class (or omit it for the default).",
+      "commands": [
+        "kubectl delete pvc data",
+        "kubectl create -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: data\nspec:\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 100Mi\nEOF"
+      ],
+      "expect": "persistentvolumeclaim/data created"
+    },
+    {
+      "title": "Note on binding modes",
+      "why": "With WaitForFirstConsumer the claim shows Pending until a Pod uses it; that is normal.",
+      "commands": [
+        "kubectl get storageclass standard -o jsonpath='{.volumeBindingMode}'"
+      ],
+      "expect": "WaitForFirstConsumer"
+    }
+  ],
+  "hints": [
+    "kubectl get storageclass"
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Read PVC events, list StorageClasses, recreate the PVC with a valid class (storageClassName is immutable)."
+    ],
+    "inefficientApproaches": [
+      "Wait for it to bind.",
+      "Create a hostPath PV to force binding."
+    ],
+    "rootCause": "The PVC requests StorageClass fast-ssd which does not exist, so no provisioner will ever act on it."
+  },
+  "solutionAnalysis": {
+    "optimized": "Read PVC events, list StorageClasses, recreate the PVC with a valid class (storageClassName is immutable).",
+    "optimizedWhy": "Matches the API's immutability rules.",
+    "unoptimized": "Wait for it to bind.\nCreate a hostPath PV to force binding.",
+    "unoptimizedWhy": "Nothing will bind; hostPath ties data to a node and is a security risk."
+  },
+  "solutions": [
+    "Root cause: The PVC requests StorageClass fast-ssd which does not exist, so no provisioner will ever act on it.",
+    "Correct approach: Read PVC events, list StorageClasses, recreate the PVC with a valid class (storageClassName is immutable)."
+  ],
+  "fixCommands": [
+    "kubectl delete pvc data",
+    "kubectl create -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: data\nspec:\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 100Mi\nEOF"
+  ],
+  "verifyCommands": [
+    "kubectl get pvc data   # Pending(WaitForFirstConsumer) or Bound once used by a Pod"
+  ],
+  "interviewAnswer": "A PVC binds through a StorageClass provisioner (dynamic) or by matching a PV. Pending plus a 'not found' event means the class does not exist; storageClassName is immutable so I recreate the claim.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl get pvc data -o jsonpath='{.spec.storageClassName}'   # expect: standard"
+  ],
+  "brokenStateVerification": [
+    "kubectl describe pvc data   # expect: not found"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get pvc data -o jsonpath='{.spec.storageClassName}'"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 4,
+    "broken": {
+      "command": "kubectl describe pvc data",
+      "contains": "not found"
+    },
+    "fixed": {
+      "command": "kubectl get pvc data -o jsonpath='{.spec.storageClassName}'",
+      "contains": "standard"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "cka": "Storage"
+  }
+}

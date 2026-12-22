@@ -1,0 +1,132 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-priority-preemption",
+  "version": "1.0.0",
+  "title": "What do PriorityClass and preemption do, and how do they relate to eviction?",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "Priority influences scheduling order and can allow a high-priority Pod to preempt lower-priority Pods when resources are insufficient. Preemption is not a reservation and may not help if constraints cannot be met. Node-pressure eviction is a separate kubelet action driven by resource pressure and eviction thresholds. Requests, limits, QoS, and priority interact but are distinct controls.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes control-plane or workload behavior.",
+    "Name the evidence that distinguishes likely causes.",
+    "Choose a safe, scoped remediation and describe how to verify it."
+  ],
+  "hints": [
+    "Priority affects queue order and preemption; it does not reserve capacity or guarantee scheduling.",
+    "Preemption is scheduler-driven when a Pod does not fit; eviction is kubelet-driven when a node is short of resources.",
+    "Read scheduler events (`Preempted by`, `nominatedNodeName`) and the Pod's `spec.priority`.",
+    "Use ResourceQuota scoped by priority class so tenants cannot self-assign critical priority."
+  ],
+  "solutions": [
+    "Use justified priorities and realistic requests; address capacity or constraints, and do not raise priority as a substitute for resource planning."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling"
+  },
+  "solutionAnalysis": {
+    "optimized": "Use justified priorities and realistic requests; address capacity or constraints, and do not raise priority as a substitute for resource planning.",
+    "optimizedWhy": "A few justified priority tiers with realistic requests and quotas give predictable preemption, and capacity fixes address the actual shortage.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Inflating priority instead of planning capacity causes cascades of preemptions and instability while the underlying shortage remains."
+  },
+  "deepDive": [
+    "A PriorityClass maps a name to an integer `value`. A Pod sets `priorityClassName`, and admission resolves it to `spec.priority`. Priority has two effects: the scheduler's queue orders pending Pods by priority (higher first), and when a high-priority Pod cannot fit anywhere, the scheduler may preempt, meaning it picks a node where evicting some lower-priority Pods would make room, deletes those victims (respecting graceful termination and, best-effort, PDBs), and then schedules the pending Pod there. Built-in classes `system-cluster-critical` and `system-node-critical` (about 2 billion) protect core components. A `globalDefault: true` class sets the default value for Pods without a class, and `preemptionPolicy: Never` makes a class queue-priority only.",
+    "Preemption is not a reservation. The victims are chosen to fit this one Pod's requests, constraints (affinity, spread, taints) still apply, and the victims' controllers recreate them elsewhere, perhaps preempting others in a cascade. If the Pod's own constraints cannot be met on any node, preemption will not help. Also, preemption considers only schedulability, not the actual usage on the node.",
+    "Eviction is a different mechanism. Node-pressure eviction by the kubelet ranks Pods by whether usage exceeds requests, then by priority, then by usage over request; it is driven by actual memory/disk/PID pressure thresholds. Priority is therefore also a factor in eviction order, but the triggers differ: preemption is scheduler-driven when capacity is lacking; eviction is kubelet-driven when the node is short of resources.",
+    "Use priority classes for a small number of tiers (critical platform, production services, batch, best-effort), grant the right to use high classes through ResourceQuota `scopeSelector` on priority class so tenants cannot self-promote, and pair it with realistic requests. Raising priority is not a capacity plan: if everything is critical, nothing is."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create two PriorityClasses",
+      "why": "Low and high tiers, with the high class allowed to preempt.",
+      "commands": [
+        "kubectl apply -f - <<'EOF'\napiVersion: scheduling.k8s.io/v1\nkind: PriorityClass\nmetadata: {name: kl-low}\nvalue: 1000\ndescription: batch tier\n---\napiVersion: scheduling.k8s.io/v1\nkind: PriorityClass\nmetadata: {name: kl-high}\nvalue: 100000\ndescription: critical tier\nEOF",
+        "kubectl get priorityclass"
+      ],
+      "expect": "kl-low 1000 and kl-high 100000 alongside the built-in classes."
+    },
+    {
+      "title": "Fill a node with low-priority Pods that nearly use all allocatable CPU",
+      "why": "Preemption only occurs when capacity is exhausted. Pick a node and size Pods from its allocatable CPU.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "NODE=$(kubectl get nodes -o jsonpath='{.items[-1:].metadata.name}')",
+        "kubectl get node $NODE -o jsonpath='{.status.allocatable.cpu}{\"\\n\"}'",
+        "kubectl -n kl-lab apply -f - <<EOF\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: filler}\nspec:\n  replicas: 3\n  selector: {matchLabels: {app: filler}}\n  template:\n    metadata: {labels: {app: filler}}\n    spec:\n      priorityClassName: kl-low\n      nodeSelector: {kubernetes.io/hostname: $NODE}\n      terminationGracePeriodSeconds: 1\n      containers:\n      - name: c\n        image: busybox:1.36\n        command: [sleep, '3600']\n        resources: {requests: {cpu: 1}}\nEOF"
+      ],
+      "expect": "Replicas that fit stay Running; extra replicas are Pending when CPU runs out. Adjust the CPU request for your node's allocatable."
+    },
+    {
+      "title": "Observe Pending Pods and scheduler reasoning",
+      "why": "At equal priority, the pending Pod simply waits.",
+      "commands": [
+        "sleep 10",
+        "kubectl -n kl-lab get pods -o wide",
+        "kubectl -n kl-lab describe pod -l app=filler | grep -A2 -i FailedScheduling | head -6"
+      ],
+      "expect": "Some filler Pods Running, one Pending with `Insufficient cpu`."
+    },
+    {
+      "title": "Create a high-priority Pod that needs space on the same node",
+      "why": "The scheduler preempts lower-priority Pods to place it.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<EOF\napiVersion: v1\nkind: Pod\nmetadata: {name: important}\nspec:\n  priorityClassName: kl-high\n  nodeSelector: {kubernetes.io/hostname: $NODE}\n  terminationGracePeriodSeconds: 1\n  containers:\n  - name: c\n    image: busybox:1.36\n    command: [sleep, '3600']\n    resources: {requests: {cpu: 1}}\nEOF",
+        "sleep 10",
+        "kubectl -n kl-lab get pods -o wide",
+        "kubectl -n kl-lab get events --sort-by=.lastTimestamp | grep -i -E 'preempt|Nominated' | tail -5"
+      ],
+      "expect": "A filler Pod is `Preempted`/terminated and `important` runs on the node, with events such as `Preempted by kl-lab/important`."
+    },
+    {
+      "title": "Verify with Pod priority fields",
+      "why": "Priority is stored on the Pod spec after admission.",
+      "commands": [
+        "kubectl -n kl-lab get pods -o custom-columns=NAME:.metadata.name,CLASS:.spec.priorityClassName,PRIORITY:.spec.priority,NODE:.spec.nodeName"
+      ],
+      "expect": "important has priority 100000, fillers 1000."
+    },
+    {
+      "title": "Clean up cluster-scoped objects too",
+      "why": "PriorityClasses are cluster-scoped and survive namespace deletion.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false",
+        "kubectl delete priorityclass kl-low kl-high"
+      ],
+      "expect": "Namespace and both PriorityClasses are removed."
+    }
+  ],
+  "interviewAnswer": "PriorityClass assigns a numeric priority that orders the scheduling queue and lets a high-priority Pod preempt lower-priority Pods when no node has enough room: the scheduler deletes victims on one node so the pending Pod fits. Preemption is not a reservation, only works when the Pod's other constraints can be met, and the evicted Pods are recreated elsewhere. Node-pressure eviction is separate, a kubelet action driven by memory, disk or PID thresholds that ranks Pods by usage over requests and priority. I use a few well-justified tiers, restrict who can use high classes with quotas, and fix capacity and requests rather than raising priority.",
+  "commonMistakes": [
+    "Giving many workloads critical priority so nothing is really critical.",
+    "Raising priority to fix capacity problems instead of adding nodes or right-sizing requests.",
+    "Expecting preemption to work when the Pod's affinity, taints or spread constraints cannot be met anywhere.",
+    "Forgetting PriorityClasses are cluster-scoped and need cleanup.",
+    "Letting a preempted workload loop by repeatedly preempting others in a cascade."
+  ],
+  "followUps": [
+    "What does `preemptionPolicy: Never` do and when is it useful?",
+    "How does priority influence kubelet eviction order?",
+    "How would you prevent teams from using system-cluster-critical?",
+    "How do cluster autoscaler and overprovisioning Pods use low priority to speed up scale-up?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

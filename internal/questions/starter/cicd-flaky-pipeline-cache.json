@@ -1,0 +1,144 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "cicd-flaky-pipeline-cache",
+  "version": "1.0.0",
+  "title": "CI pipeline is slow and flaky",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Your GitHub Actions pipeline takes 25 minutes and fails randomly ~10% of the time. How do you systematically improve it?",
+  "collections": [
+    "devops-cicd",
+    "interview"
+  ],
+  "tags": [
+    "ci-cd",
+    "github-actions",
+    "performance"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "reproductionSteps": [
+    "gh run list --limit 50 --json conclusion,durationMs,name"
+  ],
+  "setupCommands": [
+    "gh run view RUN_ID --log-failed",
+    "# group failures by step to find the flaky ones"
+  ],
+  "hints": [
+    "Measure before optimizing.",
+    "Group failures.",
+    "Cache by lockfile hash."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Measure per-step durations and failure causes. Cache dependencies (actions/cache, setup-* cache), parallelize/shard tests, use path filters, quarantine flaky tests with tracking, pin action versions by SHA, add retries only for known-transient network steps."
+    ],
+    "inefficientApproaches": [
+      "Add retry: 3 to the whole workflow.",
+      "Buy bigger runners only."
+    ],
+    "rootCause": "Uncached installs, serial test suites and non-deterministic tests."
+  },
+  "solutionAnalysis": {
+    "optimized": "Measure per-step durations and failure causes. Cache dependencies (actions/cache, setup-* cache), parallelize/shard tests, use path filters, quarantine flaky tests with tracking, pin action versions by SHA, add retries only for known-transient network steps.",
+    "optimizedWhy": "Data-driven fixes target the biggest costs and flakes.",
+    "unoptimized": "Add retry: 3 to the whole workflow.\nBuy bigger runners only.",
+    "unoptimizedWhy": "Blanket retries hide problems and slow everything."
+  },
+  "solutions": [
+    "Root cause: Uncached installs, serial test suites and non-deterministic tests.",
+    "Correct approach: Measure per-step durations and failure causes. Cache dependencies (actions/cache, setup-* cache), parallelize/shard tests, use path filters, quarantine flaky tests with tracking, pin action versions by SHA, add retries only for known-transient network steps."
+  ],
+  "fixCommands": [
+    "# - uses: actions/setup-node@v4 with: {node-version: 20, cache: npm}",
+    "# strategy: matrix: shard: [1,2,3,4]"
+  ],
+  "verifyCommands": [
+    "gh run list --limit 20 --json durationMs"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Treat a slow, flaky pipeline as a measurement problem. Collect data: per-step durations and failure counts across many runs (`gh run list --json`, `gh run view --log-failed`). Group failures by step and error message to separate real regressions from infrastructure flakes, and rank by frequency x cost.",
+    "Speed: cache dependencies keyed on lockfile hashes (`actions/cache`, setup-* cache options), reuse Docker layers (buildx cache), run independent jobs in parallel, split test suites (sharding) and run only affected tests, use larger or self-hosted runners where it pays off, and skip work (path filters). Flakiness: identify flaky tests and quarantine them with tracking, remove shared state and time/order dependence, pin versions, add retries only for known-transient infrastructure steps (network pulls), and fix root causes for tests.",
+    "Make it sustainable: dashboards of duration and failure rate, a flaky-test policy with owners, and required reliability targets before merging."
+  ],
+  "walkthrough": [
+    {
+      "title": "Collect run data",
+      "why": "Durations and conclusions.",
+      "commands": [
+        "gh run list --workflow ci.yml --limit 100 --json databaseId,conclusion,createdAt,updatedAt > runs.json",
+        "jq -r '.[] | select(.conclusion==\"failure\") | .databaseId' runs.json | head"
+      ],
+      "expect": "A dataset of recent runs."
+    },
+    {
+      "title": "Group failures by step",
+      "why": "Find the flaky steps.",
+      "commands": [
+        "for id in $(jq -r '.[] | select(.conclusion==\"failure\") | .databaseId' runs.json | head -20); do gh run view $id --log-failed 2>/dev/null | grep -E '^[^ ]+\\s+[^ ]+\\s+.*(Error|FAIL|timeout)' | head -1; done | sort | uniq -c | sort -rn | head"
+      ],
+      "expect": "A ranking of recurring failure messages."
+    },
+    {
+      "title": "Find the slow steps",
+      "why": "Per-step time.",
+      "commands": [
+        "gh run view <id> --json jobs --jq '.jobs[] | {name, steps: [.steps[] | {name, s: .startedAt, e: .completedAt}]}'"
+      ],
+      "expect": "Steps consuming most time (installs, builds, tests)."
+    },
+    {
+      "title": "Add caching and parallelism",
+      "why": "Cache key from the lockfile.",
+      "commands": [
+        "# - uses: actions/setup-node@v4 with: cache: npm",
+        "# - uses: docker/build-push-action with cache-from/cache-to type=gha",
+        "# jobs: lint, unit, e2e run in parallel; matrix to shard tests"
+      ],
+      "expect": "Shorter wall-clock time."
+    },
+    {
+      "title": "Quarantine flaky tests",
+      "why": "Track, do not ignore.",
+      "commands": [
+        "# mark flaky tests with a tag, run them in a separate non-blocking job, file issues with owners",
+        "# retry only known-transient infra steps, e.g. nick-fields/retry for network downloads"
+      ],
+      "expect": "Blocking pipeline is deterministic."
+    },
+    {
+      "title": "Measure the improvement",
+      "why": "Compare before/after.",
+      "commands": [
+        "gh run list --workflow ci.yml --limit 50 --json conclusion | jq '[.[]|select(.conclusion==\"failure\")]|length'"
+      ],
+      "expect": "Lower duration and failure rate over time."
+    }
+  ],
+  "interviewAnswer": "I measure first: gather per-step durations and failure messages across many runs, rank by frequency times cost, then separate flaky tests, infrastructure flakes and real regressions. I speed it up with lockfile-keyed dependency caches, Docker layer caches, parallel jobs and sharded or affected-only tests, and I fix flakiness by quarantining tracked flaky tests, removing shared state and time dependence, pinning versions and retrying only known-transient network steps, then track duration and failure rate.",
+  "commonMistakes": [
+    "Blanket retries.",
+    "Ignoring flaky tests.",
+    "Caching without correct keys."
+  ],
+  "followUps": [
+    "Test impact analysis?",
+    "Self-hosted runners?",
+    "Flaky test dashboards?"
+  ]
+}

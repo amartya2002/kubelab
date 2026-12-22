@@ -1,0 +1,147 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "tf-count-vs-for-each",
+  "version": "1.0.0",
+  "title": "Removing one item from a list recreates many resources",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Users are created with count over a list. Removing 'bob' (index 1) makes Terraform destroy and recreate every user after him. Why, and how to fix without downtime?",
+  "collections": [
+    "devops-terraform",
+    "interview"
+  ],
+  "tags": [
+    "iac",
+    "terraform"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "plan: aws_iam_user.u[1] must be replaced, u[2] ... destroyed/created."
+  ],
+  "reproductionSteps": [
+    "cat > main.tf <<'EOF'\nvariable \"users\" { default = [\"alice\",\"bob\",\"carol\"] }\nresource \"null_resource\" \"u\" {\n  count = length(var.users)\n  triggers = { name = var.users[count.index] }\n}\nEOF",
+    "terraform init && terraform apply -auto-approve",
+    "terraform plan -var='users=[\"alice\",\"carol\"]'"
+  ],
+  "setupCommands": [
+    "terraform state list"
+  ],
+  "hints": [
+    "Index shift.",
+    "moved blocks.",
+    "Plan must be clean."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Use for_each over a set/map so addresses are keyed by name. Migrate existing state with moved blocks or terraform state mv."
+    ],
+    "inefficientApproaches": [
+      "Never remove items from the list.",
+      "Accept the recreation."
+    ],
+    "rootCause": "count addresses resources by index; shifting the list changes which object each index refers to."
+  },
+  "solutionAnalysis": {
+    "optimized": "Use for_each over a set/map so addresses are keyed by name. Migrate existing state with moved blocks or terraform state mv.",
+    "optimizedWhy": "Stable keys limit changes to what actually changed.",
+    "unoptimized": "Never remove items from the list.\nAccept the recreation.",
+    "unoptimizedWhy": "Index-based addressing causes collateral churn."
+  },
+  "solutions": [
+    "Root cause: count addresses resources by index; shifting the list changes which object each index refers to.",
+    "Correct approach: Use for_each over a set/map so addresses are keyed by name. Migrate existing state with moved blocks or terraform state mv."
+  ],
+  "fixCommands": [
+    "# resource \"null_resource\" \"u\" { for_each = toset(var.users) triggers = { name = each.key } }",
+    "terraform state mv 'null_resource.u[0]' 'null_resource.u[\"alice\"]'"
+  ],
+  "verifyCommands": [
+    "terraform plan   # only bob destroyed"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "`count` addresses instances by position (`aws_iam_user.u[0]`, `[1]`, `[2]`). Removing 'bob' from the middle of a list shifts every later element down, so Terraform sees `u[1]` change from bob to carol and `u[2]` disappear, planning to destroy and recreate users even though only one was removed. `for_each` addresses instances by key (`u[\"alice\"]`, `u[\"carol\"]`), so removing one key affects only that instance.",
+    "Fix: convert to `for_each = toset(var.users)` (or a map), then move existing state to the new addresses without destroying anything, using `terraform state mv` or declarative `moved` blocks (`moved { from = aws_iam_user.u[0] to = aws_iam_user.u[\"alice\"] }`) and confirm `terraform plan` shows no changes. Use count for identical optional resources (`count = var.enabled ? 1 : 0`), for_each for distinct, stable-keyed items.",
+    "Keys must be known at plan time and not derived from resource attributes created in the same apply."
+  ],
+  "walkthrough": [
+    {
+      "title": "Show the problem with count",
+      "why": "Create users from a list, then remove one.",
+      "commands": [
+        "mkdir -p /tmp/tfc && cd /tmp/tfc && cat > main.tf <<'EOF'\nvariable \"users\" { default = [\"alice\", \"bob\", \"carol\"] }\nresource \"terraform_data\" \"u\" {\n  count = length(var.users)\n  input = var.users[count.index]\n}\nEOF",
+        "terraform init -input=false >/dev/null && terraform apply -auto-approve | tail -2",
+        "terraform state list"
+      ],
+      "expect": "`terraform_data.u[0]`, `[1]`, `[2]`."
+    },
+    {
+      "title": "Remove bob and read the plan",
+      "why": "Index shift causes churn.",
+      "commands": [
+        "terraform plan -var='users=[\"alice\",\"carol\"]' | grep -E '^  # |Plan:'"
+      ],
+      "expect": "`u[1]` updated/replaced (bob->carol) and `u[2]` destroyed: more than one change."
+    },
+    {
+      "title": "Convert to for_each",
+      "why": "Stable keys.",
+      "commands": [
+        "cat > main.tf <<'EOF'\nvariable \"users\" { default = [\"alice\", \"bob\", \"carol\"] }\nresource \"terraform_data\" \"u\" {\n  for_each = toset(var.users)\n  input    = each.key\n}\n\nmoved {\n  from = terraform_data.u[0]\n  to   = terraform_data.u[\"alice\"]\n}\nmoved {\n  from = terraform_data.u[1]\n  to   = terraform_data.u[\"bob\"]\n}\nmoved {\n  from = terraform_data.u[2]\n  to   = terraform_data.u[\"carol\"]\n}\nEOF",
+        "terraform plan | grep -E 'moved|Plan:|No changes'"
+      ],
+      "expect": "Resources are moved in state; the plan shows no destroy/create."
+    },
+    {
+      "title": "Apply the move and verify addresses",
+      "why": "State keys changed in place.",
+      "commands": [
+        "terraform apply -auto-approve | tail -2",
+        "terraform state list"
+      ],
+      "expect": "`terraform_data.u[\"alice\"]` etc."
+    },
+    {
+      "title": "Remove bob again",
+      "why": "Only that instance is affected.",
+      "commands": [
+        "terraform plan -var='users=[\"alice\",\"carol\"]' | grep -E '^  # |Plan:'"
+      ],
+      "expect": "`Plan: 0 to add, 0 to change, 1 to destroy` for bob only."
+    },
+    {
+      "title": "Clean up",
+      "why": "Destroy the demo.",
+      "commands": [
+        "terraform destroy -auto-approve | tail -1; cd /; rm -rf /tmp/tfc"
+      ],
+      "expect": "Clean."
+    }
+  ],
+  "interviewAnswer": "count addresses instances by index, so removing an element from the middle shifts later elements and Terraform plans to change or recreate them. for_each keys instances by stable identifiers, so only the removed key is affected. I convert to for_each with a set or map and migrate the state with moved blocks or terraform state mv, confirm that plan shows no changes, and keep count for identical optional resources.",
+  "commonMistakes": [
+    "Applying the conversion without moved.",
+    "Keys unknown at plan time.",
+    "Using count for distinct items."
+  ],
+  "followUps": [
+    "for_each with maps of objects?",
+    "Unknown keys error?",
+    "state mv vs moved?"
+  ]
+}

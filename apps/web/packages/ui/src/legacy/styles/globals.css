@@ -1,0 +1,692 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@source "../../../apps/**/*.{ts,tsx}";
+@source "../**/*.{ts,tsx}";
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --app-bg: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #f8fafc;
+  --surface-3: #f1f5f9;
+  --app-border: #e2e8f0;
+  --text: #0f172a;
+  --app-muted: #64748b;
+  --muted-2: #94a3b8;
+  --brand-accent: #0f172a;
+  --link-color: #2563eb;
+  --nav-active: #2563eb;
+  --focus-color: #2563eb;
+  --secondary-accent: #7c3aed;
+  --app-monospace-font: "JetBrains Mono";
+  --accent-soft: #f1f5f9;
+  --accent-text: #334155;
+  --danger: #dc2626;
+  --success: #16a34a;
+  --warning: #d97706;
+  --row-h: 44px;
+  --control-h-xs: 24px;
+  --control-h-sm: 28px;
+  --control-h: 36px;
+  --control-h-lg: 40px;
+  --badge-h: 20px;
+  --switch-h: 18px;
+  --switch-w: 32px;
+  --font-size: 14px;
+  --text-micro: max(10px, calc(var(--font-size) - 3px));
+  --text-caption: max(11px, calc(var(--font-size) - 2px));
+  --text-control: max(12px, calc(var(--font-size) - 1px));
+  --text-body: var(--font-size);
+  --text-lead: calc(var(--font-size) + 1px);
+  --text-section: calc(var(--font-size) + 1px);
+  --text-title: calc(var(--font-size) + 6px);
+  --text-display: calc(var(--font-size) + 14px);
+  --table-cell-py: 8px;
+  --background: var(--app-bg);
+  --foreground: var(--text);
+  --card: var(--surface);
+  --card-foreground: var(--text);
+  --popover: var(--surface);
+  --popover-foreground: var(--text);
+  --primary: var(--brand-accent);
+  /* Fallbacks only - applyAppearance() overrides these inline with whatever
+     stays readable against the user's chosen accent. */
+  --primary-foreground: #ffffff;
+  --secondary: var(--surface-2);
+  --secondary-foreground: var(--text);
+  --muted: var(--surface-3);
+  --muted-foreground: var(--app-muted);
+  --accent: var(--surface-3);
+  --accent-foreground: var(--text);
+  --destructive: var(--danger);
+  --border: var(--app-border);
+  --input: var(--app-border);
+  --ring: var(--brand-accent);
+  --chart-1: oklch(0.809 0.105 251.813);
+  --chart-2: oklch(0.623 0.214 259.815);
+  --chart-3: oklch(0.546 0.245 262.881);
+  --chart-4: oklch(0.488 0.243 264.376);
+  --chart-5: oklch(0.424 0.199 265.638);
+  --radius: 8px;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.08);
+  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.14);
+  --sidebar: var(--surface);
+  --sidebar-foreground: var(--text);
+  --sidebar-primary: var(--brand-accent);
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: var(--surface-3);
+  --sidebar-accent-foreground: var(--text);
+  --sidebar-border: var(--app-border);
+  --sidebar-ring: var(--brand-accent);
+}
+
+html[data-theme="cloud"] {
+  --app-bg: #f7f8fa;
+  --surface: #ffffff;
+  --surface-2: #f1f3f6;
+  --surface-3: #e6eaf0;
+  --app-border: #dde3ea;
+  --text: #141a25;
+  --app-muted: #5d6b7f;
+  --brand-accent: #2456e6;
+  --accent-soft: #e8efff;
+  --accent-text: #1e40af;
+}
+
+html[data-sidebar-background="default"]:not([data-theme="macos-light"]):not([data-theme="macos-dark"]) {
+  --sidebar: var(--surface);
+}
+
+html[data-sidebar-background="soft"]:not([data-theme="macos-light"]):not([data-theme="macos-dark"]) {
+  --sidebar: var(--surface-2);
+}
+
+html[data-sidebar-background="contrast"]:not([data-theme="macos-light"]):not([data-theme="macos-dark"]) {
+  --sidebar: var(--surface-3);
+}
+
+html[data-theme="macos-light"] [data-slot="sidebar"],
+html[data-theme="macos-dark"] [data-slot="sidebar"] {
+  backdrop-filter: blur(20px) saturate(1.4);
+  -webkit-backdrop-filter: blur(20px) saturate(1.4);
+}
+
+html[data-theme="white"] {
+  --app-bg: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #fafafa;
+  --surface-3: #f4f4f5;
+  --app-border: #e4e4e7;
+  --text: #18181b;
+  --app-muted: #71717a;
+  --brand-accent: #2563eb;
+  --accent-soft: #eff6ff;
+  --accent-text: #1d4ed8;
+}
+
+html[data-theme="pure-dark"] {
+  --app-bg: #09090b;
+  --surface: #111113;
+  --surface-2: #18181b;
+  --surface-3: #27272a;
+  --app-border: #3f3f46;
+  --text: #fafafa;
+  --app-muted: #a1a1aa;
+  --brand-accent: #3b82f6;
+  --accent-soft: rgba(59, 130, 246, 0.14);
+  --accent-text: #bfdbfe;
+}
+
+html[data-theme="system"] {
+  --app-bg: #f7f8fa;
+  --surface: #ffffff;
+  --surface-2: #f1f3f6;
+  --surface-3: #e6eaf0;
+  --app-border: #dde3ea;
+  --text: #141a25;
+  --app-muted: #5d6b7f;
+  --brand-accent: #2456e6;
+  --accent-soft: #e8efff;
+  --accent-text: #1e40af;
+}
+
+@media (prefers-color-scheme: dark) {
+  html[data-theme="system"] {
+    --app-bg: #16181d;
+    --surface: #1e2127;
+    --surface-2: #262b33;
+    --surface-3: #313844;
+    --app-border: #3b434f;
+    --text: #eef2f7;
+    --app-muted: #9aa6b5;
+    --brand-accent: #3b82f6;
+    --accent-soft: rgba(59, 130, 246, 0.16);
+    --accent-text: #bfdbfe;
+  }
+}
+
+html[data-theme="pearl"] {
+  --app-bg: #fbf8f2;
+  --surface: #fffdf9;
+  --surface-2: #f6f0e6;
+  --surface-3: #ece2d4;
+  --app-border: #e2d5c3;
+  --text: #2a2521;
+  --app-muted: #7b7168;
+  --brand-accent: #b45309;
+  --accent-soft: #fdf0e3;
+  --accent-text: #92400e;
+}
+
+html[data-theme="graphite"] {
+  --app-bg: #16181d;
+  --surface: #1e2127;
+  --surface-2: #262b33;
+  --surface-3: #313844;
+  --app-border: #3b434f;
+  --text: #eef2f7;
+  --app-muted: #9aa6b5;
+  --brand-accent: #3b82f6;
+  --accent-soft: rgba(59, 130, 246, 0.16);
+  --accent-text: #bfdbfe;
+}
+
+html[data-theme="midnight"] {
+  --app-bg: #0a1120;
+  --surface: #101a2e;
+  --surface-2: #16233c;
+  --surface-3: #1f3352;
+  --app-border: #2c4261;
+  --text: #e8eef7;
+  --app-muted: #93a5bd;
+  --brand-accent: #0ea5e9;
+  --accent-soft: rgba(14, 165, 233, 0.16);
+  --accent-text: #bae6fd;
+}
+
+html[data-theme="ink"] {
+  --app-bg: #121214;
+  --surface: #1a1b1f;
+  --surface-2: #232529;
+  --surface-3: #2e3138;
+  --app-border: #3b3f47;
+  --text: #f4f4f5;
+  --app-muted: #a1a1aa;
+  --brand-accent: #8b5cf6;
+  --accent-soft: rgba(139, 92, 246, 0.18);
+  --accent-text: #ddd6fe;
+}
+
+html[data-theme="lavender"] {
+  --app-bg: #f7f5ff;
+  --surface: #ffffff;
+  --surface-2: #f0ecff;
+  --surface-3: #e4dcff;
+  --app-border: #d8cdf5;
+  --text: #221c38;
+  --app-muted: #6f6789;
+  --brand-accent: #6d28d9;
+  --accent-soft: #f0e8ff;
+  --accent-text: #5b21b6;
+}
+
+html[data-theme="darcula"] {
+  --app-bg: #232527;
+  --surface: #26282c;
+  --surface-2: #2f3237;
+  --surface-3: #383c42;
+  --app-border: #43484f;
+  --text: #dfe2e6;
+  --app-muted: #a6abb3;
+  --muted-2: #8f959e;
+  --brand-accent: #d97706;
+  --accent-soft: rgba(217, 119, 6, 0.18);
+  --accent-text: #fcd34d;
+  --success: #6aab73;
+  --warning: #d6a657;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+html[data-theme="macos-light"] {
+  --app-bg: #f5f5f7;
+  --surface: #ffffff;
+  --surface-2: #f5f5f7;
+  --surface-3: #e8e8ed;
+  --app-border: #d9d9de;
+  --text: #1d1d1f;
+  --app-muted: #6e6e73;
+  --muted-2: #86868b;
+  --brand-accent: #0071e3;
+  --accent-soft: rgba(0, 113, 227, 0.1);
+  --accent-text: #0066cc;
+  --sidebar: rgba(246, 246, 248, 0.85);
+  --sidebar-border: #d9d9de;
+}
+
+html[data-theme="macos-dark"] {
+  --app-bg: #000000;
+  --surface: #101012;
+  --surface-2: #1c1c1e;
+  --surface-3: #2c2c2e;
+  --app-border: #38383a;
+  --text: #f5f5f7;
+  --app-muted: #98989f;
+  --muted-2: #7d7d85;
+  --brand-accent: #0a84ff;
+  --accent-soft: rgba(10, 132, 255, 0.18);
+  --accent-text: #66b3ff;
+  --sidebar: rgba(16, 16, 18, 0.85);
+  --sidebar-border: #38383a;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+
+html[data-density="compact"] {
+  --row-h: 36px;
+  --control-h-xs: 22px;
+  --control-h-sm: 28px;
+  --control-h: 32px;
+  --control-h-lg: 36px;
+  --badge-h: 18px;
+  --switch-h: 16px;
+  --switch-w: 28px;
+  --font-size: 13px;
+  --table-cell-py: 6px;
+}
+html[data-density="comfortable"] {
+  --row-h: 44px;
+  --control-h-xs: 24px;
+  --control-h-sm: 28px;
+  --control-h: 36px;
+  --control-h-lg: 40px;
+  --badge-h: 20px;
+  --font-size: 14px;
+  --table-cell-py: 8px;
+}
+html[data-density="spacious"] {
+  --row-h: 52px;
+  --control-h-xs: 28px;
+  --control-h-sm: 34px;
+  --control-h: 42px;
+  --control-h-lg: 46px;
+  --badge-h: 24px;
+  --switch-h: 22px;
+  --switch-w: 38px;
+  --font-size: 15px;
+  --table-cell-py: 12px;
+}
+html[data-radius="sharp"] {
+  --radius: 0px;
+}
+
+/*
+ * A zero base radius is not enough on its own: Tailwind's rounded-sm … 4xl
+ * utilities are calculated from --radius, so smaller/larger steps would stay
+ * rounded. Force the whole radius scale to zero while preserving intentional
+ * circles (rounded-full) and directional variants.
+ */
+html[data-radius="sharp"] [class*="rounded-"]:not([class*="rounded-full"]),
+html[data-radius="sharp"] [data-sonner-toast] {
+  border-radius: 0;
+}
+html[data-radius="balanced"] {
+  --radius: 8px;
+}
+html[data-radius="rounded"] {
+  --radius: 10px;
+}
+html[data-radius="soft"] {
+  --radius: 12px;
+}
+
+@theme inline {
+  --font-sans: "Inter Variable", sans-serif;
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-info: #0284c7;
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+  --radius-3xl: calc(var(--radius) + 12px);
+  --radius-4xl: calc(var(--radius) + 16px);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply font-sans bg-background text-foreground;
+    font-family:
+      var(--app-font, "Geist"),
+      system-ui,
+      -apple-system,
+      BlinkMacSystemFont,
+      "Segoe UI",
+      sans-serif;
+    font-size: var(--font-size);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--brand-accent) 22%, transparent);
+    color: var(--text);
+  }
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    font-family: var(--app-heading-font, "Geist"), var(--app-font), sans-serif;
+  }
+  code,
+  kbd,
+  pre,
+  .font-mono {
+    font-family: var(--app-monospace-font, "JetBrains Mono"), ui-monospace, monospace;
+  }
+  a:not([data-slot]) {
+    color: var(--link-color);
+  }
+  html {
+    @apply font-sans;
+    scrollbar-gutter: stable;
+  }
+  [data-sonner-toast] [data-icon] {
+    display: flex;
+    height: 2.25rem;
+    width: 2.25rem;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: 9999px;
+    background: var(--surface-2, var(--muted));
+    color: var(--foreground);
+  }
+  [data-sonner-toast] [data-description] {
+    color: var(--muted-foreground) !important;
+    opacity: 1;
+  }
+  [data-sonner-toast][data-type="success"] [data-icon] {
+    background: color-mix(in srgb, var(--color-success) 12%, transparent);
+    color: var(--color-success);
+  }
+  [data-sonner-toast][data-type="error"] [data-icon] {
+    background: color-mix(in srgb, var(--destructive) 12%, transparent);
+    color: var(--destructive);
+  }
+  [data-sonner-toast][data-type="warning"] [data-icon] {
+    background: color-mix(in srgb, var(--color-warning) 14%, transparent);
+    color: var(--color-warning);
+  }
+  [data-sonner-toast][data-type="info"] [data-icon],
+  [data-sonner-toast][data-type="loading"] [data-icon] {
+    background: color-mix(in srgb, var(--color-info) 12%, transparent);
+    color: var(--color-info);
+  }
+}
+
+@layer utilities {
+  .app-topbar {
+    background: color-mix(in srgb, var(--background) 84%, transparent);
+    -webkit-backdrop-filter: blur(18px) saturate(1.25);
+    backdrop-filter: blur(18px) saturate(1.25);
+  }
+  .eyebrow {
+    font-size: var(--text-micro);
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--app-muted);
+  }
+  .type-display {
+    font-size: var(--text-display);
+    line-height: 1.15;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+  }
+  .type-title {
+    font-size: var(--text-title);
+    line-height: 1.25;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    text-wrap: balance;
+  }
+  .type-section {
+    font-size: var(--text-section);
+    line-height: 1.4;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .type-lead {
+    font-size: var(--text-lead);
+    line-height: 1.55;
+    color: var(--app-muted);
+    text-wrap: pretty;
+  }
+  .type-body {
+    font-size: var(--text-body);
+    line-height: 1.55;
+  }
+  .type-control {
+    font-size: var(--text-control);
+    line-height: 1.45;
+  }
+  .type-caption {
+    font-size: var(--text-caption);
+    line-height: 1.45;
+    color: var(--app-muted);
+  }
+  .type-micro {
+    font-size: var(--text-micro);
+    line-height: 1.4;
+    letter-spacing: 0.02em;
+    color: var(--app-muted);
+  }
+  @keyframes app-rise {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  .page-enter {
+    animation: app-rise 280ms ease-out both;
+  }
+  .field-error-enter {
+    animation: app-rise 180ms ease-out both;
+  }
+  input[type="range"].slider {
+    -webkit-appearance: none;
+    appearance: none;
+    height: 4px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--foreground) 16%, transparent);
+    outline-offset: 4px;
+  }
+  input[type="range"].slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    background: var(--background);
+    border: 1.5px solid color-mix(in srgb, var(--foreground) 28%, transparent);
+    box-shadow: var(--shadow-sm);
+    cursor: pointer;
+    transition:
+      border-color 160ms ease-out,
+      box-shadow 160ms ease-out,
+      transform 160ms ease-out;
+  }
+  input[type="range"].slider::-webkit-slider-thumb:hover {
+    border-color: color-mix(in srgb, var(--brand-accent) 65%, transparent);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand-accent) 14%, transparent);
+  }
+  input[type="range"].slider::-webkit-slider-thumb:active {
+    transform: scale(0.94);
+  }
+  input[type="range"].slider::-moz-range-thumb {
+    width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    background: var(--background);
+    border: 1.5px solid color-mix(in srgb, var(--foreground) 28%, transparent);
+    box-shadow: var(--shadow-sm);
+    cursor: pointer;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .page-enter,
+    .field-error-enter {
+      animation: none;
+    }
+  }
+  .choice-card {
+    transition:
+      border-color 160ms ease-out,
+      background-color 160ms ease-out,
+      box-shadow 160ms ease-out,
+      transform 160ms ease-out;
+  }
+  .choice-card:hover {
+    border-color: color-mix(in srgb, var(--foreground) 22%, var(--border));
+    background-color: color-mix(in srgb, var(--muted) 55%, transparent);
+  }
+  .choice-card[data-selected="true"] {
+    border-color: color-mix(in srgb, var(--brand-accent) 55%, transparent);
+    background-color: color-mix(in srgb, var(--brand-accent) 6%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--brand-accent) 28%, transparent);
+  }
+  .choice-card:active {
+    transform: translateY(1px);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .choice-card,
+    .choice-card:hover,
+    .choice-card:active {
+      transition: none;
+      transform: none;
+    }
+  }
+  .scrollbar-none {
+    -ms-overflow-style: none;
+    scrollbar-color: transparent transparent;
+    scrollbar-width: none;
+  }
+
+  .scrollbar-none::-webkit-scrollbar {
+    background: transparent;
+    display: none;
+    height: 0;
+    width: 0;
+  }
+
+  .surface {
+    background: var(--surface);
+    color: var(--text);
+    border-color: var(--app-border);
+  }
+  .surface-2 {
+    background: var(--surface-2);
+    color: var(--text);
+    border-color: var(--app-border);
+  }
+  .surface-3 {
+    background: var(--surface-3);
+    color: var(--text);
+    border-color: var(--app-border);
+  }
+  .muted {
+    color: var(--app-muted);
+  }
+  .muted-2 {
+    color: var(--muted-2);
+  }
+  .app-border {
+    border-color: var(--app-border);
+  }
+  .app-radius {
+    border-radius: var(--radius);
+  }
+  .control-h {
+    height: var(--control-h);
+    min-height: var(--control-h);
+  }
+  .row-h {
+    height: var(--row-h);
+  }
+  .accent-bg {
+    background: var(--brand-accent);
+  }
+  .accent-soft {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .accent-text {
+    color: var(--accent-text);
+  }
+  .app-link {
+    color: var(--link-color);
+  }
+  .app-nav-active {
+    color: var(--nav-active);
+  }
+  .settings-tab {
+    border-bottom: 2px solid transparent;
+  }
+  .settings-tab[aria-current="page"] {
+    border-bottom-color: var(--brand-accent);
+  }
+  .btn-soft:hover {
+    background: var(--surface-2);
+  }
+  .dashboard-nav-link {
+    min-height: var(--row-h);
+  }
+  .dashboard-subnav-link {
+    min-height: max(32px, calc(var(--row-h) - 8px));
+  }
+}

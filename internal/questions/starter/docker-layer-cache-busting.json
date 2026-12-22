@@ -1,0 +1,146 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "docker-layer-cache-busting",
+  "version": "1.0.0",
+  "title": "Every Docker build reinstalls all dependencies",
+  "type": "troubleshooting",
+  "difficulty": "beginner",
+  "description": "CI builds take 8 minutes because npm install runs every time, even for a one-line code change.",
+  "collections": [
+    "devops-cicd",
+    "devops-docker"
+  ],
+  "tags": [
+    "build-cache",
+    "ci-cd",
+    "docker"
+  ],
+  "estimatedMinutes": 15,
+  "points": 50,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "Build log shows 'RUN npm ci' not CACHED after source edits."
+  ],
+  "reproductionSteps": [
+    "printf 'FROM node:20-alpine\\nWORKDIR /app\\nCOPY . .\\nRUN npm ci\\nCMD [\"node\",\"index.js\"]\\n' > Dockerfile",
+    "docker build -t app . && touch index.js && docker build -t app ."
+  ],
+  "setupCommands": [
+    "docker build --progress=plain -t app . 2>&1 | grep -E 'CACHED|RUN'"
+  ],
+  "hints": [
+    "Order from least to most volatile.",
+    "COPY manifests first.",
+    "Look for CACHED."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Copy dependency manifests first (package.json, package-lock.json), install, then COPY source. Use BuildKit cache mounts and registry cache in CI."
+    ],
+    "inefficientApproaches": [
+      "Use --no-cache.",
+      "Commit node_modules."
+    ],
+    "rootCause": "COPY . . precedes npm ci, so any source change invalidates the install layer."
+  },
+  "solutionAnalysis": {
+    "optimized": "Copy dependency manifests first (package.json, package-lock.json), install, then COPY source. Use BuildKit cache mounts and registry cache in CI.",
+    "optimizedWhy": "Stable layers first maximize cache hits.",
+    "unoptimized": "Use --no-cache.\nCommit node_modules.",
+    "unoptimizedWhy": "Volatile inputs early rebuild everything every time."
+  },
+  "solutions": [
+    "Root cause: COPY . . precedes npm ci, so any source change invalidates the install layer.",
+    "Correct approach: Copy dependency manifests first (package.json, package-lock.json), install, then COPY source. Use BuildKit cache mounts and registry cache in CI."
+  ],
+  "fixCommands": [
+    "printf 'FROM node:20-alpine\\nWORKDIR /app\\nCOPY package*.json ./\\nRUN --mount=type=cache,target=/root/.npm npm ci\\nCOPY . .\\nCMD [\"node\",\"index.js\"]\\n' > Dockerfile"
+  ],
+  "verifyCommands": [
+    "touch index.js && docker build --progress=plain -t app . 2>&1 | grep 'npm ci'   # CACHED"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Docker caches each instruction layer; a layer is reused only if the instruction and all its input files (for COPY/ADD) are unchanged and every earlier layer was cached. Copying the whole source before `npm install` invalidates the install layer on any code change.",
+    "Fix ordering: copy only dependency manifests (`package.json`, lockfile) first, install, then copy the source. Use `npm ci`, a `.dockerignore` to keep volatile files out of the context, BuildKit cache mounts (`RUN --mount=type=cache,target=/root/.npm`), and in CI persist the cache (`--cache-from/--cache-to`, registry or GitHub Actions cache).",
+    "Verify with `docker build --progress=plain` and look for `CACHED`."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create the slow Dockerfile",
+      "why": "Source copied before install.",
+      "commands": [
+        "mkdir -p /tmp/node && cd /tmp/node && printf '{\"name\":\"app\",\"version\":\"1.0.0\",\"dependencies\":{\"left-pad\":\"1.3.0\"}}' > package.json && echo 'console.log(1)' > index.js",
+        "cd /tmp/node && printf 'FROM node:20-alpine\\nWORKDIR /app\\nCOPY . .\\nRUN npm install\\nCMD [\"node\",\"index.js\"]\\n' > Dockerfile.slow",
+        "cd /tmp/node && docker build -f Dockerfile.slow -t slow . 2>&1 | tail -3"
+      ],
+      "expect": "First build installs dependencies."
+    },
+    {
+      "title": "Change one source line and rebuild",
+      "why": "The install layer reruns.",
+      "commands": [
+        "cd /tmp/node && echo 'console.log(2)' > index.js && docker build --progress=plain -f Dockerfile.slow -t slow . 2>&1 | grep -E 'CACHED|RUN|COPY'"
+      ],
+      "expect": "`COPY . .` and `RUN npm install` are not CACHED."
+    },
+    {
+      "title": "Reorder the Dockerfile",
+      "why": "Manifests first.",
+      "commands": [
+        "cd /tmp/node && printf 'FROM node:20-alpine\\nWORKDIR /app\\nCOPY package*.json ./\\nRUN npm install\\nCOPY . .\\nCMD [\"node\",\"index.js\"]\\n' > Dockerfile && docker build -t fast . 2>&1 | tail -2"
+      ],
+      "expect": "Built."
+    },
+    {
+      "title": "Change source again and rebuild",
+      "why": "Dependencies stay cached.",
+      "commands": [
+        "cd /tmp/node && echo 'console.log(3)' > index.js && docker build --progress=plain -t fast . 2>&1 | grep -E 'CACHED|RUN|COPY'"
+      ],
+      "expect": "`RUN npm install` shows CACHED; only the last COPY reruns."
+    },
+    {
+      "title": "Add a cache mount and .dockerignore",
+      "why": "Faster even when dependencies change.",
+      "commands": [
+        "cd /tmp/node && printf 'node_modules\\n.git\\n' > .dockerignore",
+        "# RUN --mount=type=cache,target=/root/.npm npm install",
+        "# CI: docker buildx build --cache-from type=gha --cache-to type=gha,mode=max ."
+      ],
+      "expect": "Cache survives across CI runs."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove images and files.",
+      "commands": [
+        "docker rmi slow fast; rm -rf /tmp/node"
+      ],
+      "expect": "Clean."
+    }
+  ],
+  "interviewAnswer": "Layers are cached only if inputs are unchanged, so copying all source before npm install invalidates the install layer on every change. I copy the dependency manifests and install first, then the source, use .dockerignore and npm ci, add BuildKit cache mounts and persistent CI cache with cache-from/cache-to, and verify with progress=plain that the install step is CACHED.",
+  "commonMistakes": [
+    "COPY . . early.",
+    "No .dockerignore.",
+    "No CI cache."
+  ],
+  "followUps": [
+    "BuildKit cache mounts?",
+    "Multi-stage caching?",
+    "Registry cache?"
+  ]
+}

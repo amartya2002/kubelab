@@ -1,0 +1,107 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-k8s-pod-lifecycle-phases",
+  "version": "1.1.0",
+  "title": "Pod phases vs container states vs conditions: what is the difference?",
+  "type": "interview",
+  "difficulty": "beginner",
+  "description": "A Pod shows Running but is not Ready, another shows Completed, a third shows Terminating. Explain phase, container state, conditions and what the STATUS column in kubectl get pods really is.",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview"
+  ],
+  "tags": [
+    "kubernetes",
+    "lifecycle",
+    "pods"
+  ],
+  "estimatedMinutes": 8,
+  "points": 50,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Distinguishes the three levels.",
+      "Knows STATUS is derived.",
+      "Links Ready to Service endpoints."
+    ],
+    "inefficientApproaches": [
+      "Treating CrashLoopBackOff as a phase."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Distinguishes the three levels.\nKnows STATUS is derived.\nLinks Ready to Service endpoints.",
+    "optimizedWhy": "Pod phase is a coarse summary (Pending, Running, Succeeded, Failed, Unknown). Container state is per container (Waiting with a reason, Running, Terminated with exit code). Conditions (PodScheduled, Initialized, ContainersReady, Ready) are boolean checkpoints. The STATUS column in kubectl is a derived display string combining phase, container waiting/terminated reasons and deletion state (e.g. CrashLoopBackOff or Terminating are not phases).",
+    "unoptimized": "Treating CrashLoopBackOff as a phase.",
+    "unoptimizedWhy": "It is a waiting reason in container state while the phase is still Running or Pending."
+  },
+  "solutions": [
+    "Pod phase is a coarse summary (Pending, Running, Succeeded, Failed, Unknown). Container state is per container (Waiting with a reason, Running, Terminated with exit code). Conditions (PodScheduled, Initialized, ContainersReady, Ready) are boolean checkpoints. The STATUS column in kubectl is a derived display string combining phase, container waiting/terminated reasons and deletion state (e.g. CrashLoopBackOff or Terminating are not phases)."
+  ],
+  "interviewAnswer": "Pod phase is a coarse summary (Pending, Running, Succeeded, Failed, Unknown). Container state is per container (Waiting with a reason, Running, Terminated with exit code). Conditions (PodScheduled, Initialized, ContainersReady, Ready) are boolean checkpoints. The STATUS column in kubectl is a derived display string combining phase, container waiting/terminated reasons and deletion state (e.g. CrashLoopBackOff or Terminating are not phases).",
+  "deepDive": [
+    "Pending: accepted but not all containers started (unscheduled, pulling images, init containers running). Running: bound to a node and at least one container is running or starting. Succeeded/Failed: all containers terminated (0 / non-zero), typical for Jobs. Unknown: node unreachable. Terminating is not a phase: it is deletionTimestamp being set.",
+    "Waiting reasons you will see: ContainerCreating, ImagePullBackOff, ErrImagePull, CrashLoopBackOff, CreateContainerConfigError, PodInitializing. Terminated reasons: Completed, Error, OOMKilled.",
+    "Ready condition drives Service endpoint membership. Running + Ready false means the readiness probe fails (or a readiness gate is unset)."
+  ],
+  "followUps": [
+    "Which condition do readiness gates add?",
+    "What does Succeeded vs Completed mean?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "See all three levels for one Pod",
+      "why": "JSONPath prints phase, container state and conditions.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl run demo --image=nginx:1.27-alpine -n kl-lab",
+        "kubectl wait --for=condition=Ready pod/demo -n kl-lab --timeout=60s",
+        "kubectl get pod demo -n kl-lab -o jsonpath='{.status.phase}{\"\\n\"}{.status.containerStatuses[0].state}{\"\\n\"}{.status.conditions[*].type}'"
+      ],
+      "expect": "Running / {running:...} / PodScheduled Initialized ContainersReady Ready"
+    },
+    {
+      "title": "Force a Waiting reason",
+      "why": "A bad image shows ErrImagePull in state, phase stays Pending.",
+      "commands": [
+        "kubectl run bad --image=nginx:nope -n kl-lab",
+        "sleep 8",
+        "kubectl get pod bad -n kl-lab -o jsonpath='{.status.phase} {.status.containerStatuses[0].state.waiting.reason}'"
+      ],
+      "expect": "Pending ErrImagePull"
+    }
+  ],
+  "setupCommands": [
+    "kubectl create namespace kl-lab",
+    "kubectl run demo --image=nginx:1.27-alpine -n kl-lab",
+    "kubectl wait --for=condition=Ready pod/demo -n kl-lab --timeout=60s",
+    "kubectl get pod demo -n kl-lab -o jsonpath='{.status.phase}{\"\\n\"}{.status.containerStatuses[0].state}{\"\\n\"}{.status.conditions[*].type}'",
+    "kubectl run bad --image=nginx:nope -n kl-lab",
+    "sleep 8",
+    "kubectl get pod bad -n kl-lab -o jsonpath='{.status.phase} {.status.containerStatuses[0].state.waiting.reason}'"
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab   # skip if you already created it",
+    "See all three levels for one Pod: `kubectl create namespace kl-lab`",
+    "Force a Waiting reason: `kubectl run bad --image=nginx:nope -n kl-lab`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  },
+  "certificationDomains": {
+    "ckad": "Application Observability and Maintenance"
+  }
+}

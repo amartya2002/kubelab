@@ -1,0 +1,129 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-endpoint-terminating",
+  "version": "1.0.0",
+  "title": "Why might EndpointSlices show terminating endpoints during a rollout?",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "EndpointSlice conditions can represent whether an endpoint is ready, serving, or terminating. During graceful shutdown, a terminating endpoint may continue serving existing connections while being removed from ordinary new traffic, depending on consumers and proxy behavior. Inspect conditions and rollout state rather than interpreting an address alone as eligible for new requests.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "ckad"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Read the endpoint `conditions` (ready, serving, terminating), not only the addresses.",
+    "Correlate with the Pod's `deletionTimestamp` and whether the container is in its preStop or SIGTERM handling.",
+    "Endpoint removal propagates to proxies and load balancers asynchronously, so requests can still arrive for a few seconds.",
+    "Use preStop, SIGTERM draining and an adequate terminationGracePeriodSeconds so in-flight requests finish."
+  ],
+  "solutions": [
+    "Make termination graceful and allow endpoint propagation; test behavior through the actual service proxy or gateway in use."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "ckad": "Application Deployment"
+  },
+  "solutionAnalysis": {
+    "optimized": "Make termination graceful and allow endpoint propagation; test behavior through the actual service proxy or gateway in use.",
+    "optimizedWhy": "Making termination graceful (drain, preStop delay, grace period) and testing through the real traffic path ensures new requests stop arriving before the process exits, so rollouts do not drop requests.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Ignoring endpoint conditions and killing processes immediately causes resets and 5xx errors during every rollout because proxies and load balancers still send requests for a short time."
+  },
+  "deepDive": [
+    "Since Kubernetes 1.21 an EndpointSlice endpoint has three boolean conditions. `ready` is true when the Pod is Running, Ready and not terminating. `serving` is true when the Pod is Ready regardless of termination. `terminating` is true once the Pod has a `deletionTimestamp`. A terminating Pod that is still Ready is reported as `ready=false, serving=true, terminating=true`: it is no longer a target for new connections in most proxies, but it can finish in-flight requests.",
+    "The shutdown sequence matters. When a Pod is deleted, two things happen in parallel: the API server sets `deletionTimestamp` (EndpointSlice controller marks the endpoint terminating) and the kubelet runs the `preStop` hook then sends SIGTERM. kube-proxy, ingress controllers and load balancers learn about the endpoint change asynchronously, which can take seconds. During that window new requests may still arrive at a Pod that is shutting down, causing resets and 502/503 during rollouts.",
+    "The fix is cooperative shutdown: add a `preStop` sleep (for example 5-15 seconds) so the Pod keeps serving while the removal propagates, make the app handle SIGTERM by finishing in-flight requests and closing listeners, and set `terminationGracePeriodSeconds` above preStop plus the longest request. Readiness should go false on termination, which Kubernetes already does.",
+    "Consumers differ. kube-proxy and some ingress controllers can send traffic to `serving` terminating endpoints only if no ready endpoints exist (for `externalTrafficPolicy: Local` behaviors), so reading just an address list misleads. Always read the conditions. Cloud load balancers may also need their own deregistration delay aligned with the grace period."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a Deployment with a slow, graceful shutdown",
+      "why": "A long grace period and a preStop sleep make the terminating window easy to observe.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  replicas: 2\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n    spec:\n      terminationGracePeriodSeconds: 60\n      containers:\n      - name: web\n        image: nginx:1.27-alpine\n        readinessProbe: {httpGet: {path: /, port: 80}, periodSeconds: 2}\n        lifecycle:\n          preStop: {exec: {command: [sh, -c, 'sleep 30']}}\nEOF",
+        "kubectl -n kl-lab expose deployment web --port=80",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s"
+      ],
+      "expect": "Two Ready Pods."
+    },
+    {
+      "title": "Read endpoint conditions before any deletion",
+      "why": "Establish the normal state: ready true, terminating absent.",
+      "commands": [
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{range .items[0].endpoints[*]}{.addresses[0]}{\" ready=\"}{.conditions.ready}{\" serving=\"}{.conditions.serving}{\" terminating=\"}{.conditions.terminating}{\"\\n\"}{end}'"
+      ],
+      "expect": "Two lines with ready=true serving=true and terminating empty."
+    },
+    {
+      "title": "Delete one Pod and watch its conditions change",
+      "why": "The preStop sleep keeps the container alive, so you can read the state in the window.",
+      "commands": [
+        "kubectl -n kl-lab delete pod $(kubectl -n kl-lab get pod -l app=web -o jsonpath='{.items[0].metadata.name}') --wait=false",
+        "sleep 3",
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{range .items[0].endpoints[*]}{.addresses[0]}{\" ready=\"}{.conditions.ready}{\" serving=\"}{.conditions.serving}{\" terminating=\"}{.conditions.terminating}{\"\\n\"}{end}'"
+      ],
+      "expect": "The deleted Pod's endpoint shows ready=false serving=true terminating=true; the replacement Pod is added once Ready."
+    },
+    {
+      "title": "Correlate with the Pod's deletionTimestamp and container state",
+      "why": "The EndpointSlice mirrors Pod deletion state.",
+      "commands": [
+        "kubectl -n kl-lab get pods -l app=web -o custom-columns=NAME:.metadata.name,STATUS:.status.phase,DELETING:.metadata.deletionTimestamp"
+      ],
+      "expect": "The old Pod has a deletionTimestamp and shows Terminating while the preStop runs."
+    },
+    {
+      "title": "Observe how a missing preStop causes errors",
+      "why": "Without a delay the process may close before callers stop sending requests. The pattern is documented here; confirm with load tests in a real rollout.",
+      "commands": [
+        "kubectl -n kl-lab patch deployment web --type=json -p '[{\"op\":\"remove\",\"path\":\"/spec/template/spec/containers/0/lifecycle\"}]'",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s"
+      ],
+      "expect": "The rollout works, but SIGTERM now hits immediately. For a real service, run a request loop during rollouts and count failures."
+    },
+    {
+      "title": "Apply the production pattern",
+      "why": "A modest preStop sleep plus graceful shutdown in the app lets propagation finish.",
+      "commands": [
+        "kubectl -n kl-lab patch deployment web --type=merge -p '{\"spec\":{\"template\":{\"spec\":{\"terminationGracePeriodSeconds\":45,\"containers\":[{\"name\":\"web\",\"lifecycle\":{\"preStop\":{\"exec\":{\"command\":[\"sh\",\"-c\",\"sleep 10\"]}}}}]}}}}'",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=120s"
+      ],
+      "expect": "Rollouts keep sending traffic to live Pods until removal is propagated, then shut them down."
+    }
+  ],
+  "interviewAnswer": "EndpointSlices carry ready, serving and terminating conditions per endpoint. A Pod being deleted becomes terminating and not ready, but it can remain serving existing connections while kube-proxy, ingress controllers and load balancers catch up, so the address alone does not say whether it should get new traffic. I correlate the endpoint conditions with the Pod's deletionTimestamp and shutdown, and make shutdown graceful: a short preStop sleep, SIGTERM handling that drains in-flight requests, a sufficient terminationGracePeriodSeconds, and load-balancer deregistration settings aligned with that window. I verify through the real proxy or gateway under a rollout.",
+  "commonMistakes": [
+    "Treating every address in an EndpointSlice as eligible for new traffic.",
+    "Exiting immediately on SIGTERM, so in-flight and late-arriving requests are reset during rollouts.",
+    "Setting terminationGracePeriodSeconds shorter than the preStop plus the longest request.",
+    "Forgetting the cloud load balancer's own deregistration delay and health-check interval.",
+    "Debugging only at the Service level and not through the ingress or gateway that clients actually use."
+  ],
+  "followUps": [
+    "What changed between the Endpoints API and EndpointSlices for terminating Pods?",
+    "How does `externalTrafficPolicy: Local` interact with terminating endpoints?",
+    "How do you do zero-downtime deployments with an AWS ALB or NLB (readiness gates, deregistration delay)?",
+    "Why is a `preStop` sleep still used with SIGTERM handling?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

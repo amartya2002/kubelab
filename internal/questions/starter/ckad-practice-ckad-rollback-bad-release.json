@@ -1,0 +1,145 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "ckad-practice-ckad-rollback-bad-release",
+  "version": "1.0.0",
+  "title": "Roll back a failing Deployment revision",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "A newly released image fails readiness and the previous ReplicaSet is healthy.",
+  "collections": [
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "ckad",
+    "practice",
+    "application-observability-and-maintenance"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl rollout history deploy/web -n app; kubectl rollout status deploy/web -n app"
+  ],
+  "hints": [
+    "`kubectl rollout status` and the `Progressing` condition show a stalled release.",
+    "Collect `describe pod` events and logs before rolling back.",
+    "`kubectl rollout undo deployment/web` or `--to-revision=N`; check `rollout history` first.",
+    "Undo reverts only the Pod template; verify image, Ready Pods and traffic afterward."
+  ],
+  "solutions": [
+    "Confirm the failing revision and rollback target, run kubectl rollout undo, then verify available replicas and application behavior."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Confirm the failing revision and rollback target, run kubectl rollout undo, then verify available replicas and application behavior.",
+    "optimizedWhy": "Capturing evidence, rolling back to a known-good revision and verifying quickly restores service while preserving the data needed for a real fix.",
+    "unoptimized": "Repeatedly deleting failing Pods leaves the faulty template unchanged and burns time.",
+    "unoptimizedWhy": "Guessing at a fix in production prolongs the outage, and rolling back without evidence repeats the failure."
+  },
+  "certificationDomains": {
+    "ckad": "Application Observability and Maintenance"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A Deployment keeps its previous ReplicaSets (`revisionHistoryLimit`, default 10) so releases can be undone. A new image that fails readiness shows up as a stalled rollout: new Pods are not Ready, and because rolling updates keep `maxUnavailable` of old Pods and only replace after new Pods become available, the old ReplicaSet continues serving, which limits the impact. `kubectl rollout status` waits and eventually reports `exceeded its progress deadline` (default 600 seconds, `progressDeadlineSeconds`), and the Deployment condition `Progressing` turns False with reason `ProgressDeadlineExceeded`. Kubernetes does not roll back automatically.",
+    "Roll back with `kubectl rollout undo deployment/web` (to the previous revision) or `--to-revision=N` (check `kubectl rollout history deployment/web` and `--revision=N` to see what each revision contains). Undo re-applies the old Pod template as a new revision, so new Pods use the older image; `kubectl set image` or `apply` of the fixed manifest is the forward fix. It only reverts the Pod template, not ConfigMaps, Secrets, Service changes or database migrations. Annotate causes with `kubernetes.io/change-cause` for readable history.",
+    "Before rolling back, collect evidence: `kubectl describe pod` of a failing Pod, logs, and the probe failures, so the incident can be fixed afterward. Confirm the rollback with rollout status, endpoints and a real request. For safety, readiness probes, `maxUnavailable: 0`, `progressDeadlineSeconds` suited to the app, and staged delivery (canary) reduce impact."
+  ],
+  "walkthrough": [
+    {
+      "title": "Deploy a healthy v1 with a readiness probe",
+      "why": "Record a change cause for history.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  annotations: {kubernetes.io/change-cause: 'v1 nginx 1.26'}\nspec:\n  replicas: 3\n  progressDeadlineSeconds: 60\n  strategy: {rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      containers:\n      - name: c\n        image: nginx:1.26-alpine\n        readinessProbe: {httpGet: {path: /, port: 80}, periodSeconds: 2}\nEOF",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab expose deployment web --port=80"
+      ],
+      "expect": "3/3 ready."
+    },
+    {
+      "title": "Release a bad image",
+      "why": "A non-existent tag fails to pull; a broken readiness path would behave similarly.",
+      "commands": [
+        "kubectl -n kl-lab set image deployment/web c=nginx:does-not-exist",
+        "kubectl -n kl-lab annotate deployment web kubernetes.io/change-cause='v2 bad image' --overwrite",
+        "sleep 20",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=30s; echo rc=$?",
+        "kubectl -n kl-lab get pods",
+        "kubectl -n kl-lab get rs"
+      ],
+      "expect": "The rollout is stuck; new Pods ErrImagePull or ImagePullBackOff; the old ReplicaSet still has 3 Ready Pods (maxUnavailable 0)."
+    },
+    {
+      "title": "Collect evidence and confirm the condition",
+      "why": "Capture the cause before reverting.",
+      "commands": [
+        "kubectl -n kl-lab describe pod -l app=web | grep -E 'Failed|Back-off|Error' | sort -u | head -5",
+        "kubectl -n kl-lab get deployment web -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{\"\\n\"}{end}'"
+      ],
+      "expect": "`manifest ... not found` events, and after 60s `Progressing=False ProgressDeadlineExceeded`."
+    },
+    {
+      "title": "Check history and roll back",
+      "why": "Inspect revisions, then undo.",
+      "commands": [
+        "kubectl -n kl-lab rollout history deployment/web",
+        "kubectl -n kl-lab rollout history deployment/web --revision=1 | grep -i image",
+        "kubectl -n kl-lab rollout undo deployment/web",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s"
+      ],
+      "expect": "`deployment.apps/web rolled back` and `successfully rolled out`."
+    },
+    {
+      "title": "Verify the result",
+      "why": "Image, Pods and traffic.",
+      "commands": [
+        "kubectl -n kl-lab get deployment web -o jsonpath='{.spec.template.spec.containers[0].image}{\"\\n\"}'",
+        "kubectl -n kl-lab get pods",
+        "kubectl -n kl-lab run client --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/client --timeout=60s",
+        "kubectl -n kl-lab exec client -- wget -qO- -T 3 http://web | head -3"
+      ],
+      "expect": "Image `nginx:1.26-alpine`, three Ready Pods and a working response."
+    },
+    {
+      "title": "Roll forward properly and clean up",
+      "why": "Fix the image and release again; history keeps a record.",
+      "commands": [
+        "kubectl -n kl-lab set image deployment/web c=nginx:1.27-alpine",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=120s",
+        "kubectl -n kl-lab rollout history deployment/web",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "A new revision with a good image. Lab removed."
+    }
+  ],
+  "interviewAnswer": "I confirm the rollout is stuck with rollout status and the Deployment's Progressing condition, capture the failing Pod's events and logs as evidence, check the revision history, and run kubectl rollout undo (or --to-revision) to re-apply the previous healthy Pod template. Then I verify the image, Ready Pods and a real request, and note that undo reverts only the template, not ConfigMaps or migrations. I prevent recurrence with readiness probes, maxUnavailable 0 with a surge, a suitable progressDeadlineSeconds, change-cause annotations and staged rollouts.",
+  "commonMistakes": [
+    "Rolling back without capturing the failure evidence.",
+    "Assuming Kubernetes rolls back automatically.",
+    "Expecting undo to revert ConfigMaps, Secrets or database changes.",
+    "No readiness probe, so bad Pods receive traffic.",
+    "`revisionHistoryLimit: 0`, which removes the ability to roll back."
+  ],
+  "followUps": [
+    "What does `progressDeadlineSeconds` do?",
+    "How do canary and blue-green releases reduce risk compared with rolling updates?",
+    "How does Argo Rollouts or Flagger automate rollback?",
+    "How would you pause and resume a rollout?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

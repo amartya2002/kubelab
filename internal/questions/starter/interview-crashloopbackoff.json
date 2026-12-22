@@ -1,0 +1,130 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-crashloopbackoff",
+  "version": "1.0.0",
+  "title": "What does CrashLoopBackOff mean, and how do you find the original failure?",
+  "type": "interview",
+  "difficulty": "beginner",
+  "description": "CrashLoopBackOff is a restart backoff state, not a root cause. Check current and previous container logs, termination reason and exit code, Pod events, command and arguments, mounted configuration, probes, resource limits, and dependencies. `kubectl logs --previous` is often essential because the current container may have already restarted.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes control-plane or workload behavior.",
+    "Name the evidence that distinguishes likely causes.",
+    "Choose a safe, scoped remediation and describe how to verify it."
+  ],
+  "hints": [
+    "CrashLoopBackOff is a symptom. Find the exit code and reason in `lastState.terminated` first.",
+    "Use `kubectl logs --previous`; the current container may have just restarted and have no useful output.",
+    "137 + OOMKilled = memory limit. 143 after probe failures = liveness kill. 1 or 2 = application error. 127 = command not found.",
+    "Fix the owner (Deployment/StatefulSet template). Deleting the Pod only recreates the same failure."
+  ],
+  "solutions": [
+    "Identify whether the process exits, is killed for memory, fails startup, or is repeatedly restarted by liveness; then correct that cause."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Troubleshooting"
+  },
+  "solutionAnalysis": {
+    "optimized": "Identify whether the process exits, is killed for memory, fails startup, or is repeatedly restarted by liveness; then correct that cause.",
+    "optimizedWhy": "Reading lastState (exit code and reason), previous logs, events and the template identifies whether the process exits, is OOM-killed or restarted by a probe, then corrects that one cause in the owning controller.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Restarting or deleting Pods before reading the termination evidence erases useful state, and a Deployment recreates the same broken Pod from the unchanged template."
+  },
+  "deepDive": [
+    "CrashLoopBackOff is a Pod status reason, not a diagnosis. It means: a container started, exited, and the kubelet is waiting before restarting it again. The wait grows exponentially (10s, 20s, 40s ... capped at 5 minutes) and resets after the container runs successfully for 10 minutes. The restart policy (`Always` for Deployments, `OnFailure`/`Never` for Jobs) decides whether restarts happen at all.",
+    "The evidence lives in `lastState.terminated` of the container status: `reason` (Error, OOMKilled, Completed), `exitCode`, `signal`, `startedAt`, `finishedAt`. Exit code 1 or 2 is the application choosing to exit (bad config, missing env var, failed dependency). 126 or 127 means the command is not executable or not found. 137 is SIGKILL, most often OOMKilled (check `reason`). 139 is a segfault. 143 is SIGTERM, which suggests it was stopped by something, like a failing liveness probe.",
+    "Because the current container restarts every few seconds, `kubectl logs` may show an empty or fresh log. `kubectl logs --previous` shows the crashed instance. If the container dies before logging, the problem is probably before the app: wrong command or args, missing file, missing ConfigMap/Secret key (a different status, `CreateContainerConfigError`), or a read-only filesystem write.",
+    "Common cause families: application error (config, dependency down at start), wrong `command`/`args` or image entrypoint, OOM (limit too low), liveness probe killing a slow start (use a `startupProbe`), permission or security context issues (runAsNonRoot, read-only root), and missing mounted files. Treat the cause by changing the controller's Pod template, not by deleting Pods."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a crashing Deployment",
+      "why": "A small, deterministic failure makes the evidence easy to read.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment crashy --image=busybox:1.36 -- sh -c 'echo starting; echo \"FATAL: DATABASE_URL is not set\" >&2; exit 1'",
+        "sleep 25",
+        "kubectl -n kl-lab get pods -l app=crashy"
+      ],
+      "expect": "STATUS cycles through Error and CrashLoopBackOff and RESTARTS grows."
+    },
+    {
+      "title": "Read the termination reason and exit code",
+      "why": "This distinguishes app errors from kills and OOM.",
+      "commands": [
+        "kubectl -n kl-lab get pod -l app=crashy -o jsonpath='{.items[0].status.containerStatuses[0].lastState.terminated}{\"\\n\"}'",
+        "kubectl -n kl-lab describe pod -l app=crashy | grep -A6 'Last State'"
+      ],
+      "expect": "reason Error, exitCode 1. `OOMKilled` with exit code 137 would mean a memory limit."
+    },
+    {
+      "title": "Read the logs of the crashed run",
+      "why": "`--previous` is the logs of the last terminated container, which is the one that failed.",
+      "commands": [
+        "kubectl -n kl-lab logs deploy/crashy --previous"
+      ],
+      "expect": "starting / FATAL: DATABASE_URL is not set. The log names the cause."
+    },
+    {
+      "title": "Check events and the Pod template",
+      "why": "Events show kubelet decisions such as back-off and probe failures. The template shows command, env and limits to compare with the log.",
+      "commands": [
+        "kubectl -n kl-lab get events --field-selector involvedObject.kind=Pod --sort-by=.lastTimestamp | tail -8",
+        "kubectl -n kl-lab get deploy crashy -o jsonpath='{.spec.template.spec.containers[0]}{\"\\n\"}'"
+      ],
+      "expect": "BackOff `Back-off restarting failed container` events; the template has no DATABASE_URL."
+    },
+    {
+      "title": "Fix the controller, not the Pod",
+      "why": "A Deployment recreates deleted Pods from the same template, so deleting would reproduce the failure.",
+      "commands": [
+        "kubectl -n kl-lab set env deployment/crashy DATABASE_URL=postgres://db:5432/app",
+        "kubectl -n kl-lab patch deployment crashy --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/command\",\"value\":[\"sh\",\"-c\",\"echo started with $DATABASE_URL; sleep 3600\"]}]'"
+      ],
+      "expect": "A new ReplicaSet and a new Pod are created."
+    },
+    {
+      "title": "Verify recovery",
+      "why": "A healthy Pod stays Running with a stable restart count.",
+      "commands": [
+        "kubectl -n kl-lab rollout status deployment/crashy --timeout=90s",
+        "kubectl -n kl-lab get pods -l app=crashy",
+        "kubectl -n kl-lab logs deploy/crashy"
+      ],
+      "expect": "1/1 Running, RESTARTS 0 and the log line `started with postgres://db:5432/app`."
+    }
+  ],
+  "interviewAnswer": "CrashLoopBackOff just means the container keeps exiting and the kubelet is backing off between restarts. I find the cause from the container's lastState: reason and exit code, where 1 or 2 means the app exited, 137 with OOMKilled means a memory limit, and 143 often means a liveness probe killed it. Then I read logs with --previous because the current container may be fresh, check events and the Pod template for command, args, env, mounts, probes and limits, and fix the Deployment template rather than deleting Pods. For slow starters I add a startupProbe, and for OOM I measure memory before raising the limit.",
+  "commonMistakes": [
+    "Reading only `kubectl logs` and missing the crashed instance's output because `--previous` was not used.",
+    "Deleting Pods in a loop instead of changing the template that creates them.",
+    "Raising memory limits without confirming OOMKilled in lastState.",
+    "Adding an aggressive liveness probe that kills a slow-starting app and then investigating the app instead of the probe.",
+    "Changing restartPolicy or backoff settings; they do not fix the underlying failure."
+  ],
+  "followUps": [
+    "What is the difference between CrashLoopBackOff, Error and CreateContainerConfigError?",
+    "How do startupProbe, readinessProbe and livenessProbe differ and when does each cause restarts?",
+    "How would you debug a container that dies before it prints anything (ephemeral debug container, `kubectl debug --copy-to`)?",
+    "How long does the backoff grow and when does it reset?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

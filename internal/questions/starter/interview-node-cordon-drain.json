@@ -1,0 +1,131 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-node-cordon-drain",
+  "version": "1.0.0",
+  "title": "What do cordon and drain do, and what can prevent a safe drain?",
+  "type": "interview",
+  "difficulty": "beginner",
+  "description": "Cordon marks a node unschedulable for new ordinary Pods; it does not move existing Pods. Drain evicts eligible Pods so controllers can recreate them elsewhere. DaemonSet Pods, mirror/static Pods, local storage, PDBs, termination grace periods, and unavailable replacement capacity can affect drain. Verify replicas and persistent storage behavior before maintenance.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Cordon only prevents new scheduling; it does not move running Pods.",
+    "Drain uses eviction, so a PDB with no allowed disruptions makes it wait and retry.",
+    "Check for bare Pods, DaemonSets, emptyDir data, and replacement capacity before draining.",
+    "For stateful workloads check volume zone and detach behavior and application-level failover steps."
+  ],
+  "solutions": [
+    "Cordon first, plan disruption and storage, drain with deliberate flags, perform maintenance, then uncordon and verify workload health."
+  ],
+  "contentStatus": "draft-unverified",
+  "solutionAnalysis": {
+    "optimized": "Cordon first, plan disruption and storage, drain with deliberate flags, perform maintenance, then uncordon and verify workload health.",
+    "optimizedWhy": "Planning disruption, honoring PDBs and verifying capacity makes a drain a controlled, reversible operation that preserves availability.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Forcing a drain over PDBs, bare Pods or local data trades availability or data for speed and often leaves workloads Pending on other nodes."
+  },
+  "deepDive": [
+    "`kubectl cordon <node>` sets `spec.unschedulable: true` and adds the taint `node.kubernetes.io/unschedulable:NoSchedule`. New ordinary Pods are not placed there, but existing Pods keep running, and DaemonSet Pods still tolerate it. `kubectl drain <node>` cordons and then evicts Pods using the Eviction API, so PodDisruptionBudgets are honored. Controllers (Deployment, StatefulSet, Job) recreate evicted Pods on other nodes. `kubectl uncordon` reverses the cordon.",
+    "What blocks a drain: Pods not managed by a controller (drain refuses unless `--force`), DaemonSet Pods (use `--ignore-daemonsets`), Pods with `emptyDir` data (needs `--delete-emptydir-data`, and the data is lost), mirror/static Pods (ignored), PDBs that would be violated (eviction returns 429 and drain retries until `--timeout`), no spare capacity for replacements (evicted Pods go Pending), Pods with long `terminationGracePeriodSeconds`, and Pods with finalizers or stuck volumes (a PV that cannot detach).",
+    "Stateful considerations: a StatefulSet Pod with a ReadWriteOnce volume must detach from the old node before it can attach elsewhere, cloud volumes are zone-bound so replacements must run in the same zone, and databases may need an application-level step (switch primary, flush) before eviction. Check replicas and PDBs first: a single-replica Deployment will be unavailable during drain no matter what.",
+    "Maintenance flow: check capacity and PDBs, cordon, drain with explicit flags, perform the work (kernel update, node replacement), uncordon, and verify the workload health. For node pool upgrades in cloud services the provider does this for you, still honoring PDBs, so wrong PDBs are a common upgrade blocker."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a workload with a PDB across nodes",
+      "why": "Gives drain something real to evict and protect.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine --replicas=3",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab get pods -o wide"
+      ],
+      "expect": "Three Pods; on a multi-node cluster they are spread across workers."
+    },
+    {
+      "title": "Cordon a worker and confirm nothing moves",
+      "why": "Cordon only blocks new placement.",
+      "commands": [
+        "NODE=$(kubectl -n kl-lab get pod -l app=web -o jsonpath='{.items[0].spec.nodeName}')",
+        "kubectl cordon $NODE",
+        "kubectl get node $NODE",
+        "kubectl -n kl-lab get pods -o wide"
+      ],
+      "expect": "STATUS `Ready,SchedulingDisabled`; the existing Pods are still on the node."
+    },
+    {
+      "title": "Show that a new Pod avoids the cordoned node",
+      "why": "New Pods need a different node (or stay Pending on a single-node cluster).",
+      "commands": [
+        "kubectl -n kl-lab scale deployment web --replicas=5",
+        "kubectl -n kl-lab get pods -o wide"
+      ],
+      "expect": "The two new Pods are scheduled elsewhere or are Pending if no other node has capacity."
+    },
+    {
+      "title": "Add a PDB and drain",
+      "why": "Drain evicts Pods one at a time while keeping the budget.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: policy/v1\nkind: PodDisruptionBudget\nmetadata: {name: web}\nspec:\n  minAvailable: 4\n  selector: {matchLabels: {app: web}}\nEOF",
+        "kubectl drain $NODE --ignore-daemonsets --delete-emptydir-data --timeout=120s"
+      ],
+      "expect": "Output `evicting pod kl-lab/web-...` lines; if replacements cannot start fast enough the PDB makes drain retry with `Cannot evict pod as it would violate the pod's disruption budget`."
+    },
+    {
+      "title": "Observe what stops a drain",
+      "why": "Make the budget impossible and see the retry loop.",
+      "commands": [
+        "kubectl -n kl-lab patch pdb web --type merge -p '{\"spec\":{\"minAvailable\":5}}'",
+        "kubectl -n kl-lab scale deployment web --replicas=5",
+        "timeout 25 kubectl drain $NODE --ignore-daemonsets --delete-emptydir-data --timeout=20s || true"
+      ],
+      "expect": "`error when evicting pods ... Cannot evict pod as it would violate the pod's disruption budget.` and the drain times out."
+    },
+    {
+      "title": "Uncordon, verify and clean up",
+      "why": "Always return the node to service and confirm the workload.",
+      "commands": [
+        "kubectl uncordon $NODE",
+        "kubectl get nodes",
+        "kubectl -n kl-lab get pods -o wide",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Node Ready (no SchedulingDisabled), Pods Running; the lab is removed."
+    }
+  ],
+  "interviewAnswer": "Cordon marks a node unschedulable for new Pods and leaves running Pods alone; drain cordons and then evicts eligible Pods through the Eviction API so PodDisruptionBudgets are respected and controllers recreate them elsewhere. A drain can be blocked by PDBs, bare Pods, DaemonSets, emptyDir data, static Pods, volumes that cannot detach, long termination grace periods or no spare capacity for replacements. Before maintenance I check replica counts, PDBs, capacity and storage topology, cordon, drain with deliberate flags, do the work, uncordon, and verify the workloads are healthy.",
+  "commonMistakes": [
+    "Draining without checking whether single-replica workloads will be down.",
+    "Using `--force --delete-emptydir-data` casually and losing data.",
+    "PDBs with `minAvailable` equal to replicas (or selectors matching nothing) that block every upgrade.",
+    "Forgetting to uncordon after maintenance.",
+    "Draining several nodes at once with insufficient spare capacity."
+  ],
+  "followUps": [
+    "What is the difference between eviction and deletion, and how do PDBs fit in?",
+    "How do you drain a node that has a stuck volume attachment?",
+    "How do managed node pool upgrades interact with PDBs?",
+    "What are `--ignore-daemonsets`, `--disable-eviction` and `--pod-selector` for?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

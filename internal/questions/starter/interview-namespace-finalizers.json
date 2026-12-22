@@ -1,0 +1,126 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-namespace-finalizers",
+  "version": "1.0.0",
+  "title": "What is a Kubernetes finalizer, and why can a Namespace remain Terminating?",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "A finalizer is a controller-owned cleanup key that keeps an object from disappearing until the responsible controller completes work and removes the key. A Namespace can remain Terminating while namespaced resources, discovery failures, or finalizers block deletion. Inspect namespace conditions and remaining objects, identify the owning controller, and repair cleanup. Removing finalizers manually can orphan external resources and should be a last, informed recovery step.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Read the namespace `status.conditions`: they list remaining content, remaining finalizers and discovery failures.",
+    "Enumerate all namespaced resource types, including custom resources, to find the blocking object.",
+    "Find which controller owns the finalizer and restore it so it can finish cleanup.",
+    "Manual finalizer removal skips cleanup and may orphan cloud resources; check what exists outside the cluster first."
+  ],
+  "solutions": [
+    "Restore the responsible controller or remove the blocking resource through its normal cleanup path; force-remove finalizers only after assessing orphan risk."
+  ],
+  "contentStatus": "draft-unverified",
+  "solutionAnalysis": {
+    "optimized": "Restore the responsible controller or remove the blocking resource through its normal cleanup path; force-remove finalizers only after assessing orphan risk.",
+    "optimizedWhy": "Restoring or satisfying the owning controller lets cleanup finish normally, so external resources are released and the deletion completes without leaving orphans.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Forcing finalizers away makes the namespace disappear but skips the cleanup the finalizers existed to guarantee, leaving billable or conflicting resources behind."
+  },
+  "deepDive": [
+    "A finalizer is a string in `metadata.finalizers`. When an object with finalizers is deleted, the API server does not remove it; it sets `metadata.deletionTimestamp` and waits. The controller that owns each finalizer sees the deletion, performs its cleanup (delete a cloud load balancer, a disk, child resources), and removes its finalizer. When the list is empty the object disappears. Finalizers are how Kubernetes guarantees that cleanup happens before an object vanishes, so they appear on PVs and PVCs (`kubernetes.io/pv-protection`), Services of type LoadBalancer, Namespaces, custom resources, and Foreground deletion (`foregroundDeletion`).",
+    "A Namespace deletion has two phases: all namespaced objects are deleted by the namespace controller, then the `kubernetes` finalizer in `spec.finalizers` is cleared. A Namespace is stuck in `Terminating` when something prevents either phase: an object in the namespace has its own finalizer whose controller is gone (a custom resource whose operator was uninstalled first is the classic), an API group is unavailable so the controller cannot list or delete resources in it (aggregated API such as metrics-server being down shows as `DiscoveryFailed`), or a webhook blocks deletes.",
+    "Read `kubectl get namespace <ns> -o yaml`: `status.conditions` lists `NamespaceContentRemaining`, `NamespaceFinalizersRemaining` and `NamespaceDeletionDiscoveryFailure` with messages naming what remains. Then enumerate every namespaced resource type: `kubectl api-resources --verbs=list --namespaced -o name | xargs -n1 kubectl get -n <ns> --ignore-not-found --show-kind`. The remaining object and its finalizer identify the owning controller.",
+    "Fix by restoring the controller (reinstall the operator or CRD, bring the API service back) so it can finish cleanup. Removing finalizers by hand (`patch ... finalizers: null`, or the namespace `/finalize` API) forces deletion but skips cleanup, which orphans cloud resources (load balancers, disks, DNS records) that keep costing money and can block re-creation. It is a last resort after you know what will be orphaned."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a Namespace with an object that has a finalizer and no controller",
+      "why": "A ConfigMap with a custom finalizer reproduces a stuck deletion without any operator.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: protected\n  finalizers: [kubelab.dev/cleanup]\ndata: {k: v}\nEOF"
+      ],
+      "expect": "configmap/protected created."
+    },
+    {
+      "title": "Delete the namespace and watch it hang",
+      "why": "The namespace goes to Terminating and never finishes.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false",
+        "sleep 10",
+        "kubectl get namespace kl-lab"
+      ],
+      "expect": "STATUS `Terminating`."
+    },
+    {
+      "title": "Read the namespace conditions",
+      "why": "The namespace controller explains what is blocking it.",
+      "commands": [
+        "kubectl get namespace kl-lab -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.message}{\"\\n\"}{end}'"
+      ],
+      "expect": "`NamespaceContentRemaining=True Some resources are remaining: configmaps. has 1 resource instances` and `NamespaceFinalizersRemaining=True Some content in the namespace has finalizers remaining: kubelab.dev/cleanup in 1 resource instances`."
+    },
+    {
+      "title": "Find the blocking objects and their finalizers",
+      "why": "Enumerate namespaced types, because the culprit can be any kind, including custom resources.",
+      "commands": [
+        "kubectl api-resources --verbs=list --namespaced -o name | xargs -n1 kubectl get -n kl-lab --ignore-not-found --show-kind 2>/dev/null",
+        "kubectl -n kl-lab get configmap protected -o jsonpath='{.metadata.deletionTimestamp} {.metadata.finalizers}{\"\\n\"}'"
+      ],
+      "expect": "The ConfigMap with a deletionTimestamp and the finalizer `kubelab.dev/cleanup`."
+    },
+    {
+      "title": "Do the controller's job, then remove the finalizer",
+      "why": "In a real system you restore the owning controller. Here you play that controller: perform cleanup, then remove only that finalizer.",
+      "commands": [
+        "# cleanup of external resources would happen here",
+        "kubectl -n kl-lab patch configmap protected --type=json -p '[{\"op\":\"remove\",\"path\":\"/metadata/finalizers/0\"}]'",
+        "sleep 5",
+        "kubectl get namespace kl-lab 2>&1"
+      ],
+      "expect": "The ConfigMap is deleted and the namespace disappears: `NotFound`."
+    },
+    {
+      "title": "Know the last-resort command and its cost",
+      "why": "Do not run this casually; it bypasses cleanup for everything in the namespace.",
+      "commands": [
+        "# last resort only (shown, not executed): kubectl get ns <ns> -o json | jq '.spec.finalizers=[]' | kubectl replace --raw \"/api/v1/namespaces/<ns>/finalize\" -f -",
+        "# before doing that: list cloud load balancers, disks and DNS records created by the namespace and clean them up manually"
+      ],
+      "expect": "Forced finalization removes the Namespace but can leave orphaned external resources."
+    }
+  ],
+  "interviewAnswer": "A finalizer is a controller-owned key that stops an object from being removed until that controller finishes cleanup. A Namespace stays Terminating when resources inside it cannot be deleted: an object has a finalizer whose controller is gone, an API group is unavailable so discovery fails, or a webhook blocks deletion. I read the namespace conditions, list every namespaced resource, find the object and finalizer, identify the owning controller and restore it, for example by reinstalling the operator or fixing the APIService. Only after assessing orphaned external resources do I remove a finalizer manually, and I never force-finalize the whole namespace as a first response.",
+  "commonMistakes": [
+    "Uninstalling an operator before deleting its custom resources, which leaves them stuck on finalizers.",
+    "Immediately using the `/finalize` API to force-delete a namespace and orphaning load balancers and volumes.",
+    "Checking only built-in resources and missing a custom resource that holds the finalizer.",
+    "Ignoring `DiscoveryFailed` conditions caused by an unavailable aggregated API.",
+    "Removing every finalizer from every object with a script without reading what they protect."
+  ],
+  "followUps": [
+    "What is the difference between foreground, background and orphan deletion propagation?",
+    "How do ownerReferences differ from finalizers?",
+    "Why can an unavailable metrics API block namespace deletion?",
+    "Which built-in finalizers exist on PVs, PVCs and Services, and what do they protect?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

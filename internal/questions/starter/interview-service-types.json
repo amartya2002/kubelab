@@ -1,0 +1,138 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-service-types",
+  "version": "1.0.0",
+  "title": "Compare ClusterIP, NodePort, and LoadBalancer Services.",
+  "type": "interview",
+  "difficulty": "beginner",
+  "description": "ClusterIP exposes a virtual IP reachable within the cluster. NodePort additionally allocates a port on eligible nodes and commonly forwards to the Service. LoadBalancer asks an implementation or cloud integration to provision an external load balancer; behavior and address allocation depend on the environment. These are exposure models, not application health checks. `externalTrafficPolicy` and the environment can affect source IP preservation and traffic paths.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka",
+    "ckad"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Match the type to the clients: in-cluster (ClusterIP), through node IPs (NodePort), external stable address (LoadBalancer).",
+    "A LoadBalancer with `<pending>` means no controller assigned an address; check events and the provider's controller.",
+    "Test each layer separately: external address, Service port, endpoints and Pod listener.",
+    "`externalTrafficPolicy: Local` keeps the source IP but only uses nodes with local endpoints."
+  ],
+  "solutions": [
+    "Choose the narrowest exposure type that matches the intended clients. Check address assignment and routing separately from Pod readiness."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Services & Networking",
+    "ckad": "Services and Networking"
+  },
+  "solutionAnalysis": {
+    "optimized": "Choose the narrowest exposure type that matches the intended clients. Check address assignment and routing separately from Pod readiness.",
+    "optimizedWhy": "Choosing the least exposure that satisfies the clients and checking each layer independently makes failures easy to localize and reduces attack surface and cost.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Defaulting to LoadBalancer or NodePort for everything over-exposes services, adds cost, and can hide routing problems behind a provisioned address."
+  },
+  "deepDive": [
+    "A Service gives a stable address and load balancing to a changing set of Pods. The `type` controls how that address is exposed. `ClusterIP` (default) allocates a virtual IP reachable only inside the cluster; it is the building block for the others. `NodePort` additionally opens the same port (default range 30000-32767) on every node and forwards to the Service, so clients can reach `<nodeIP>:<nodePort>`. `LoadBalancer` builds on NodePort and asks the cloud provider or an add-on (MetalLB, cloud-provider-kind, Cilium LB-IPAM) for an external load balancer and writes its address to `status.loadBalancer.ingress`. `ExternalName` returns a CNAME and does no proxying. A headless Service (`clusterIP: None`) has no virtual IP.",
+    "Trade-offs. NodePort exposes high ports on every node, depends on node IPs, and usually sits behind some other load balancer; fine for testing and on-prem. LoadBalancer gives a stable external address with health checks and is the standard production exposure on clouds, but costs one cloud load balancer per Service, so many services share an Ingress or Gateway instead. `externalTrafficPolicy: Local` preserves the client source IP and avoids a second hop but only sends traffic to nodes that have local endpoints; `Cluster` spreads evenly but SNATs the source IP. Cloud-specific annotations choose internal versus internet-facing load balancers, targets and health checks.",
+    "A `LoadBalancer` Service with `EXTERNAL-IP <pending>` means the provisioning controller has not assigned an address: no cloud integration (kind and bare metal), missing permissions or quotas, subnet tags, or the controller itself is unhealthy. Check `kubectl describe svc` events and the cloud controller logs. Services never check application health beyond readiness-based endpoints: a load balancer address can exist while every backend is failing.",
+    "Choose the narrowest exposure: ClusterIP for internal, Ingress or Gateway for HTTP(S) fan-out, LoadBalancer for TCP/UDP or dedicated endpoints, NodePort rarely. Always test routing separately from Pod readiness: DNS or IP assignment, load balancer health, Service port, targetPort, Pod listener."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a Deployment and expose it three ways",
+      "why": "Same backend, three service types.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine --replicas=2",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab expose deployment web --name=web-cip --port=80",
+        "kubectl -n kl-lab expose deployment web --name=web-np --port=80 --type=NodePort",
+        "kubectl -n kl-lab expose deployment web --name=web-lb --port=80 --type=LoadBalancer",
+        "kubectl -n kl-lab get svc"
+      ],
+      "expect": "web-cip with a ClusterIP only; web-np with `80:3xxxx/TCP`; web-lb with `<pending>` external IP on a cluster without a load balancer provider."
+    },
+    {
+      "title": "Reach the ClusterIP from inside the cluster",
+      "why": "ClusterIP is for in-cluster clients.",
+      "commands": [
+        "kubectl -n kl-lab run client --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/client --timeout=60s",
+        "kubectl -n kl-lab exec client -- wget -qO- -T 3 http://web-cip | head -3"
+      ],
+      "expect": "The nginx welcome page."
+    },
+    {
+      "title": "Reach the NodePort via a node IP",
+      "why": "Any node forwards to the Service.",
+      "commands": [
+        "NODEPORT=$(kubectl -n kl-lab get svc web-np -o jsonpath='{.spec.ports[0].nodePort}')",
+        "NODEIP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type==\"InternalIP\")].address}')",
+        "kubectl -n kl-lab exec client -- wget -qO- -T 3 http://$NODEIP:$NODEPORT | head -3",
+        "echo node=$NODEIP port=$NODEPORT"
+      ],
+      "expect": "The same nginx page through the node's port (from inside the cluster network; from outside you need a route to the node IP)."
+    },
+    {
+      "title": "Understand a Pending LoadBalancer",
+      "why": "No provider assigned an address; the Service itself still works as a NodePort.",
+      "commands": [
+        "kubectl -n kl-lab describe svc web-lb | sed -n '/Events:/,$p'",
+        "kubectl -n kl-lab get svc web-lb -o jsonpath='{.status.loadBalancer}{\"\\n\"}'"
+      ],
+      "expect": "No events or provisioning errors from a cloud controller, and an empty loadBalancer status."
+    },
+    {
+      "title": "Inspect source-IP behavior settings",
+      "why": "externalTrafficPolicy controls the hop and the visible client IP.",
+      "commands": [
+        "kubectl -n kl-lab patch svc web-np -p '{\"spec\":{\"externalTrafficPolicy\":\"Local\"}}'",
+        "kubectl -n kl-lab get svc web-np -o jsonpath='{.spec.externalTrafficPolicy} {.spec.healthCheckNodePort}{\"\\n\"}'"
+      ],
+      "expect": "`Local` (a health check node port is allocated for LoadBalancer type only)."
+    },
+    {
+      "title": "Verify each layer separately and clean up",
+      "why": "Address assignment, routing and readiness are separate checks.",
+      "commands": [
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web-cip -o jsonpath='{range .items[0].endpoints[*]}{.addresses[0]}{\" \"}{.conditions.ready}{\"\\n\"}{end}'",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Two ready endpoints behind all three Services. Lab removed."
+    }
+  ],
+  "interviewAnswer": "ClusterIP gives a virtual IP reachable only inside the cluster. NodePort adds a port on every node that forwards to the Service. LoadBalancer builds on NodePort and requests an external load balancer from the cloud or an add-on, publishing its address in the Service status. They are exposure models, not health checks, so I check address assignment, load balancer health, Service ports, endpoints and Pod readiness separately. I pick the narrowest type that fits: ClusterIP internally, Ingress or Gateway for shared HTTP, LoadBalancer for dedicated TCP/UDP endpoints, NodePort rarely, and I consider externalTrafficPolicy for source IP and hop behavior.",
+  "commonMistakes": [
+    "Creating a LoadBalancer Service per HTTP app instead of sharing an Ingress or Gateway.",
+    "Assuming a LoadBalancer address means the backends are healthy.",
+    "Exposing NodePorts to the internet through open security groups.",
+    "Forgetting that a LoadBalancer Service on a cluster without a provider stays Pending.",
+    "Relying on client IP while using `externalTrafficPolicy: Cluster`, which SNATs the source."
+  ],
+  "followUps": [
+    "How does MetalLB or cloud-provider-kind provide LoadBalancer addresses locally?",
+    "How do internal load balancers and annotations differ across AWS, GCP and Azure?",
+    "How does an Ingress or Gateway reduce the number of load balancers?",
+    "What does `externalIPs` do and why is it risky?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

@@ -1,0 +1,140 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "cka-practice-control-plane-upgrade",
+  "version": "1.0.0",
+  "title": "Plan a kubeadm minor version upgrade",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "Upgrade a control plane and workers one minor release at a time while preserving API availability.",
+  "collections": [
+    "cka"
+  ],
+  "tags": [
+    "kubernetes",
+    "cka",
+    "practice",
+    "cluster-architecture-installation-configuration"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl get nodes -o wide; kubeadm version"
+  ],
+  "hints": [
+    "Upgrade only one minor at a time and respect version skew: control plane first, then workers.",
+    "Back up etcd and check removed APIs, add-ons and PDBs before starting.",
+    "First control-plane node: `kubeadm upgrade plan`, `kubeadm upgrade apply`; other nodes: `kubeadm upgrade node`.",
+    "Drain, upgrade kubelet and kubectl, restart kubelet, uncordon, and verify each node before the next."
+  ],
+  "solutions": [
+    "Check supported version skew and release notes; upgrade control-plane components before draining and upgrading workers, one node at a time."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Check supported version skew and release notes; upgrade control-plane components before draining and upgrading workers, one node at a time.",
+    "optimizedWhy": "A staged, one-minor-at-a-time upgrade with backup, compatibility checks and per-node verification limits the blast radius and keeps a recovery path.",
+    "unoptimized": "Skipping minor releases or upgrading every node concurrently increases skew and outage risk.",
+    "unoptimizedWhy": "Jumping versions or upgrading everything at once breaks version skew guarantees and removes the ability to stop and recover at a known-good point."
+  },
+  "certificationDomains": {
+    "cka": "Cluster Architecture, Installation & Configuration"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "Kubernetes supports upgrading only one minor version at a time (1.31 to 1.32, not 1.31 to 1.33) because components are tested with limited version skew: kubelet may be up to three minors older than the API server (for 1.28+), kube-proxy the same, kubectl one minor either way, and controller-manager and scheduler up to one minor older than the API server. The order is always control plane first, then add-ons, then worker nodes, one node at a time, so the API server is never older than its clients.",
+    "kubeadm flow on the first control-plane node: read the release notes and deprecations, back up etcd, upgrade the `kubeadm` binary, run `kubeadm upgrade plan` (shows target versions and what will change), run `kubeadm upgrade apply v1.X.Y`, then drain the node, upgrade `kubelet` and `kubectl` packages, restart the kubelet and uncordon. On additional control-plane nodes use `kubeadm upgrade node` instead of `apply`. For each worker: drain, upgrade `kubeadm`, run `kubeadm upgrade node`, upgrade `kubelet`, restart, uncordon. During the control-plane upgrade the API may restart briefly but workloads keep running.",
+    "Pre-checks and risks: removed APIs (scan manifests and Helm releases), PodDisruptionBudgets that block drains, add-on compatibility (CNI, CSI, ingress, operators), enough spare capacity for evicted Pods, single-replica workloads that will blip, etcd backup, and a rollback plan (kubeadm downgrades are not supported; recovery means restoring etcd and old binaries). Verify after each node: `kubectl get nodes` versions, control-plane Pod health, workload health."
+  ],
+  "walkthrough": [
+    {
+      "title": "Record the current state and check version skew",
+      "why": "You need the starting versions and the target.",
+      "commands": [
+        "kubectl get nodes -o wide",
+        "kubeadm version -o short",
+        "kubectl version",
+        "apt-cache madison kubeadm | head   # or: dnf list --showduplicates kubeadm"
+      ],
+      "expect": "Node versions, kubeadm/kubectl versions and the available target patch release in the next minor."
+    },
+    {
+      "title": "Take an etcd snapshot and read the release notes",
+      "why": "No backup, no upgrade. Release notes list removed APIs and required add-on versions.",
+      "commands": [
+        "sudo ETCDCTL_API=3 etcdctl snapshot save /root/pre-upgrade.db --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key",
+        "kubectl get --raw /metrics | grep apiserver_requested_deprecated_apis | head"
+      ],
+      "expect": "A saved snapshot and a list of deprecated APIs still in use."
+    },
+    {
+      "title": "Upgrade kubeadm and review the plan on the first control-plane node",
+      "why": "The plan shows what kubeadm will change and which versions are valid.",
+      "commands": [
+        "sudo apt-mark unhold kubeadm && sudo apt-get update && sudo apt-get install -y kubeadm=<target-version> && sudo apt-mark hold kubeadm",
+        "kubeadm version -o short",
+        "sudo kubeadm upgrade plan"
+      ],
+      "expect": "`kubeadm upgrade plan` lists components with current and target versions and the command to apply."
+    },
+    {
+      "title": "Apply the control-plane upgrade",
+      "why": "kubeadm upgrades etcd and the control-plane static Pods.",
+      "commands": [
+        "sudo kubeadm upgrade apply v<target-version> -y",
+        "kubectl -n kube-system get pods -l tier=control-plane -o wide"
+      ],
+      "expect": "`SUCCESS! Your cluster was upgraded to v...`; control-plane Pods restarted with new images."
+    },
+    {
+      "title": "Upgrade kubelet and kubectl on that node",
+      "why": "Drain first so workloads move while the kubelet restarts.",
+      "commands": [
+        "kubectl drain <cp-node> --ignore-daemonsets --delete-emptydir-data",
+        "sudo apt-mark unhold kubelet kubectl && sudo apt-get install -y kubelet=<target-version> kubectl=<target-version> && sudo apt-mark hold kubelet kubectl",
+        "sudo systemctl daemon-reload && sudo systemctl restart kubelet",
+        "kubectl uncordon <cp-node>",
+        "kubectl get nodes"
+      ],
+      "expect": "The node shows the new VERSION and Ready."
+    },
+    {
+      "title": "Upgrade workers one at a time, then verify the whole cluster",
+      "why": "Repeat for each worker; never drain all at once.",
+      "commands": [
+        "# on each worker: kubectl drain <node> --ignore-daemonsets --delete-emptydir-data",
+        "# on the worker: apt-get install -y kubeadm=<v>; sudo kubeadm upgrade node; apt-get install -y kubelet=<v> kubectl=<v>; sudo systemctl restart kubelet",
+        "kubectl uncordon <node>",
+        "kubectl get nodes; kubectl get pods -A | grep -v Running | grep -v Completed"
+      ],
+      "expect": "All nodes on the new version and Ready, and no unexpected non-Running Pods."
+    }
+  ],
+  "interviewAnswer": "I upgrade one minor version at a time, control plane first and then workers one at a time, respecting version skew. Before starting I read the release notes, scan for removed APIs, check add-on compatibility, check PDBs and capacity and take an etcd snapshot. On the first control-plane node I upgrade kubeadm, run upgrade plan and upgrade apply, then drain, upgrade kubelet and kubectl, restart the kubelet and uncordon; further control-plane nodes use kubeadm upgrade node, and each worker is drained, upgraded and uncordoned in turn. After every node I verify versions, control-plane Pods and workload health, since kubeadm does not support downgrades.",
+  "commonMistakes": [
+    "Skipping a minor version.",
+    "Upgrading kubelets before the control plane.",
+    "Draining all workers at once and losing capacity.",
+    "Ignoring PDBs, so drains hang and people force them.",
+    "Not backing up etcd, leaving no recovery path because downgrades are unsupported."
+  ],
+  "followUps": [
+    "What is the supported version skew between kube-apiserver, kubelet, kube-proxy and kubectl?",
+    "How do managed Kubernetes services (EKS, GKE, AKS) handle control-plane and node upgrades differently?",
+    "How would you do a blue/green cluster upgrade instead of in place?",
+    "How do you verify add-ons (CNI, CoreDNS, kube-proxy) after the upgrade?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

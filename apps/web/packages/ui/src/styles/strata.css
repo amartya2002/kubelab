@@ -1,0 +1,974 @@
+/*
+ * Entropy UI tokens
+ * -------------
+ * Core tokens keep shadcn's variable names, so every shadcn component and any
+ * third-party shadcn registry keeps working. Entropy UI adds:
+ *
+ *   --brand / --brand-foreground   the accent (focus, selection, live dots, links)
+ *   --faint, --sunken, --active    quieter text and surface steps
+ *   --line-strong                  stronger hairline
+ *   --density                      row/control height multiplier ([data-density])
+ *   --border-width                 hairline (0.5px) or 1px
+ *   --success / --warning / --info status colors, with -foreground pairs
+ *   --level-*                      log level colors used by LogViewer
+ *
+ * `primary` is ink (a near-black on light themes, near-white on dark): solid
+ * buttons and selected states. The warm accent is `brand` and is used sparingly.
+ *
+ * Themes: paper (default light), graphite (default dark), forest, midnight.
+ * Set with <html data-theme="..."> and add the `dark` class for dark themes.
+ */
+:root, .theme-preview {
+  --radius: 0.375rem;
+  --density: 1;
+  /* Motion: every transition in the app picks from these, so the product moves in one voice.
+     fast = hover/press feedback, base = things appearing, slide = an indicator travelling between options. */
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+  --dur-slide: 260ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-slide: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+  /* Sizes the Base UI select (and other shadcn-style controls) read. */
+  --control-h: 32px;
+  --control-h-sm: 28px;
+  --text-control: 13px;
+  --text-caption: 12px;
+  --text-micro: 11px;
+  --text-body: 13px;
+  --font-scale: 1;
+  --border-width: 1px;
+
+  /* Paper */
+  --background: #fbfaf7;
+  --foreground: #1f2119;
+  --card: #ffffff;
+  --card-foreground: var(--foreground);
+  --popover: #ffffff;
+  --popover-foreground: var(--foreground);
+  --primary: #1f2119;
+  --primary-foreground: #fbfaf7;
+  --secondary: #f5f3ee;
+  --secondary-foreground: var(--foreground);
+  --muted: #f5f3ee;
+  --muted-foreground: #6a6d61;
+  --accent: #f3f1ea;
+  --accent-foreground: var(--foreground);
+  --destructive: #d64545;
+  --destructive-foreground: #ffffff;
+  --border: #e8e5dc;
+  --input: #d9d5c9;
+  --ring: #ed572b;
+
+  --brand: #ed572b;
+  --brand-foreground: #ffffff;
+  --faint: #8d9084;
+  --sunken: #f5f3ee;
+  --active: #ece9e0;
+  --line-strong: #d3cfc2;
+
+  --chrome: var(--background);
+  --surface-1: var(--background);
+  --surface-2: var(--card);
+  --surface-3: var(--sunken);
+
+  --success: #2f9e6b;
+  --success-foreground: #ffffff;
+  --warning: #c98a12;
+  --warning-foreground: #2a1d00;
+  --info: #3b6cf0;
+  --info-foreground: #ffffff;
+
+  --level-debug: #8d9084;
+  --level-info: #3b6cf0;
+  --level-warn: #b07a0e;
+  --level-error: #d64545;
+
+  --chart-1: #ed572b;
+  --chart-2: #3b6cf0;
+  --chart-3: #2f9e6b;
+  --chart-4: #c98a12;
+  --chart-5: #8b5cf6;
+  --bar: #c9c5b8;
+
+  /* Tinted containers for product visuals on the landing page */
+  --tint-peach: #f5dac8;
+  --tint-blue: #dde7eb;
+  --tint-green: #dce5d4;
+  --tint-lavender: #e5def0;
+  --tint-grid: rgb(63 73 50 / 0.07);
+
+  --sidebar: var(--sunken);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-border: var(--border);
+}
+
+/* Forest (light) */
+[data-theme="forest"] {
+  --background: #f7f9f5;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --foreground: #1b211a;
+  --primary: #1b211a;
+  --primary-foreground: #f7f9f5;
+  --secondary: #eef2ea;
+  --muted: #eef2ea;
+  --muted-foreground: #5f6a5c;
+  --accent: #eaefe5;
+  --border: #dde3d6;
+  --input: #cfd7c6;
+  --sunken: #eef2ea;
+  --active: #e0e8d9;
+  --line-strong: #c6cfbd;
+  --faint: #839080;
+  --bar: #c4cdbb;
+}
+
+/* Graphite (dark) */
+.dark {
+  --background: #0e0e0c;
+  --foreground: #ecebe5;
+  --card: #141412;
+  --popover: #181816;
+  --primary: #ecebe5;
+  --primary-foreground: #0e0e0c;
+  --secondary: #1b1b18;
+  --muted: #1b1b18;
+  --muted-foreground: #9a9b92;
+  --accent: #1b1b18;
+  --destructive: #d64545;
+  --destructive-foreground: #ffffff;
+  --border: #252521;
+  --input: #36362f;
+  --ring: #ff6a3d;
+
+  --brand: #ee5a2e;
+  --brand-foreground: #ffffff;
+  --faint: #76776e;
+  --sunken: #0b0b0a;
+  --active: #24241f;
+  --line-strong: #36362f;
+
+  --success: #25905f;
+  --success-foreground: #ffffff;
+  --warning: #b0700e;
+  --warning-foreground: #ffffff;
+  --info: #4a78f2;
+  --info-foreground: #ffffff;
+
+  --level-debug: #76776e;
+  --level-info: #6a93ff;
+  --level-warn: #e0a42b;
+  --level-error: #e5645a;
+
+  --chart-1: #ff6a3d;
+  --chart-2: #6a93ff;
+  --chart-3: #3dbb83;
+  --chart-4: #e0a42b;
+  --chart-5: #a78bfa;
+  --bar: #3a3a34;
+
+  --tint-peach: #3a2a20;
+  --tint-blue: #1f2b33;
+  --tint-green: #232c20;
+  --tint-lavender: #2a2536;
+  --tint-grid: rgb(255 255 255 / 0.05);
+}
+
+/* Midnight (dark, cool) */
+[data-theme="midnight"] {
+  --background: #0b0e14;
+  --foreground: #e6e9f0;
+  --card: #10141c;
+  --popover: #141926;
+  --primary: #e6e9f0;
+  --primary-foreground: #0b0e14;
+  --secondary: #151a24;
+  --muted: #151a24;
+  --muted-foreground: #8c94a6;
+  --accent: #151a24;
+  --border: #1d2230;
+  --input: #2c3447;
+  --sunken: #090b10;
+  --active: #1c2230;
+  --line-strong: #2c3447;
+  --faint: #6b7487;
+  --bar: #2c3447;
+}
+
+/* macos-dark */
+[data-theme="macos-dark"] {
+  --background: #000000;
+  --foreground: #f5f5f7;
+  --card: #1c1c1e;
+  --popover: #2c2c2e;
+  --primary: #f5f5f7;
+  --primary-foreground: #000000;
+  --secondary: #1c1c1e;
+  --muted: #1c1c1e;
+  --muted-foreground: #98989d;
+  --accent: #1c1c1e;
+  --border: #38383a;
+  --input: #48484a;
+  --sunken: #000000;
+  --active: #2c2c2e;
+  --line-strong: #48484a;
+  --faint: #6e6e73;
+  --bar: #48484a;
+  --tint-peach: #2d1f17;
+  --tint-blue: #0f1f2e;
+  --tint-green: #14241a;
+  --tint-lavender: #211a30;
+}
+
+/* darcula */
+[data-theme="darcula"] {
+  --background: #2b2b2b;
+  --foreground: #a9b7c6;
+  --card: #313335;
+  --popover: #3c3f41;
+  --primary: #a9b7c6;
+  --primary-foreground: #2b2b2b;
+  --secondary: #323435;
+  --muted: #323435;
+  --muted-foreground: #8a8f94;
+  --accent: #323435;
+  --border: #4b4b4b;
+  --input: #5a5a5a;
+  --sunken: #252525;
+  --active: #3c3f41;
+  --line-strong: #5a5a5a;
+  --faint: #6b6b6b;
+  --bar: #555555;
+  --tint-peach: #3b312b;
+  --tint-blue: #2a3640;
+  --tint-green: #2d3a2c;
+  --tint-lavender: #35304a;
+}
+
+/* nord */
+[data-theme="nord"] {
+  --background: #2e3440;
+  --foreground: #eceff4;
+  --card: #3b4252;
+  --popover: #434c5e;
+  --primary: #eceff4;
+  --primary-foreground: #2e3440;
+  --secondary: #3b4252;
+  --muted: #3b4252;
+  --muted-foreground: #a3adc2;
+  --accent: #3b4252;
+  --border: #434c5e;
+  --input: #4c566a;
+  --sunken: #272c36;
+  --active: #434c5e;
+  --line-strong: #4c566a;
+  --faint: #7b88a1;
+  --bar: #4c566a;
+  --tint-peach: #4a3f3d;
+  --tint-blue: #34465a;
+  --tint-green: #3a4a43;
+  --tint-lavender: #40425f;
+}
+
+/* dracula */
+[data-theme="dracula"] {
+  --background: #282a36;
+  --foreground: #f8f8f2;
+  --card: #2f3140;
+  --popover: #343746;
+  --primary: #f8f8f2;
+  --primary-foreground: #282a36;
+  --secondary: #343746;
+  --muted: #343746;
+  --muted-foreground: #a5a9c0;
+  --accent: #343746;
+  --border: #44475a;
+  --input: #565a72;
+  --sunken: #21222c;
+  --active: #3a3d4f;
+  --line-strong: #565a72;
+  --faint: #6272a4;
+  --bar: #565a72;
+  --tint-peach: #3b3030;
+  --tint-blue: #2a3a4a;
+  --tint-green: #2a3b33;
+  --tint-lavender: #3a3050;
+}
+
+/* tokyo-night */
+[data-theme="tokyo-night"] {
+  --background: #1a1b26;
+  --foreground: #c0caf5;
+  --card: #1f2335;
+  --popover: #24283b;
+  --primary: #c0caf5;
+  --primary-foreground: #1a1b26;
+  --secondary: #24283b;
+  --muted: #24283b;
+  --muted-foreground: #8089b3;
+  --accent: #24283b;
+  --border: #2f334d;
+  --input: #3b4261;
+  --sunken: #16161e;
+  --active: #292e42;
+  --line-strong: #3b4261;
+  --faint: #565f89;
+  --bar: #3b4261;
+  --tint-peach: #2f2a33;
+  --tint-blue: #1f2e45;
+  --tint-green: #1f3330;
+  --tint-lavender: #2a2848;
+}
+
+/* gruvbox */
+[data-theme="gruvbox"] {
+  --background: #282828;
+  --foreground: #ebdbb2;
+  --card: #32302f;
+  --popover: #3c3836;
+  --primary: #ebdbb2;
+  --primary-foreground: #282828;
+  --secondary: #32302f;
+  --muted: #32302f;
+  --muted-foreground: #a89984;
+  --accent: #32302f;
+  --border: #504945;
+  --input: #665c54;
+  --sunken: #1d2021;
+  --active: #3c3836;
+  --line-strong: #665c54;
+  --faint: #7c6f64;
+  --bar: #665c54;
+  --tint-peach: #3d3025;
+  --tint-blue: #2b3a3a;
+  --tint-green: #33392a;
+  --tint-lavender: #3a3040;
+}
+
+/* Terminal: dark neutral workspace with muted violet controls. */
+[data-theme="terminal"] {
+  --background: #303033;
+  --foreground: #d4d4d8;
+  --card: #27272a;
+  --popover: #1f1f22;
+  --primary: #e4e4e7;
+  --primary-foreground: #27272a;
+  --secondary: #3a3a3f;
+  --muted: #3a3a3f;
+  --muted-foreground: #a1a1aa;
+  --accent: #45454d;
+  --border: #4a4a52;
+  --input: #5a5a63;
+  --sunken: #242428;
+  --active: #3f3f46;
+  --line-strong: #62626c;
+  --faint: #a1a1aa;
+  --bar: #5a5a63;
+  --brand: #a78bfa;
+  --brand-foreground: #18181b;
+  --ring: #a78bfa;
+  --success: #86efac;
+  --warning: #fcd34d;
+  --info: #93c5fd;
+  --level-info: #93c5fd;
+  --level-warn: #fcd34d;
+  --level-error: #fca5a5;
+  --chart-1: #a78bfa;
+  --chart-2: #93c5fd;
+  --chart-3: #86efac;
+  --chart-4: #fcd34d;
+  --chart-5: #fca5a5;
+  --tint-peach: #403331;
+  --tint-blue: #303b4c;
+  --tint-green: #304033;
+  --tint-lavender: #3d354f;
+}
+
+/* White: a neutral, pure-white light theme (no warm tint) */
+[data-theme="white"] {
+  --background: #ffffff;
+  --foreground: #111111;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --primary: #111111;
+  --primary-foreground: #ffffff;
+  --secondary: #f6f6f6;
+  --muted: #f6f6f6;
+  --muted-foreground: #6b6b6b;
+  --accent: #f4f4f4;
+  --border: #e5e5e5;
+  --input: #d4d4d4;
+  --sunken: #f6f6f6;
+  --active: #efefef;
+  --line-strong: #d4d4d4;
+  --faint: #8a8a8a;
+  --bar: #d4d4d4;
+  --tint-peach: #fbe6da;
+  --tint-blue: #e3ecf7;
+  --tint-green: #e0f0e4;
+  --tint-lavender: #ebe5f7;
+}
+
+/* macos-light */
+[data-theme="macos-light"] {
+  --background: #f5f5f7;
+  --foreground: #1d1d1f;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --primary: #1d1d1f;
+  --primary-foreground: #f5f5f7;
+  --secondary: #ececf0;
+  --muted: #ececf0;
+  --muted-foreground: #6e6e73;
+  --accent: #ececf0;
+  --border: #d2d2d7;
+  --input: #c7c7cc;
+  --sunken: #ececf0;
+  --active: #e8e8ed;
+  --line-strong: #c7c7cc;
+  --faint: #8e8e93;
+  --bar: #c7c7cc;
+  --tint-peach: #fbe3d2;
+  --tint-blue: #dbe8f7;
+  --tint-green: #dcefdc;
+  --tint-lavender: #e6e0f5;
+}
+
+/* solarized-light */
+[data-theme="solarized-light"] {
+  --background: #fdf6e3;
+  --foreground: #073642;
+  --card: #fffaf0;
+  --popover: #fffaf0;
+  --primary: #073642;
+  --primary-foreground: #fdf6e3;
+  --secondary: #f5eed9;
+  --muted: #f5eed9;
+  --muted-foreground: #586e75;
+  --accent: #f5eed9;
+  --border: #eee8d5;
+  --input: #ddd6c1;
+  --sunken: #f5eed9;
+  --active: #eee8d5;
+  --line-strong: #ddd6c1;
+  --faint: #93a1a1;
+  --bar: #d3cbb4;
+  --tint-peach: #f8dcc0;
+  --tint-blue: #d9e7e4;
+  --tint-green: #e0e8c8;
+  --tint-lavender: #e4def0;
+}
+
+/* Border weight. `data-borders` styles the whole app except the sidebar; `data-sidebar-borders` styles the sidebar
+   alone. (The sidebar is excluded from the first so the two stay independent.) */
+html[data-borders="hairline"] :not(.sb-aside, .sb-aside *) { --border-width: 0.5px; }
+html[data-borders="strong"] :not(.sb-aside, .sb-aside *) { --border: var(--line-strong); }
+html[data-borders="none"] :not(.sb-aside, .sb-aside *) { --border: transparent; --input: transparent; }
+
+/* Density: components multiply their paddings and heights by --density */
+[data-density="compact"] { --density: 0.84; }
+[data-density="default"] { --density: 1; }
+[data-density="comfortable"] { --density: 1.14; }
+[data-density="spacious"] { --density: 1.22; }
+
+/* Reduced motion: the in-app setting (data-motion) and the operating-system preference both apply; the OS one is honoured even when the app setting is left on "full". */
+[data-motion="reduce"] *,
+[data-motion="reduce"] *::before,
+[data-motion="reduce"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Taps answer immediately (no double-tap-zoom wait) and show no grey flash; the press effect is lib/press-feedback.ts. */
+a, button, summary, label, [role="button"], [role="tab"], [role="menuitem"], [role="switch"], [role="checkbox"], [role="radio"], [role="option"] {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@custom-variant dark (&:is(.dark *));
+
+/* shadcn components size text with text-sm; this app's body size is 13px. */
+@theme {
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-faint: var(--faint);
+  --color-sunken: var(--sunken);
+  --color-active: var(--active);
+  --color-line-strong: var(--line-strong);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-surface-1: var(--surface-1);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-bar: var(--bar);
+  --color-level-debug: var(--level-debug);
+  --color-level-info: var(--level-info);
+  --color-level-warn: var(--level-warn);
+  --color-level-error: var(--level-error);
+
+  --radius-xs: max(calc(var(--radius) - 3px), 2px);
+  --radius-sm: max(calc(var(--radius) - 2px), 2px);
+  --radius-md: var(--radius);
+  --radius-lg: calc(var(--radius) + 3px);
+  --radius-xl: calc(var(--radius) + 6px);
+
+  --font-heading: var(--font-family-heading, var(--font-family-sans, "Geist", ui-sans-serif, system-ui, sans-serif));
+  --font-sans: var(--font-family-sans, "Geist", ui-sans-serif, system-ui, sans-serif);
+  --font-mono: var(--font-family-mono, ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+    border-width: 0;
+    border-style: solid;
+  }
+  html {
+    font-size: calc(16px * var(--font-scale));
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 0.875rem;
+    line-height: 1.5;
+    letter-spacing: -0.003em;
+  }
+  h1, h2, h3, h4 {
+    font-family: var(--font-heading);
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--brand) 22%, transparent);
+  }
+  kbd {
+    font-family: var(--font-mono);
+  }
+}
+
+@utility border-hair {
+  border-width: var(--border-width);
+}
+@utility border-hair-b {
+  border-bottom-width: var(--border-width);
+}
+@utility border-hair-t {
+  border-top-width: var(--border-width);
+}
+@utility border-hair-r {
+  border-right-width: var(--border-width);
+}
+@utility border-hair-l {
+  border-left-width: var(--border-width);
+}
+/* Dividers between a container's children that follow the Borders appearance setting (divide-y is always 1px). */
+@utility divide-hair {
+  & > :not(:last-child) {
+    border-bottom-width: var(--border-width);
+    border-bottom-style: solid;
+    border-bottom-color: var(--border);
+  }
+}
+@utility surface-shadow {
+  box-shadow: var(--surface-shadow, none);
+}
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}
+@utility scrollbar-none {
+  scrollbar-width: none;
+  &::-webkit-scrollbar { display: none; }
+}
+
+@utility scrollbar-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+@utility label-caps {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+/* ---- Docs sidebar variants -------------------------------------------------
+ * <html data-sidebar="clean|rail|pills|cards|floating|minimal"
+ *       data-sidebar-bg="default|soft|contrast"> and --sidebar-width.
+ * Rows are `.sb-item`; TanStack Router marks the current one `data-status="active"`. */
+.sb-rail {
+  width: var(--sidebar-width, 232px);
+}
+.sb-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  border-radius: var(--radius-md);
+  padding: calc(5px * var(--density)) 0.5rem;
+  color: var(--muted-foreground);
+  transition: background 0.1s, color 0.1s;
+}
+.sb-item:hover { background: var(--accent); color: var(--foreground); }
+.sb-item[data-status="active"] { background: var(--active); color: var(--foreground); font-weight: 500; }
+.sb-item[data-selection-item][data-status="active"] { background: transparent !important; }
+.sb-item[data-status="active"]::after {
+  content: ""; width: 5px; height: 5px; border-radius: 9999px; background: var(--brand);
+}
+html[data-sidebar="clean"] .sb-item[data-status="active"]::after { display: none; }
+
+.sb-item[data-thin] { justify-content: center; padding-inline: 0; gap: 0; }
+.sb-item[data-thin][data-status="active"]::after,.sb-item[data-thin][data-status="active"]::before { display: none !important; }
+html[data-sidebar="rail"] .sb-item[data-status="active"] { background: transparent; }
+html[data-sidebar="rail"] .sb-item[data-status="active"]::after { display: none; }
+html[data-sidebar="rail"] .sb-item[data-status="active"]::before {
+  content: ""; position: absolute; left: -0.5rem; top: 50%; height: 1.25rem; width: 2px;
+  transform: translateY(-50%); border-radius: 9999px; background: var(--brand);
+}
+
+html[data-sidebar="pills"] .sb-item { border-radius: 9999px; padding-inline: 0.75rem; }
+html[data-sidebar="pills"] .sb-item[data-status="active"] { background: var(--primary); color: var(--primary-foreground); }
+html[data-sidebar="pills"] .sb-item[data-status="active"]::after { display: none; }
+
+html[data-sidebar="cards"] .sb-item {
+  margin-bottom: 4px; padding: 7px 0.625rem; border: var(--border-width) solid var(--border); background: var(--card);
+}
+html[data-sidebar="cards"] .sb-item[data-status="active"] {
+  border-color: color-mix(in oklab, var(--brand) 55%, var(--border));
+  background: color-mix(in oklab, var(--brand) 7%, var(--card));
+}
+
+html[data-sidebar="floating"] .sb-panel {
+  margin: 0.75rem 0 0.75rem 0.75rem; border: var(--border-width) solid var(--border); border-radius: var(--radius-xl);
+  background: var(--card); box-shadow: 0 12px 32px -18px rgb(0 0 0 / 0.35);
+}
+html[data-sidebar="floating"] .sb-aside { border-right-width: 0; }
+
+html[data-sidebar="minimal"] .sb-item { background: transparent; padding-inline: 0.5rem; }
+html[data-sidebar="minimal"] .sb-item:hover { background: transparent; color: var(--foreground); }
+html[data-sidebar="minimal"] .sb-item[data-status="active"] { background: transparent; color: var(--brand); }
+html[data-sidebar="minimal"] .sb-item[data-status="active"]::after { display: none; }
+
+html[data-sidebar-bg="soft"] .sb-aside { background: var(--sunken); }
+html[data-sidebar-bg="contrast"] .sb-aside { background: var(--primary); color: var(--primary-foreground); --foreground: var(--primary-foreground); --muted-foreground: color-mix(in oklab, var(--primary-foreground) 70%, transparent); --accent: color-mix(in oklab, var(--primary-foreground) 12%, transparent); --active: color-mix(in oklab, var(--primary-foreground) 18%, transparent); --faint: color-mix(in oklab, var(--primary-foreground) 50%, transparent); --border: color-mix(in oklab, var(--primary-foreground) 20%, transparent); }
+
+/* ---- Landing: tinted containers with grid lines (after the marketing site) ---- */
+.tint {
+  position: relative;
+  overflow: hidden;
+  background: var(--tint, var(--tint-peach));
+}
+.tint::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background-image: linear-gradient(var(--tint-grid) 1px, transparent 1px), linear-gradient(90deg, var(--tint-grid) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+.tint > * { position: relative; }
+.tint-peach { --tint: var(--tint-peach); }
+.tint-blue { --tint: var(--tint-blue); }
+.tint-green { --tint: var(--tint-green); }
+.tint-lavender { --tint: var(--tint-lavender); }
+
+/* Sidebar-only border weight (independent of `data-borders`). Declared after the background rules so it can adapt them. */
+html[data-sidebar-borders="hairline"] .sb-aside { --border-width: 0.5px; }
+html[data-sidebar-borders="strong"] .sb-aside { --border: var(--line-strong); }
+html[data-sidebar-borders="none"] .sb-aside { --border: transparent; --input: transparent; }
+html[data-sidebar-bg="contrast"][data-sidebar-borders="strong"] .sb-aside { --border: color-mix(in oklab, var(--primary-foreground) 45%, transparent); }
+
+
+/* ── Sky look ─────────────────────────────────────────────────────────────────────────────────────────────
+ * Tokens: a cool neutral palette. The page is the white work surface; `--chrome` is the tinted frame around it.
+ * Structure: html[data-look="sky"] reshapes the shell (see shell/admin-shell.tsx: .shell-root, .shell-header,
+ * .sb-aside, .shell-panel). Classic has no rules here, so it renders exactly as before. */
+[data-theme="sky"] {
+  --background: #ffffff;
+  --foreground: #0f172a;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --primary: #0f172a;
+  --primary-foreground: #ffffff;
+  --secondary: #f1f5f9;
+  --muted: #f1f5f9;
+  --muted-foreground: #64748b;
+  --accent: #f1f5f9;
+  --border: #e2e8f0;
+  --input: #e2e8f0;
+  --sunken: #f8fafc;
+  --active: #e8ecf1;
+  --line-strong: #cbd5e1;
+  --faint: #94a3b8;
+  --bar: #cbd5e1;
+  --chrome: #f5f6f8;
+  --success: #059669;
+  --warning: #d97706;
+  --info: #0284c7;
+  --destructive: #e11d48;
+  --tint-peach: #fde8dc;
+  --tint-blue: #e0f2fe;
+  --tint-green: #d1fae5;
+  --tint-lavender: #ede9fe;
+}
+[data-theme="sky-dark"] {
+  --background: #111214;
+  --foreground: #f7f8f8;
+  --card: #1a1b1e;
+  --popover: #1a1b1e;
+  --primary: #f7f8f8;
+  --primary-foreground: #111214;
+  --secondary: #25262a;
+  --muted: #1c1d20;
+  --muted-foreground: #8a8f98;
+  --accent: #25262a;
+  --border: #26272b;
+  --input: #2e2f34;
+  --sunken: #1c1d20;
+  --active: #2a2b30;
+  --line-strong: #34363b;
+  --faint: #6b7078;
+  --bar: #34363b;
+  --chrome: #070708;
+  --tint-peach: #2d1f17;
+  --tint-blue: #0f1f2e;
+  --tint-green: #14241a;
+  --tint-lavender: #211a30;
+}
+
+html[data-look="sky"] .shell-root { position: relative; isolation: isolate; background: var(--chrome); }
+/* A faint sky: two soft light blobs behind the frame, light themes only. Pure CSS, no images. */
+html[data-look="sky"]:not(.dark) .shell-root::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(520px 240px at 4% -4%, rgb(255 255 255 / 0.95), transparent 70%),
+    radial-gradient(380px 180px at 92% 8%, rgb(186 230 253 / 0.45), transparent 70%);
+}
+html[data-look="sky"] .shell-header { background: transparent; border-bottom-width: 0; }
+html[data-look="sky"] .shell-root .sb-aside { background: transparent; border-right-width: 0; }
+html[data-look="sky"] .shell-panel { background: var(--background); border-top: var(--border-width) solid var(--border); }
+@media (min-width: 768px) {
+  html[data-look="sky"] .shell-panel { border-left: var(--border-width) solid var(--border); border-top-left-radius: 1rem; }
+}
+html[data-look="sky"] .shell-header [class*="bg-sunken"] { background: var(--background); }
+
+/* Things that exist only in the Sky look. Hidden everywhere else, so Classic is unchanged. */
+.sky-only { display: none; }
+html[data-look="sky"] .sky-only { display: block; }
+.sky-only-grid { display: none; }
+html[data-look="sky"] .sky-only-grid { display: grid; }
+html[data-look="sky"] .classic-only { display: none !important; }
+.metric-spark { display: none; }
+html[data-look="sky"] .metric-spark { display: block; }
+
+/* ── Noir look ────────────────────────────────────────────────────────────────────────────────────────────
+ * Tokens: neutral near-black (or warm white) with no tint. `--chrome` is the sidebar, `--background` the canvas.
+ * Structure and components: styles/noir.css, scoped to html[data-look="noir"]. */
+[data-theme="noir"] {
+  --background: #151515;
+  --foreground: #fafafa;
+  --card: #1c1c1c;
+  --popover: #1c1c1c;
+  --primary: #fafafa;
+  --primary-foreground: #171717;
+  --secondary: #222222;
+  --muted: #1f1f1f;
+  --muted-foreground: #a1a1a1;
+  --accent: #232323;
+  --border: #2a2a2a;
+  --input: #2e2e2e;
+  --sunken: #1a1a1a;
+  --active: #262626;
+  --line-strong: #3a3a3a;
+  --faint: #737373;
+  --bar: #3a3a3a;
+  --chrome: #0f0f0f;
+  --success: #22c55e;
+  --warning: #f59e0b;
+  --info: #3b82f6;
+  --destructive: #ef4444;
+  --tint-peach: #2a1c14;
+  --tint-blue: #141c2b;
+  --tint-green: #13231a;
+  --tint-lavender: #1f1a2e;
+}
+[data-theme="noir-light"] {
+  --background: #ffffff;
+  --foreground: #18181b;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --primary: #18181b;
+  --primary-foreground: #fafafa;
+  --secondary: #f4f4f5;
+  --muted: #f4f4f5;
+  --muted-foreground: #71717a;
+  --accent: #f4f4f5;
+  --border: #e4e4e7;
+  --input: #e4e4e7;
+  --sunken: #fafafa;
+  --active: #ececee;
+  --line-strong: #d4d4d8;
+  --faint: #a1a1aa;
+  --bar: #d4d4d8;
+  --chrome: #fafafa;
+  --success: #16a34a;
+  --warning: #d97706;
+  --info: #2563eb;
+  --destructive: #dc2626;
+  --tint-peach: #fdeee6;
+  --tint-blue: #e8effd;
+  --tint-green: #e3f6ea;
+  --tint-lavender: #efecfd;
+}
+
+/* Things that exist only in the Noir look. */
+.noir-only, .noir-only-flex { display: none; }
+html[data-look="noir"] .noir-only { display: block; }
+html[data-look="noir"] .noir-only-flex { display: flex; }
+/* Nav icons: Noir swaps in its own set and draws them lighter. */
+.ico-noir { display: none; }
+html[data-look="noir"] .ico-std { display: none; }
+html[data-look="noir"] .ico-noir { display: inline-block; }
+html[data-look="noir"] .sb-item svg, html[data-look="noir"] [cmdk-item] svg { stroke-width: 1.75; }
+html[data-look="noir"] .classic-only, html[data-look="noir"] .not-noir { display: none !important; }
+
+/* ── Harbor look ──────────────────────────────────────────────────────────────────────────────────────────
+ * Tokens: a light grey canvas with white cards (`--card`), navy text, a blurple accent. Components: styles/harbor.css.
+ * Harbor shows the Sky extras (stat strips, sidebar user and usage cards, breadcrumb) and hides Classic-only text. */
+[data-theme="harbor"] {
+  --background: #f6f8fa;
+  --foreground: #1a1f36;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --primary: #1a1f36;
+  --primary-foreground: #ffffff;
+  --secondary: #f1f3f6;
+  --muted: #f1f3f6;
+  --muted-foreground: #5c6577;
+  --accent: #eef1f5;
+  --border: #e3e8ee;
+  --input: #d5dbe1;
+  --sunken: #f6f8fa;
+  --active: #ebeef2;
+  --line-strong: #c9d1da;
+  --faint: #8792a2;
+  --bar: #c9d1da;
+  --chrome: #ffffff;
+  --success: #1b7a35;
+  --warning: #b35c00;
+  --info: #0b6bcb;
+  --destructive: #c62a2f;
+  --tint-peach: #fff1e6;
+  --tint-blue: #e8f1fd;
+  --tint-green: #e3f6e8;
+  --tint-lavender: #efeefe;
+}
+[data-theme="harbor-dark"] {
+  --background: #0e1117;
+  --foreground: #e6e8ee;
+  --card: #161a22;
+  --popover: #1b2029;
+  --primary: #e6e8ee;
+  --primary-foreground: #0e1117;
+  --secondary: #1f2430;
+  --muted: #1b2029;
+  --muted-foreground: #9aa3b2;
+  --accent: #222835;
+  --border: #262b36;
+  --input: #323847;
+  --sunken: #12161d;
+  --active: #262c38;
+  --line-strong: #3a4152;
+  --faint: #6e7687;
+  --bar: #3a4152;
+  --chrome: #12161d;
+  --success: #4cc26b;
+  --warning: #f0a33a;
+  --info: #5ea8ff;
+  --destructive: #ff6b6b;
+  --tint-peach: #2a1d14;
+  --tint-blue: #13203a;
+  --tint-green: #132a1b;
+  --tint-lavender: #201d3a;
+}
+html[data-look="harbor"] .sky-only { display: block; }
+html[data-look="noir"] .sky-only { display: block; }
+html[data-look="harbor"] .sky-only-grid { display: grid; }
+html[data-look="harbor"] .classic-only { display: none !important; }
+html[data-look="harbor"] .metric-spark { display: block; }
+
+/*
+ * Text on a solid colour is derived from the colour, so a theme can change a fill without its text going out of step:
+ * white on dark and mid fills, near-black on light ones (OKLab L above 0.80; the same rule as lib/contrast.ts).
+ * Declared last and on the html element, so it wins over any per-theme value above. Browsers without relative colour
+ * syntax keep the static values in the theme blocks.
+ */
+@supports (color: oklch(from red l c h)) {
+  :root, [data-theme], .dark, .theme-preview {
+    --primary-foreground: oklch(from var(--primary) clamp(0.17, (0.8 - l) * 1000, 1) 0 0);
+    --brand-foreground: oklch(from var(--brand) clamp(0.17, (0.8 - l) * 1000, 1) 0 0);
+    --destructive-foreground: oklch(from var(--destructive) clamp(0.17, (0.8 - l) * 1000, 1) 0 0);
+    --success-foreground: oklch(from var(--success) clamp(0.17, (0.8 - l) * 1000, 1) 0 0);
+    --warning-foreground: oklch(from var(--warning) clamp(0.17, (0.8 - l) * 1000, 1) 0 0);
+    --info-foreground: oklch(from var(--info) clamp(0.17, (0.8 - l) * 1000, 1) 0 0);
+  }
+}
+
+/* One quiet shadow for every floating layer in every look, so menus, selects and popovers read alike. */
+:root { --menu-shadow: 0 6px 16px -8px rgb(0 0 0 / 0.16), 0 0 0 0 transparent; --dialog-shadow: 0 16px 40px -16px rgb(0 0 0 / 0.22); }
+:root.dark, html.dark { --menu-shadow: 0 6px 16px -8px rgb(0 0 0 / 0.5); --dialog-shadow: 0 16px 40px -16px rgb(0 0 0 / 0.6); }
+/* A status icon that shows in every look (Noir shows it everywhere already). */
+.stage-ring.stage-ring-all { display: inline-grid; place-items: center; width: 1rem; height: 1rem; flex-shrink: 0; color: color-mix(in oklab, var(--chip) 85%, var(--foreground)); }
+.stage-ring.stage-ring-all svg { width: 0.9375rem; height: 0.9375rem; stroke-width: 2; }
+/* Shell extras (the breadcrumb): hidden in Classic, shown in Sky, Noir and Harbor. */
+.sky-only-flex { display: none; }
+html[data-look="sky"] .sky-only-flex, html[data-look="noir"] .sky-only-flex, html[data-look="harbor"] .sky-only-flex { display: flex; }

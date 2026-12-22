@@ -1,0 +1,193 @@
+{
+  "schemaVersion": "1.0.0",
+  "version": "1.0.0",
+  "type": "troubleshooting",
+  "collections": [
+    "http-errors-502-503-504",
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "networking",
+    "services",
+    "troubleshooting",
+    "503"
+  ],
+  "points": 100,
+  "id": "http-503-service-selector-mismatch",
+  "title": "Running Pods missing from a Service EndpointSlice",
+  "difficulty": "beginner",
+  "estimatedMinutes": 15,
+  "description": "A web Pod is healthy, but the Service has no endpoints. Find the label mismatch between the Service selector and Pod template, then restore traffic. Running status alone says nothing about whether a Service selects the Pod.",
+  "objectives": [
+    "Read Pod labels and Service selectors.",
+    "Use EndpointSlices to verify backend selection.",
+    "Make a minimal selector or label correction."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and kubectl access to the lab namespace."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"name\":\"http\",\"containerPort\":80}]}],\"terminationGracePeriodSeconds\":1}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"selector\":{\"app\":\"api\"},\"ports\":[{\"name\":\"http\",\"port\":80,\"targetPort\":80}]}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl get pods --show-labels",
+    "kubectl get svc web -o yaml",
+    "kubectl get endpointslices -l kubernetes.io/service-name=web -o yaml"
+  ],
+  "healthyStateChecks": [
+    "The web Deployment has one Available replica.",
+    "Service selector matches the Pod labels.",
+    "EndpointSlice contains the Pod address and port 80."
+  ],
+  "brokenStateVerification": [
+    "The Pod is Running and Ready.",
+    "Service selector is app=api but the Pod label is app=web.",
+    "EndpointSlice has no endpoints."
+  ],
+  "expectedSymptoms": [
+    "Requests to the Service have no backend; the exact client-facing status depends on the proxy or gateway.",
+    "EndpointSlice has no ready endpoint addresses."
+  ],
+  "hints": [
+    "Compare exact labels.",
+    "Same namespace.",
+    "Check slice."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Inspect Service selector and Pod labels.",
+      "Confirm the empty EndpointSlice.",
+      "Patch the selector to app=web and wait for EndpointSlice reconciliation.",
+      "Test Service DNS and HTTP from a temporary client Pod."
+    ],
+    "alternativeSolutions": [
+      "Change the Deployment Pod-template label to app=api if that label is the intended stable selector, ensuring selector immutability constraints are respected."
+    ],
+    "inefficientApproaches": [
+      "Restarting Pods whose readiness is already healthy.",
+      "Changing targetPort while the Service has no selected backends.",
+      "Editing CoreDNS configuration before checking Service endpoints."
+    ],
+    "rootCause": "The Service selector app=api matches no Pod. Kubernetes therefore publishes no endpoints, even though the web Pod is healthy."
+  },
+  "validation": {
+    "mode": "manual",
+    "checks": [
+      "EndpointSlice for Service web contains the web Pod address.",
+      "An in-namespace client can resolve web and receive an HTTP response."
+    ],
+    "automated": false
+  },
+  "cleanup": {
+    "mode": "delete-lab-session",
+    "instructions": "Delete the KubeLab lab session to remove the scenario namespace.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "contentStatus": "draft-unverified",
+  "solutions": [
+    "Efficient approach: Inspect Service selector and Pod labels. Confirm the empty EndpointSlice. Patch the selector to app=web and wait for EndpointSlice reconciliation. Test Service DNS and HTTP from a temporary client Pod.",
+    "Root cause: The Service selector app=api matches no Pod. Kubernetes therefore publishes no endpoints, even though the web Pod is healthy.",
+    "Alternative valid solutions: Change the Deployment Pod-template label to app=api if that label is the intended stable selector, ensuring selector immutability constraints are respected.",
+    "Inefficient approaches to avoid: Restarting Pods whose readiness is already healthy. Changing targetPort while the Service has no selected backends. Editing CoreDNS configuration before checking Service endpoints."
+  ],
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Services and Networking"
+  },
+  "reproductionSteps": [
+    "Create an isolated namespace: kubectl create namespace kl-question-lab",
+    "Save each setup manifest shown below into one file named scenario.yaml, separated by a line containing --- .",
+    "Apply the broken scenario: kubectl apply --namespace kl-question-lab --filename scenario.yaml",
+    "Wait for workloads: kubectl --namespace kl-question-lab get pods --watch",
+    "Run the verification commands below to confirm the stated failure before changing resources."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Inspect Service selector and Pod labels.\nConfirm the empty EndpointSlice.\nPatch the selector to app=web and wait for EndpointSlice reconciliation.\nTest Service DNS and HTTP from a temporary client Pod.",
+    "optimizedWhy": "Patching the selector restores routing immediately.",
+    "unoptimized": "Restarting Pods whose readiness is already healthy.\nChanging targetPort while the Service has no selected backends.\nEditing CoreDNS configuration before checking Service endpoints.",
+    "unoptimizedWhy": "Restarts never change a selector."
+  },
+  "deepDive": [
+    "A healthy Pod is invisible to a Service whose selector does not match its labels, so the EndpointSlice is empty and the load balancer/ingress returns 503. Compare labels precisely (key and value) in the Service's namespace.",
+    "Patch the Service selector (immediate), or adjust Pod template labels (rollout). Remember the Deployment selector is immutable.",
+    "Check endpoints after the fix and send a request."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Service selects app=web-app; Pod has app=web.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Service\nmetadata: {name: web}\nspec:\n  selector: {app: web-app}\n  ports: [{port: 80}]\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web",
+        "kubectl -n kl-lab get pods --show-labels"
+      ],
+      "expect": "No endpoints."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get svc web -o jsonpath='{.spec.selector}{\"\\n\"}'"
+      ],
+      "expect": "`app: web-app` vs `app=web`."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab patch svc web -p '{\"spec\":{\"selector\":{\"app\":\"web\"}}}'"
+      ],
+      "expect": "Selector fixed."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{.items[0].endpoints[0].addresses[0]}{\"\\n\"}'"
+      ],
+      "expect": "A Pod IP."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "The Service selector does not match the healthy Pod's labels. I compare them, patch the selector, and verify the EndpointSlice address and a request through the Service.",
+  "commonMistakes": [
+    "Restarting Pods.",
+    "Single-Pod relabeling.",
+    "Different namespace."
+  ],
+  "followUps": [
+    "Selectorless Services?",
+    "Label conventions?",
+    "Alert on empty endpoints?"
+  ]
+}

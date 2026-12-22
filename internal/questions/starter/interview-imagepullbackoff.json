@@ -1,0 +1,133 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-imagepullbackoff",
+  "version": "1.0.0",
+  "title": "How do you diagnose ImagePullBackOff without repeatedly restarting Pods?",
+  "type": "interview",
+  "difficulty": "beginner",
+  "description": "Inspect Pod events and the exact image reference, registry reachability, image pull Secret reference and namespace, credentials, certificate trust, rate limits, and node runtime logs. `ImagePullBackOff` indicates retries are delayed after an image pull failure. A typo, inaccessible private repository, or unsupported architecture can produce different evidence. Fix the reference or credentials and watch the next pull attempt.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "The first line of the pull error in `kubectl describe pod` events already names the cause.",
+    "Check the exact image string: registry host, repository, tag or digest, and architecture.",
+    "For private registries, the pull Secret must be in the Pod's namespace and referenced by the Pod or its ServiceAccount.",
+    "Test the pull from the node (`crictl pull`) to separate cluster configuration from registry or network problems."
+  ],
+  "solutions": [
+    "Correct the actual registry issue and verify the image can be pulled by the node identity; do not paste credentials into manifests or logs."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Troubleshooting"
+  },
+  "solutionAnalysis": {
+    "optimized": "Correct the actual registry issue and verify the image can be pulled by the node identity; do not paste credentials into manifests or logs.",
+    "optimizedWhy": "Reading the exact pull error and correcting the actual issue (reference, credential or network trust), then checking the next pull attempt, fixes the cause and proves the node can pull.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Restarting Pods or changing unrelated settings does not change the pull result, wastes retries and may expose credentials if they are pasted into manifests."
+  },
+  "deepDive": [
+    "`ErrImagePull` is the immediate failure of an image pull attempt; `ImagePullBackOff` is the state where the kubelet waits (10s, 20s, 40s ... up to 5 minutes) before retrying. The detailed message is in the Pod events, and the first lines tell you the cause: `manifest unknown` or `not found` (wrong tag or repository), `pull access denied` / `unauthorized` / `authentication required` (missing or wrong credentials), `no such host` or `i/o timeout` (DNS or network egress), `x509: certificate signed by unknown authority` (private registry CA not trusted by the node), `toomanyrequests` (registry rate limit, such as Docker Hub), and `no matching manifest for linux/arm64` (architecture mismatch).",
+    "Private registries need an image pull secret of type `kubernetes.io/dockerconfigjson` in the same namespace as the Pod, referenced via `imagePullSecrets` on the Pod or its ServiceAccount. A common mistake is creating the Secret in the wrong namespace, or giving the registry host a different name than the image reference (`ghcr.io` vs `docker.io`). On cloud clusters, nodes often authenticate to the provider's registry with node IAM roles (ECR, ACR, GAR), so a missing IAM permission looks like a plain unauthorized.",
+    "`imagePullPolicy` also matters. `IfNotPresent` is the default for tagged images, `Always` is the default for `:latest` or no tag. With `Always`, every container start requires the registry, so a registry outage breaks restarts of Pods that were previously fine. `Never` fails if the image is not preloaded on the node.",
+    "Do not restart the Pod repeatedly: each restart resets the backoff, hides the timeline, and does not change the cause. Fix the image reference or credential, then watch the next pull attempt. Test pulls from the node's point of view (`crictl pull` on the node) when the cluster network or registry trust is suspected."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce a wrong tag",
+      "why": "The simplest and most common cause.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab run badtag --image=nginx:this-tag-does-not-exist --restart=Never",
+        "sleep 20",
+        "kubectl -n kl-lab get pod badtag"
+      ],
+      "expect": "STATUS goes ErrImagePull then ImagePullBackOff."
+    },
+    {
+      "title": "Read the detailed event",
+      "why": "The event message distinguishes not found, unauthorized, DNS, TLS and rate limits.",
+      "commands": [
+        "kubectl -n kl-lab describe pod badtag | sed -n '/Events:/,$p'"
+      ],
+      "expect": "`Failed to pull image \"nginx:this-tag-does-not-exist\": ... manifest unknown` (or `not found`)."
+    },
+    {
+      "title": "Reproduce a private-registry authorization failure",
+      "why": "A syntactically valid image in a repository you cannot access gives a different message.",
+      "commands": [
+        "kubectl -n kl-lab run private --image=ghcr.io/kubelab-demo/does-not-exist-private:1 --restart=Never",
+        "sleep 20",
+        "kubectl -n kl-lab describe pod private | grep -E 'Failed|denied|unauthorized|not found' | head -3"
+      ],
+      "expect": "An `unauthorized`, `denied` or `not found` message. Registries often use 'not found' for private repos to avoid leaking their existence."
+    },
+    {
+      "title": "Create and attach an image pull secret correctly",
+      "why": "The Secret must be in the Pod's namespace and the registry host must match the image's host. Use placeholders for real credentials and never paste them into manifests or chat.",
+      "commands": [
+        "kubectl -n kl-lab create secret docker-registry regcred --docker-server=<registry-host> --docker-username=<user> --docker-password=\"$REGISTRY_TOKEN\"",
+        "kubectl -n kl-lab patch serviceaccount default -p '{\"imagePullSecrets\":[{\"name\":\"regcred\"}]}'"
+      ],
+      "expect": "The Secret exists and the default ServiceAccount references it, so every new Pod in the namespace can use it."
+    },
+    {
+      "title": "Fix the tag and watch the next attempt",
+      "why": "Replace the Pod after fixing the reference; Pods are immutable for the image on a bare Pod.",
+      "commands": [
+        "kubectl -n kl-lab delete pod badtag --wait=true",
+        "kubectl -n kl-lab run goodtag --image=nginx:1.27-alpine --restart=Never",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/goodtag --timeout=120s",
+        "kubectl -n kl-lab get pod goodtag"
+      ],
+      "expect": "Running 1/1."
+    },
+    {
+      "title": "Check from the node when cluster-level causes are suspected",
+      "why": "A pull on the node removes Kubernetes from the picture and proves registry reachability, DNS, TLS and credentials.",
+      "commands": [
+        "# kind/Podman example: podman exec <node> crictl pull nginx:1.27-alpine",
+        "# real node: sudo crictl pull <image>",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "A successful pull proves the node can reach the registry; a failure shows the underlying network or trust error."
+    }
+  ],
+  "interviewAnswer": "I read the Pod events for the pull error because it distinguishes causes: manifest not found means a wrong tag or repository, unauthorized means missing or wrong credentials or a secret in the wrong namespace, and no such host, timeout or x509 mean DNS, egress or CA trust problems, and toomanyrequests means rate limiting. I verify the exact image reference, the imagePullSecrets on the Pod or ServiceAccount, and node identity for cloud registries, and when needed test a pull directly on the node with crictl. I fix the reference or credentials and watch the next retry instead of restarting Pods repeatedly, and I never paste registry credentials into manifests or logs.",
+  "commonMistakes": [
+    "Deleting and recreating the Pod repeatedly, which resets the backoff and gives no new information.",
+    "Creating the pull Secret in a different namespace from the Pod.",
+    "Pasting registry passwords into manifests or CI logs instead of using Secrets and short-lived tokens.",
+    "Using the `latest` tag and being surprised that an outage in the registry breaks restarts.",
+    "Building an arm64-only image and scheduling it on amd64 nodes (or the reverse)."
+  ],
+  "followUps": [
+    "How does imagePullPolicy interact with tags and digests?",
+    "How do nodes authenticate to ECR, GCR/Artifact Registry or ACR without imagePullSecrets?",
+    "How do you mirror or cache images to avoid Docker Hub rate limits?",
+    "Why pin images by digest in production?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

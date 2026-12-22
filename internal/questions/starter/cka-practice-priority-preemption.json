@@ -1,0 +1,141 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "cka-practice-priority-preemption",
+  "version": "1.0.0",
+  "title": "Resolve a high-priority workload stuck Pending",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "A critical Pod cannot schedule because lower-priority Pods consume capacity.",
+  "collections": [
+    "cka"
+  ],
+  "tags": [
+    "kubernetes",
+    "cka",
+    "practice",
+    "workloads-scheduling"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl get pods -A --field-selector=status.phase=Pending; kubectl describe pod POD -n NS"
+  ],
+  "hints": [
+    "Read the FailedScheduling message and the Pod's `spec.priority` first.",
+    "Preemption only helps with resource shortage and only when the Pod has higher priority than its victims.",
+    "Create a PriorityClass and reference it with `priorityClassName`; non-preempting classes use `preemptionPolicy: Never`.",
+    "Restrict high priority classes with quotas or admission policy and consider adding capacity."
+  ],
+  "solutions": [
+    "Inspect scheduler events and resource requests, then use an approved PriorityClass only if preemption is intended and capacity is sufficient."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Inspect scheduler events and resource requests, then use an approved PriorityClass only if preemption is intended and capacity is sufficient.",
+    "optimizedWhy": "Understanding the constraint before assigning priority ensures preemption is used only where it helps, with explicit control over which workloads may evict others.",
+    "unoptimized": "Raising priority without checking requests or disruption can evict useful workloads and still leave the Pod unschedulable.",
+    "unoptimizedWhy": "Raising priority blindly causes needless evictions and does nothing for non-resource scheduling failures."
+  },
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "When a Pod cannot be scheduled, the scheduler may preempt: it looks for a node where evicting one or more lower-priority Pods would let the Pending Pod fit, picks the node with the least disruption, sets `status.nominatedNodeName` on the Pending Pod, deletes the victims gracefully, and schedules the Pod when resources free up. Priority comes from a `PriorityClass` (a cluster-scoped object with an integer `value`; Pods reference it with `priorityClassName`). Higher number wins; values above 1 billion are reserved for system classes (`system-cluster-critical`, `system-node-critical`). `preemptionPolicy: Never` makes a class non-preempting (it queues ahead of lower priorities but never evicts).",
+    "Diagnosis path for a critical Pod stuck Pending: `kubectl describe pod` shows `0/N nodes are available: ... Insufficient cpu/memory, ... Preemption is not helpful for scheduling` or `No preemption victims found`. Preemption only helps when evicting lower-priority Pods would make the Pod fit: it does not help for taints, node selectors, affinity or when the Pod has equal priority. Check the Pod's priority (`kubectl get pod -o jsonpath='{.spec.priority}'`), PriorityClasses, resource requests (preemption is based on requests), and PDBs (they are best-effort during preemption).",
+    "Use priority deliberately: it is a powerful control that lets a workload kill others. Restrict who may use high classes with ResourceQuota scoped by `priorityClassName` or admission policy. Setting a PriorityClass `globalDefault: true` changes the default for every new Pod, so avoid it unless intended. Alternatives when capacity is simply short: add nodes, reduce requests of lower-priority workloads, or use the cluster autoscaler."
+  ],
+  "walkthrough": [
+    {
+      "title": "Check capacity and existing priority classes",
+      "why": "Know what you can preempt.",
+      "commands": [
+        "kubectl get priorityclass",
+        "kubectl describe nodes | grep -A6 'Allocated resources' | head -20",
+        "kubectl get nodes -o custom-columns=NAME:.metadata.name,CPU:.status.allocatable.cpu,MEM:.status.allocatable.memory"
+      ],
+      "expect": "System classes only (plus any custom); allocatable CPU and memory per node."
+    },
+    {
+      "title": "Create two PriorityClasses and fill the cluster with low-priority Pods",
+      "why": "Use requests sized to your nodes; here each Pod asks for a large CPU share.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl apply -f - <<'EOF'\napiVersion: scheduling.k8s.io/v1\nkind: PriorityClass\nmetadata: {name: kl-low}\nvalue: 1000\ndescription: low priority batch\n---\napiVersion: scheduling.k8s.io/v1\nkind: PriorityClass\nmetadata: {name: kl-critical}\nvalue: 100000\ndescription: critical, may preempt kl-low\nEOF",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: filler}\nspec:\n  replicas: 12\n  selector: {matchLabels: {app: filler}}\n  template:\n    metadata: {labels: {app: filler}}\n    spec:\n      priorityClassName: kl-low\n      terminationGracePeriodSeconds: 1\n      containers:\n      - name: c\n        image: busybox:1.36\n        command: [sleep, '3600']\n        resources: {requests: {cpu: 500m, memory: 32Mi}}\nEOF",
+        "sleep 20",
+        "kubectl -n kl-lab get pods | awk '{print $3}' | sort | uniq -c"
+      ],
+      "expect": "Some filler Pods Running and some Pending: the cluster is full. Increase replicas if everything fits."
+    },
+    {
+      "title": "Create a critical Pod and see it Pending without priority",
+      "why": "A default-priority Pod does not preempt peers of equal priority.",
+      "commands": [
+        "kubectl -n kl-lab run normal --image=busybox:1.36 --restart=Never --overrides='{\"spec\":{\"terminationGracePeriodSeconds\":1,\"containers\":[{\"name\":\"c\",\"image\":\"busybox:1.36\",\"command\":[\"sleep\",\"3600\"],\"resources\":{\"requests\":{\"cpu\":\"1\"}}}]}}'",
+        "sleep 8",
+        "kubectl -n kl-lab describe pod normal | grep -A3 FailedScheduling"
+      ],
+      "expect": "Pending with `Insufficient cpu` and the preemption line explaining it found no victims (the filler has higher priority than priority 0)."
+    },
+    {
+      "title": "Use the critical PriorityClass and watch preemption",
+      "why": "The scheduler evicts enough low-priority Pods to fit it.",
+      "commands": [
+        "kubectl -n kl-lab delete pod normal --wait=true",
+        "kubectl -n kl-lab run critical --image=busybox:1.36 --restart=Never --overrides='{\"spec\":{\"priorityClassName\":\"kl-critical\",\"terminationGracePeriodSeconds\":1,\"containers\":[{\"name\":\"c\",\"image\":\"busybox:1.36\",\"command\":[\"sleep\",\"3600\"],\"resources\":{\"requests\":{\"cpu\":\"1\"}}}]}}'",
+        "sleep 15",
+        "kubectl -n kl-lab get pod critical -o jsonpath='{.status.phase} nominated={.status.nominatedNodeName}{\"\\n\"}'",
+        "kubectl -n kl-lab get events --sort-by=.lastTimestamp | grep -i -E 'preempt' | tail -5"
+      ],
+      "expect": "The critical Pod Running; `Preempted` events for filler Pods; the Deployment recreates them Pending."
+    },
+    {
+      "title": "Confirm what preemption cannot fix",
+      "why": "Constraints other than resources are not solved by priority.",
+      "commands": [
+        "kubectl -n kl-lab run cant --image=busybox:1.36 --restart=Never --overrides='{\"spec\":{\"priorityClassName\":\"kl-critical\",\"nodeSelector\":{\"nope\":\"nope\"},\"terminationGracePeriodSeconds\":1,\"containers\":[{\"name\":\"c\",\"image\":\"busybox:1.36\",\"command\":[\"sleep\",\"3600\"]}]}}'",
+        "sleep 5",
+        "kubectl -n kl-lab describe pod cant | grep -A2 FailedScheduling"
+      ],
+      "expect": "Pending with `didn't match Pod's node affinity/selector` and no preemption, regardless of priority."
+    },
+    {
+      "title": "Clean up the namespace and cluster-scoped classes",
+      "why": "PriorityClasses are cluster-scoped.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false",
+        "kubectl delete priorityclass kl-low kl-critical"
+      ],
+      "expect": "Everything removed."
+    }
+  ],
+  "interviewAnswer": "I describe the Pending Pod and read the scheduler message to see whether the constraint is resources, taints or affinity, since preemption only helps when evicting lower-priority Pods would make the Pod fit. If preemption is intended I assign an approved PriorityClass, whose value is higher than the victims', and the scheduler nominates a node, gracefully evicts the necessary lower-priority Pods and places the Pod. I also check requests, PDBs and capacity, restrict who may use high priorities with quotas or admission policy, avoid globalDefault surprises, and use more capacity or the autoscaler if the real problem is that the cluster is too small.",
+  "commonMistakes": [
+    "Giving everything high priority, which makes priority meaningless.",
+    "Expecting preemption to fix taints, selectors or affinity mismatches.",
+    "Using `globalDefault: true` and changing every new Pod's priority unintentionally.",
+    "Ignoring that victims are chosen by requests, not actual usage.",
+    "Letting teams use critical classes without restriction."
+  ],
+  "followUps": [
+    "How does preemption interact with PodDisruptionBudgets?",
+    "What are `system-cluster-critical` and `system-node-critical` used for?",
+    "How do cluster autoscaler and priority work together (overprovisioning with pause Pods)?",
+    "What does `nominatedNodeName` mean?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

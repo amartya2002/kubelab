@@ -1,0 +1,168 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-crashloop-bad-command",
+  "version": "1.0.0",
+  "title": "CrashLoopBackOff after a command override",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A Deployment uses the stock nginx image but its overridden command exits immediately. Repair the workload template and confirm the replacement Pod stays Ready.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "crashloop"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure from the included Kubernetes manifests.",
+    "Use API status, controller events, and kubectl output to find the failing dependency.",
+    "Apply a scoped repair and verify the healthy state."
+  ],
+  "prerequisites": [
+    "A disposable cluster with kubectl access and permission to create namespace-scoped workloads.",
+    "Some image-based cases require outbound registry access."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"command\":[\"/bin/sh\",\"-c\",\"exit 1\"],\"ports\":[{\"name\":\"http\",\"containerPort\":80}]}],\"terminationGracePeriodSeconds\":1}}}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl get pods -n kl-question-lab -w",
+    "kubectl describe pod -n kl-question-lab -l app=web",
+    "kubectl logs -n kl-question-lab deploy/web --previous"
+  ],
+  "expectedSymptoms": [
+    "The Pod restarts continuously and the previous container exits with code 1."
+  ],
+  "reproductionSteps": [
+    "Create an isolated namespace: `kubectl create namespace kl-question-lab`",
+    "Download the setup YAML from this question, then apply it: `kubectl apply --namespace kl-question-lab --filename trouble-crashloop-bad-command.yaml`",
+    "Observe the broken state with the investigation commands shown below.",
+    "Apply the optimized repair, then check the healthy-state conditions.",
+    "Remove the scenario: `kubectl delete namespace kl-question-lab`"
+  ],
+  "hints": [
+    "Use `logs --previous`.",
+    "Read exit code and reason in `lastState.terminated`.",
+    "Compare the template command with the image default."
+  ],
+  "solutions": [
+    "Remove the invalid command override with `kubectl patch deployment web -n kl-question-lab --type=json -p='[{\"op\":\"remove\",\"path\":\"/spec/template/spec/containers/0/command\"}]'`; verify `kubectl rollout status deployment/web -n kl-question-lab` and Ready Pods.",
+    "Root cause: A Deployment uses the stock nginx image but its overridden command exits immediately. Repair the workload template and confirm the replacement Pod stays Ready."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Remove the invalid command override with `kubectl patch deployment web -n kl-question-lab --type=json -p='[{\"op\":\"remove\",\"path\":\"/spec/template/spec/containers/0/command\"}]'`; verify `kubectl rollout status deployment/web -n kl-question-lab` and Ready Pods.",
+    "optimizedWhy": "Evidence-based fix of the template, confirmed by stable Running Pods.",
+    "unoptimized": "Delete the restarting Pod repeatedly without changing the Deployment template.",
+    "unoptimizedWhy": "Restarting Pods repeats the same exit."
+  },
+  "healthyStateChecks": [
+    "The owning workload reaches its intended Available/Complete state.",
+    "The resource-specific condition described in the scenario is cleared."
+  ],
+  "brokenStateVerification": [
+    "The Pod restarts continuously and the previous container exits with code 1."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get pods -n kl-question-lab -w",
+      "kubectl describe pod -n kl-question-lab -l app=web",
+      "kubectl logs -n kl-question-lab deploy/web --previous"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the disposable scenario namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Observability and Maintenance"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "`CrashLoopBackOff` means the container started, exited, and the kubelet is delaying restarts with exponential back-off (10s up to 5 minutes). It is a symptom, not a cause: the cause is in the exit code and logs of the last terminated container.",
+    "A command override replaces the image ENTRYPOINT/CMD. If it exits quickly (typo, `echo done`, a shell that finishes), the container terminates with exit 0 or non-zero and restarts forever under a Deployment (restartPolicy Always). Exit 127 means command not found, 126 not executable, 0 means the process simply finished.",
+    "Use `kubectl logs --previous` and `describe pod` (Last State, Exit Code, Reason) before changing anything. Fix the template; the Deployment rolls out replacements."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "nginx image with a command that exits immediately with code 3.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine -- sh -c 'echo starting; exit 3'"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 25",
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "`CrashLoopBackOff` with growing RESTARTS."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab logs deploy/web --previous",
+        "kubectl -n kl-lab get pod -l app=web -o jsonpath='{.items[0].status.containerStatuses[0].lastState.terminated}{\"\\n\"}'",
+        "kubectl -n kl-lab get deploy web -o jsonpath='{.spec.template.spec.containers[0].command}{\"\\n\"}'"
+      ],
+      "expect": "Log `starting`, exitCode 3, and the overriding command in the template."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab patch deployment web --type=json -p '[{\"op\":\"remove\",\"path\":\"/spec/template/spec/containers/0/command\"},{\"op\":\"remove\",\"path\":\"/spec/template/spec/containers/0/args\"}]' 2>/dev/null || kubectl -n kl-lab patch deployment web --type=json -p '[{\"op\":\"remove\",\"path\":\"/spec/template/spec/containers/0/command\"}]'",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s"
+      ],
+      "expect": "Rollout succeeds with the image's default command."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get pods",
+        "kubectl -n kl-lab exec deploy/web -- sh -c 'ps | grep -c nginx'"
+      ],
+      "expect": "Running 1/1, restarts 0, nginx processes present."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "CrashLoopBackOff is a restart back-off symptom. I read the previous container's logs and the terminated state's exit code, find the command override in the template, remove or correct it, and verify the replacement Pods stay Running with zero restarts.",
+  "commonMistakes": [
+    "Deleting Pods repeatedly.",
+    "Ignoring the exit code.",
+    "Editing the Pod instead of the Deployment template."
+  ],
+  "followUps": [
+    "What do exit codes 0, 126, 127, 137 mean?",
+    "How does the back-off timer reset?",
+    "How does `command` differ from `args`?"
+  ]
+}

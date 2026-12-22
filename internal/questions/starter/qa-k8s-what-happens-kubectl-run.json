@@ -1,0 +1,116 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-k8s-what-happens-kubectl-run",
+  "version": "1.1.0",
+  "title": "What happens, step by step, when you run `kubectl create deployment`?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Walk me through everything that happens between typing `kubectl create deployment web --image=nginx` and a container running on a node. Name each component and what it writes or watches.",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview"
+  ],
+  "tags": [
+    "architecture",
+    "control-plane",
+    "kubernetes"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Names API server, etcd, Deployment/ReplicaSet controllers, scheduler, kubelet, CRI/CNI, in order.",
+      "States that components communicate through the API server via watches, never directly.",
+      "Mentions authn, authz, admission before persistence."
+    ],
+    "inefficientApproaches": [
+      "'Kubernetes starts the container' with no components.",
+      "Saying the scheduler starts the Pod or the API server talks to the container runtime."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Names API server, etcd, Deployment/ReplicaSet controllers, scheduler, kubelet, CRI/CNI, in order.\nStates that components communicate through the API server via watches, never directly.\nMentions authn, authz, admission before persistence.",
+    "optimizedWhy": "kubectl sends a POST to the API server, which authenticates, authorizes (RBAC), runs admission, validates and stores the Deployment in etcd. The Deployment controller sees it and creates a ReplicaSet; the ReplicaSet controller creates Pod objects; the scheduler binds each Pod to a node; the kubelet on that node sees the binding, asks the container runtime (CRI) to pull the image and start the container through CNI for networking, and reports status back to the API server. Every step is a watch on the API server, there is no central orchestrator that calls others.",
+    "unoptimized": "'Kubernetes starts the container' with no components.\nSaying the scheduler starts the Pod or the API server talks to the container runtime.",
+    "unoptimizedWhy": "The scheduler only picks a node; only the kubelet starts containers. Missing the watch/level-triggered model shows memorised steps rather than understanding."
+  },
+  "solutions": [
+    "kubectl sends a POST to the API server, which authenticates, authorizes (RBAC), runs admission, validates and stores the Deployment in etcd. The Deployment controller sees it and creates a ReplicaSet; the ReplicaSet controller creates Pod objects; the scheduler binds each Pod to a node; the kubelet on that node sees the binding, asks the container runtime (CRI) to pull the image and start the container through CNI for networking, and reports status back to the API server. Every step is a watch on the API server, there is no central orchestrator that calls others."
+  ],
+  "interviewAnswer": "kubectl sends a POST to the API server, which authenticates, authorizes (RBAC), runs admission, validates and stores the Deployment in etcd. The Deployment controller sees it and creates a ReplicaSet; the ReplicaSet controller creates Pod objects; the scheduler binds each Pod to a node; the kubelet on that node sees the binding, asks the container runtime (CRI) to pull the image and start the container through CNI for networking, and reports status back to the API server. Every step is a watch on the API server, there is no central orchestrator that calls others.",
+  "deepDive": [
+    "The API server is the only component that talks to etcd. Everything else (controllers, scheduler, kubelets, kubectl) is a client of the API server and communicates through watches: 'tell me when objects of this kind change'. This level-triggered, eventually consistent design is why Kubernetes self-heals.",
+    "1. kubectl builds an HTTP request from your kubeconfig (server, credentials). 2. API server: authentication (certs/tokens/OIDC), authorization (RBAC), mutating admission (defaults, sidecar injection), schema validation, validating admission (quota, PSA, policy), then persists to etcd. 3. Deployment controller (inside kube-controller-manager) notices a Deployment without a matching ReplicaSet and creates one with a pod-template-hash label. 4. ReplicaSet controller creates the desired number of Pods (unscheduled: spec.nodeName empty). 5. kube-scheduler watches unscheduled Pods, filters nodes (resources, taints, affinity), scores them and writes a Binding. 6. kubelet watches Pods bound to its node, calls the CRI (containerd) to pull the image and create the sandbox, the CNI plugin to wire networking, then starts containers. 7. kubelet posts Pod status, the ReplicaSet/Deployment status roll up, and kubectl rollout status shows success.",
+    "kube-proxy (or the CNI's eBPF) is not involved in starting Pods; it programs Service routing once the Pod becomes Ready and the EndpointSlice is updated."
+  ],
+  "followUps": [
+    "Where is the Pod's node chosen and which field changes?",
+    "What happens if the scheduler is down? (Existing Pods keep running; new Pods stay Pending.)",
+    "What if etcd is unavailable? (API is read-degraded/unavailable; running workloads continue.)"
+  ],
+  "commonMistakes": [
+    "Believing controllers call each other directly.",
+    "Forgetting admission controllers can mutate or reject the request."
+  ],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Create the Deployment with verbose logging",
+      "why": "-v=6 prints the HTTP calls kubectl makes.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl create deployment web --image=nginx:1.27-alpine -n kl-lab -v=6 2>&1 | grep -E 'POST|GET' | head -5"
+      ],
+      "expect": "POST .../deployments 201 Created"
+    },
+    {
+      "title": "Watch the events in order",
+      "why": "Events are the audit trail of controllers.",
+      "commands": [
+        "kubectl get events -n kl-lab --sort-by=.metadata.creationTimestamp"
+      ],
+      "expect": "ScalingReplicaSet, SuccessfulCreate, Scheduled, Pulling, Pulled, Created, Started"
+    },
+    {
+      "title": "Follow the ownership chain",
+      "why": "ownerReferences link Deployment -> ReplicaSet -> Pod.",
+      "commands": [
+        "kubectl get pod -n kl-lab -l app=web -o jsonpath='{.items[0].metadata.ownerReferences[0].kind}'",
+        "kubectl get rs -n kl-lab -o jsonpath='{.items[0].metadata.ownerReferences[0].kind}'"
+      ],
+      "expect": "ReplicaSet then Deployment"
+    }
+  ],
+  "setupCommands": [
+    "kubectl create namespace kl-lab",
+    "kubectl create deployment web --image=nginx:1.27-alpine -n kl-lab -v=6 2>&1 | grep -E 'POST|GET' | head -5",
+    "kubectl get events -n kl-lab --sort-by=.metadata.creationTimestamp",
+    "kubectl get pod -n kl-lab -l app=web -o jsonpath='{.items[0].metadata.ownerReferences[0].kind}'",
+    "kubectl get rs -n kl-lab -o jsonpath='{.items[0].metadata.ownerReferences[0].kind}'"
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab   # skip if you already created it",
+    "Create the Deployment with verbose logging: `kubectl create namespace kl-lab`",
+    "Watch the events in order: `kubectl get events -n kl-lab --sort-by=.metadata.creationTimestamp`",
+    "Follow the ownership chain: `kubectl get pod -n kl-lab -l app=web -o jsonpath='{.items[0].metadata.ownerReferences[0].kind}'`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  },
+  "certificationDomains": {
+    "cka": "Cluster Architecture, Installation & Configuration"
+  }
+}

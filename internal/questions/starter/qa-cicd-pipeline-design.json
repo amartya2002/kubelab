@@ -1,0 +1,89 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-cicd-pipeline-design",
+  "version": "1.1.0",
+  "title": "Design a CI/CD pipeline for a microservice from commit to production",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Walk through the stages of a good CI/CD pipeline for a containerised service on Kubernetes. What runs on pull request, what on merge, and how do you promote and roll back?",
+  "collections": [
+    "devops-cicd",
+    "interview"
+  ],
+  "tags": [
+    "cicd",
+    "devops",
+    "pipeline"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Separates PR checks from release pipeline.",
+      "Build once and promote the same artifact.",
+      "Mentions security scanning, signing, progressive delivery and rollback.",
+      "Mentions DORA metrics."
+    ],
+    "inefficientApproaches": [
+      "Rebuilding the image for each environment.",
+      "Manual kubectl apply from laptops."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Separates PR checks from release pipeline.\nBuild once and promote the same artifact.\nMentions security scanning, signing, progressive delivery and rollback.\nMentions DORA metrics.",
+    "optimizedWhy": "Pull request: lint, unit tests, build image, scan (SAST, dependency, image, IaC), integration tests against ephemeral dependencies, preview environment. Merge to main: build once, tag immutably (git SHA), sign, generate SBOM, push to registry, deploy to dev automatically. Promotion: the same artifact moves dev -> staging -> prod via GitOps PR or approved pipeline job, with smoke tests, progressive delivery (canary/blue-green) and automated rollback on SLO burn. Keep pipelines as code, cache dependencies, run steps in parallel, and use short-lived OIDC credentials.",
+    "unoptimized": "Rebuilding the image for each environment.\nManual kubectl apply from laptops.",
+    "unoptimizedWhy": "The tested artifact is not what ships, and manual changes are unaudited."
+  },
+  "solutions": [
+    "Pull request: lint, unit tests, build image, scan (SAST, dependency, image, IaC), integration tests against ephemeral dependencies, preview environment. Merge to main: build once, tag immutably (git SHA), sign, generate SBOM, push to registry, deploy to dev automatically. Promotion: the same artifact moves dev -> staging -> prod via GitOps PR or approved pipeline job, with smoke tests, progressive delivery (canary/blue-green) and automated rollback on SLO burn. Keep pipelines as code, cache dependencies, run steps in parallel, and use short-lived OIDC credentials."
+  ],
+  "interviewAnswer": "Pull request: lint, unit tests, build image, scan (SAST, dependency, image, IaC), integration tests against ephemeral dependencies, preview environment. Merge to main: build once, tag immutably (git SHA), sign, generate SBOM, push to registry, deploy to dev automatically. Promotion: the same artifact moves dev -> staging -> prod via GitOps PR or approved pipeline job, with smoke tests, progressive delivery (canary/blue-green) and automated rollback on SLO burn. Keep pipelines as code, cache dependencies, run steps in parallel, and use short-lived OIDC credentials.",
+  "deepDive": [
+    "Build once, deploy many: never rebuild per environment; environment differences are configuration only (12-factor). Immutable tags (SHA/digest) make rollbacks a redeploy of an old digest.",
+    "Pipeline quality attributes: fast feedback (<10 min for PR), deterministic, observable (DORA metrics: deployment frequency, lead time, change failure rate, MTTR), secure (least-privilege tokens, pinned actions, no secrets in logs).",
+    "Rollback strategy: Helm/Argo revision rollback, kubectl rollout undo, feature flags to disable without redeploy, database migrations that are backward compatible (expand/contract)."
+  ],
+  "followUps": [
+    "Trunk-based vs gitflow?",
+    "How do you handle database migrations in a pipeline?",
+    "How do you stop a bad deploy automatically?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Write a minimal GitHub Actions workflow skeleton",
+      "why": "Shows the stage structure; no cluster needed.",
+      "commands": [
+        "mkdir -p /tmp/kl-ci/.github/workflows && cd /tmp/kl-ci",
+        "printf 'name: ci\\non: [pull_request]\\njobs:\\n  test:\\n    runs-on: ubuntu-latest\\n    steps:\\n      - uses: actions/checkout@v4\\n      - run: make test\\n  build:\\n    needs: test\\n    runs-on: ubuntu-latest\\n    steps:\\n      - uses: actions/checkout@v4\\n      - run: docker build -t app:${{ github.sha }} .\\n' > .github/workflows/ci.yaml",
+        "cat .github/workflows/ci.yaml"
+      ],
+      "expect": "test -> build chain"
+    }
+  ],
+  "setupCommands": [
+    "mkdir -p /tmp/kl-ci/.github/workflows && cd /tmp/kl-ci",
+    "printf 'name: ci\\non: [pull_request]\\njobs:\\n  test:\\n    runs-on: ubuntu-latest\\n    steps:\\n      - uses: actions/checkout@v4\\n      - run: make test\\n  build:\\n    needs: test\\n    runs-on: ubuntu-latest\\n    steps:\\n      - uses: actions/checkout@v4\\n      - run: docker build -t app:${{ github.sha }} .\\n' > .github/workflows/ci.yaml",
+    "cat .github/workflows/ci.yaml"
+  ],
+  "reproductionSteps": [
+    "Write a minimal GitHub Actions workflow skeleton: `mkdir -p /tmp/kl-ci/.github/workflows && cd /tmp/kl-ci`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "rm -rf /tmp/kl-ci"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  }
+}

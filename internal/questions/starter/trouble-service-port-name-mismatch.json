@@ -1,0 +1,172 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-service-port-name-mismatch",
+  "version": "1.0.0",
+  "title": "Service targetPort name does not exist on the Pod",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A Service uses named targetPort `web` but the selected container exposes only the named port `http`. Align the names.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "service"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure from the included Kubernetes manifests.",
+    "Use API status, controller events, and kubectl output to find the failing dependency.",
+    "Apply a scoped repair and verify the healthy state."
+  ],
+  "prerequisites": [
+    "A disposable cluster with kubectl access and permission to create namespace-scoped workloads.",
+    "Some image-based cases require outbound registry access."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"name\":\"http\",\"containerPort\":80}]}],\"terminationGracePeriodSeconds\":1}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"selector\":{\"app\":\"web\"},\"ports\":[{\"name\":\"http\",\"port\":80,\"targetPort\":\"web\"}]}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl get service web -n kl-question-lab -o yaml",
+    "kubectl get endpointslices -n kl-question-lab -l kubernetes.io/service-name=web -o yaml",
+    "kubectl get deployment web -n kl-question-lab -o yaml"
+  ],
+  "expectedSymptoms": [
+    "The Service selects the Pod, but its EndpointSlice omits a usable port."
+  ],
+  "reproductionSteps": [
+    "Create an isolated namespace: `kubectl create namespace kl-question-lab`",
+    "Download the setup YAML from this question, then apply it: `kubectl apply --namespace kl-question-lab --filename trouble-service-port-name-mismatch.yaml`",
+    "Observe the broken state with the investigation commands shown below.",
+    "Apply the optimized repair, then check the healthy-state conditions.",
+    "Remove the scenario: `kubectl delete namespace kl-question-lab`"
+  ],
+  "hints": [
+    "Compare names exactly.",
+    "Endpoints empty or port missing.",
+    "Fix Service or Pod names."
+  ],
+  "solutions": [
+    "Change the Service targetPort to `http` or to numeric port 80 using `kubectl patch service web -n kl-question-lab --type=json -p='[{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":\"http\"}]'`; verify EndpointSlice port 80.",
+    "Root cause: A Service uses named targetPort `web` but the selected container exposes only the named port `http`. Align the names."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Change the Service targetPort to `http` or to numeric port 80 using `kubectl patch service web -n kl-question-lab --type=json -p='[{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":\"http\"}]'`; verify EndpointSlice port 80.",
+    "optimizedWhy": "Aligned names keep the Service independent of port numbers.",
+    "unoptimized": "Change the container image or restart the Pod when the Service references a nonexistent named port.",
+    "unoptimizedWhy": "Guessing port numbers misses the actual naming mismatch."
+  },
+  "healthyStateChecks": [
+    "The owning workload reaches its intended Available/Complete state.",
+    "The resource-specific condition described in the scenario is cleared."
+  ],
+  "brokenStateVerification": [
+    "The Service selects the Pod, but its EndpointSlice omits a usable port."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get service web -n kl-question-lab -o yaml",
+      "kubectl get endpointslices -n kl-question-lab -l kubernetes.io/service-name=web -o yaml",
+      "kubectl get deployment web -n kl-question-lab -o yaml"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the disposable scenario namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Services and Networking"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A Service `targetPort` can be a name, resolved against each selected Pod's `containerPort` names. If the Service says `web` and the Pod names its port `http`, resolution fails for that Pod, so no endpoint is produced (or the port is missing) and the Service has no usable backends.",
+    "Compare Service `ports[].targetPort` with `containers[].ports[].name`; fix either side. Names allow port numbers to change without editing the Service, but the names must match exactly (max 15 chars).",
+    "EndpointSlice ports show what was resolved."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Service targets named port `web`; the Pod names it `http`.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  replicas: 1\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      containers: [{name: c, image: 'nginx:1.27-alpine', ports: [{name: http, containerPort: 80}]}]\nEOF",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Service\nmetadata: {name: web}\nspec:\n  selector: {app: web}\n  ports: [{port: 80, targetPort: web}]\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{.items[0].endpoints} {.items[0].ports}{\"\\n\"}'",
+        "kubectl -n kl-lab run c --image=busybox:1.36 --restart=Never --rm -i -- wget -qO- -T 3 http://web; echo rc=$?"
+      ],
+      "expect": "No endpoints and a failed request."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get svc web -o jsonpath='{.spec.ports}{\"\\n\"}'",
+        "kubectl -n kl-lab get pod -l app=web -o jsonpath='{.items[0].spec.containers[0].ports}{\"\\n\"}'"
+      ],
+      "expect": "targetPort `web` vs container port name `http`."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab patch svc web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":\"http\"}]'",
+        "sleep 5"
+      ],
+      "expect": "Names aligned."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{.items[0].ports}{\"\\n\"}'",
+        "kubectl -n kl-lab run c --image=busybox:1.36 --restart=Never --rm -i -- wget -qO- -T 3 http://web | head -2"
+      ],
+      "expect": "Port 80 resolved; response returned."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "The Service's named targetPort does not exist on the Pods. I compare it with the container port names, align the names on one side, and verify the EndpointSlice shows the resolved port and a request succeeds.",
+  "commonMistakes": [
+    "Using different names across workloads.",
+    "Changing numbers instead of names.",
+    "Ignoring the 15-character limit."
+  ],
+  "followUps": [
+    "Why use named ports?",
+    "Multi-port Services need names?",
+    "Port names and Istio protocol detection?"
+  ]
+}

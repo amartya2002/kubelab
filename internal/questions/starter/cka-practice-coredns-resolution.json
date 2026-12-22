@@ -1,0 +1,146 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "cka-practice-coredns-resolution",
+  "version": "1.0.0",
+  "title": "Trace cluster DNS failure",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "Pods cannot resolve service names, while direct Pod IP traffic works.",
+  "collections": [
+    "cka"
+  ],
+  "tags": [
+    "kubernetes",
+    "cka",
+    "practice",
+    "services-networking"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl -n kube-system get pods -l k8s-app=kube-dns; kubectl -n kube-system logs deploy/coredns"
+  ],
+  "hints": [
+    "Pod IP traffic works but names fail: this isolates DNS. Test `nslookup kubernetes.default` first.",
+    "Read the Pod's `/etc/resolv.conf`: nameserver should be the kube-dns ClusterIP; check `dnsPolicy`.",
+    "CoreDNS Pods Running, `kube-dns` endpoints present, logs without loop or upstream errors.",
+    "Check NetworkPolicies that block UDP and TCP 53 and the CoreDNS Corefile ConfigMap."
+  ],
+  "solutions": [
+    "Check the Pod resolv.conf, CoreDNS endpoints/logs, kube-dns Service and upstream reachability; test short and fully qualified service names."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Check the Pod resolv.conf, CoreDNS endpoints/logs, kube-dns Service and upstream reachability; test short and fully qualified service names.",
+    "optimizedWhy": "Walking from the client's resolv.conf to CoreDNS and then to the network path isolates the failing layer with evidence, so only that layer is changed.",
+    "unoptimized": "Changing the application Service selector cannot fix DNS when the DNS service itself has no endpoints.",
+    "unoptimizedWhy": "Restarting or reconfiguring CoreDNS blindly may not touch the real cause, such as a policy, a wrong name or a node DNS loop, and can break a working shared service."
+  },
+  "certificationDomains": {
+    "cka": "Services & Networking"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "Cluster DNS is CoreDNS running as a Deployment in `kube-system` behind the `kube-dns` Service (ClusterIP, usually the 10th address of the service CIDR). The kubelet writes each Pod's `/etc/resolv.conf` to point at that IP with `ndots:5` and search domains. CoreDNS is configured by the `coredns` ConfigMap (Corefile): the `kubernetes` plugin answers `cluster.local` names from the API (watching Services and EndpointSlices), `forward . /etc/resolv.conf` sends everything else to the node's upstream resolvers, `cache` caches answers, `loop` detects forwarding loops, and `ready`/`health` expose probes.",
+    "The scenario 'service names do not resolve but Pod IP traffic works' isolates DNS. Test in order: (1) from the failing Pod, `nslookup kubernetes.default` (always exists) and the FQDN of your Service; if `kubernetes.default` also fails, DNS in general is broken; if only your name fails, the name or namespace is wrong. (2) `cat /etc/resolv.conf` for the right nameserver (a Pod with `dnsPolicy: Default`, or `hostNetwork` without `ClusterFirstWithHostNet`, uses node DNS and will never resolve cluster names). (3) CoreDNS Pods Running and Ready, `kube-dns` Service has endpoints, logs free of `plugin/loop: Loop detected`, `i/o timeout` upstream or RBAC errors. (4) Network path: NetworkPolicy blocking UDP/TCP 53 egress, CNI problems preventing the Pod from reaching the CoreDNS Pod IP, kube-proxy not programming the `kube-dns` ClusterIP on that node.",
+    "Common root causes: CoreDNS Pods crash-looping because of a forwarding loop (node's resolv.conf points at 127.0.0.53, so CoreDNS forwards to itself; fix with `--resolv-conf /run/systemd/resolve/resolv.conf` on the kubelet or a `forward` to explicit upstreams), a broken Corefile edit, the Deployment scaled to 0, a NetworkPolicy default-deny egress without DNS, and `kube-dns` Service selector or ports changed. Fix the specific cause; restarting CoreDNS is only appropriate after a ConfigMap change (`kubectl -n kube-system rollout restart deploy/coredns`)."
+  ],
+  "walkthrough": [
+    {
+      "title": "Test from a client Pod",
+      "why": "Always test from the same environment as the failing workload.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab run dnstest --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/dnstest --timeout=60s",
+        "kubectl -n kl-lab exec dnstest -- nslookup kubernetes.default",
+        "kubectl -n kl-lab exec dnstest -- cat /etc/resolv.conf"
+      ],
+      "expect": "`kubernetes.default.svc.cluster.local` resolves to the API Service IP; resolv.conf shows the kube-dns IP."
+    },
+    {
+      "title": "Check CoreDNS health and its Service endpoints",
+      "why": "No endpoints on kube-dns means no resolver is reachable.",
+      "commands": [
+        "kubectl -n kube-system get deploy coredns",
+        "kubectl -n kube-system get pods -l k8s-app=kube-dns -o wide",
+        "kubectl -n kube-system get svc kube-dns",
+        "kubectl -n kube-system get endpointslices -l kubernetes.io/service-name=kube-dns",
+        "kubectl -n kube-system logs -l k8s-app=kube-dns --tail=20"
+      ],
+      "expect": "Two ready CoreDNS Pods, the Service ClusterIP matching the Pod's nameserver, endpoints present and quiet logs."
+    },
+    {
+      "title": "Reproduce an outage by scaling CoreDNS to zero (throwaway cluster only)",
+      "why": "Shows the exact symptom: Pod IP traffic works, names fail.",
+      "commands": [
+        "kubectl -n kube-system scale deployment coredns --replicas=0",
+        "sleep 5",
+        "kubectl -n kl-lab exec dnstest -- nslookup kubernetes.default; echo rc=$?",
+        "kubectl -n kl-lab exec dnstest -- ping -c1 -W2 $(kubectl -n kl-lab get pod dnstest -o jsonpath='{.status.podIP}')"
+      ],
+      "expect": "nslookup times out (`connection timed out; no servers could be reached`) while IP-level traffic works."
+    },
+    {
+      "title": "Restore and compare short, namespaced and fully qualified names",
+      "why": "Teaches the name forms that work.",
+      "commands": [
+        "kubectl -n kube-system scale deployment coredns --replicas=2",
+        "kubectl -n kube-system rollout status deployment/coredns --timeout=90s",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine",
+        "kubectl -n kl-lab expose deployment web --port=80",
+        "kubectl -n kl-lab exec dnstest -- nslookup web",
+        "kubectl -n kl-lab exec dnstest -- nslookup web.kl-lab",
+        "kubectl -n kl-lab exec dnstest -- nslookup web.kl-lab.svc.cluster.local"
+      ],
+      "expect": "All three resolve to the same ClusterIP from the same namespace; from another namespace only the last two do."
+    },
+    {
+      "title": "Read the Corefile and check for loops and upstreams",
+      "why": "Corefile mistakes and forwarding loops are the other major cause.",
+      "commands": [
+        "kubectl -n kube-system get configmap coredns -o jsonpath='{.data.Corefile}'",
+        "kubectl -n kube-system logs -l k8s-app=kube-dns | grep -i -E 'loop|timeout|refused|error' | head"
+      ],
+      "expect": "A Corefile with `kubernetes cluster.local`, `forward . /etc/resolv.conf`, `cache`, `loop`; no loop warnings."
+    },
+    {
+      "title": "Check policy and external resolution, then clean up",
+      "why": "Default-deny egress without DNS is a frequent self-inflicted cause.",
+      "commands": [
+        "kubectl -n kl-lab exec dnstest -- nslookup kubernetes.io",
+        "kubectl get networkpolicy -A",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "External names resolve through the upstream forwarder; any default-deny egress policy lists DNS to kube-system. Lab removed."
+    }
+  ],
+  "interviewAnswer": "I test from the failing Pod: nslookup kubernetes.default and the Service's fully qualified name, plus /etc/resolv.conf and dnsPolicy, because host-network or Default-policy Pods do not use cluster DNS. If general resolution fails, I check CoreDNS Pods, the kube-dns Service endpoints, logs for loops or upstream errors, the coredns ConfigMap, and whether a NetworkPolicy or CNI/kube-proxy problem stops the Pod reaching port 53. If only my name fails, I check the name and namespace. I fix the specific cause, such as restoring replicas, correcting the Corefile or forwarders, or allowing DNS egress, and restart CoreDNS only after config changes.",
+  "commonMistakes": [
+    "Restarting CoreDNS without reading logs or the Corefile.",
+    "Testing from the node rather than from a Pod.",
+    "Forgetting UDP and TCP 53 in egress policies.",
+    "Using a short Service name from another namespace.",
+    "Editing the Corefile and not restarting or checking for syntax errors."
+  ],
+  "followUps": [
+    "What causes `plugin/loop: Loop detected` and how do you fix it?",
+    "What do `ndots:5` and the search list do to query volume?",
+    "How does NodeLocal DNSCache change the path?",
+    "How do you add a custom upstream for a corporate domain in CoreDNS?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

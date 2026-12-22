@@ -1,0 +1,131 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-hpa-metrics",
+  "version": "1.0.0",
+  "title": "Why might an HPA show unknown metrics or fail to scale a Deployment?",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "HPA needs usable metrics and valid resource requests for utilization-based CPU or memory targets. Inspect HPA conditions and events, metrics API availability, target reference and selectors, Pod readiness, and requests. Resource utilization is calculated relative to requests; missing requests can make utilization undefined. Scaling also depends on stabilization windows, min/max replicas, and controller behavior.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes control-plane or workload behavior.",
+    "Name the evidence that distinguishes likely causes.",
+    "Choose a safe, scoped remediation and describe how to verify it."
+  ],
+  "hints": [
+    "`kubectl describe hpa` conditions and events name the reason (`FailedGetResourceMetric`, `missing request`).",
+    "Check that metrics-server works: `kubectl top pods` and `kubectl get apiservice v1beta1.metrics.k8s.io`.",
+    "CPU/memory utilization is relative to requests; every container in the Pod needs a request, sidecars included.",
+    "If replicas increase but Pods stay Pending, the problem is capacity or quota, not the HPA."
+  ],
+  "solutions": [
+    "Restore the metrics pipeline or make the target metric measurable, then verify observed metrics and scale events before changing thresholds."
+  ],
+  "contentStatus": "draft-unverified",
+  "solutionAnalysis": {
+    "optimized": "Restore the metrics pipeline or make the target metric measurable, then verify observed metrics and scale events before changing thresholds.",
+    "optimizedWhy": "Restoring the metrics pipeline and giving containers requests makes the signal measurable, and then thresholds can be tuned based on observed values and scale events.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Changing thresholds or min/max replicas without a measurable metric does nothing, since the HPA cannot compute a ratio without usage data and requests."
+  },
+  "deepDive": [
+    "The HorizontalPodAutoscaler (HPA) controller runs a loop (every 15 seconds by default) that reads metrics, computes `desiredReplicas = ceil(currentReplicas * currentMetric / targetMetric)`, and updates the scale subresource of a Deployment or StatefulSet. For CPU and memory it reads Pod metrics from the Metrics API served by metrics-server; custom and external metrics come from adapters (Prometheus adapter, KEDA).",
+    "Utilization targets (`type: Utilization`) are a percentage of the container's resource request. Without a request the percentage is undefined, and the HPA reports `FailedGetResourceMetric ... missing request for cpu` and `ScalingActive=False`. Every container in the Pod (sidecars included) must have the request for the metric used, otherwise the whole calculation fails. Use `AverageValue` targets if you want absolute numbers.",
+    "`<unknown>` in `kubectl get hpa` is the classic symptom. Causes in order of frequency: metrics-server missing or unhealthy (`kubectl top pods` fails, `kubectl get apiservice v1beta1.metrics.k8s.io` shows not Available), missing requests, `scaleTargetRef` pointing at the wrong name or kind, Pods not Ready yet (the HPA ignores Pods in startup for CPU), or no Pods at all.",
+    "Scaling decisions are also limited by `minReplicas`, `maxReplicas`, a 10% tolerance, `behavior` policies (rate limits) and stabilization windows (scale down waits 300s by default). Quota and node capacity can also prevent new Pods from running, which looks like 'HPA does not scale' while the replicas count does increase but Pods are Pending."
+  ],
+  "walkthrough": [
+    {
+      "title": "Check the metrics pipeline first",
+      "why": "Without the Metrics API, resource-based HPAs cannot work.",
+      "commands": [
+        "kubectl get apiservice v1beta1.metrics.k8s.io",
+        "kubectl top nodes",
+        "kubectl -n kube-system get deploy metrics-server"
+      ],
+      "expect": "AVAILABLE True and CPU numbers. If the command fails, install or fix metrics-server first (on kind it often needs `--kubelet-insecure-tls`)."
+    },
+    {
+      "title": "Create a Deployment without CPU requests and an HPA",
+      "why": "This reproduces the typical `<unknown>` target.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment busy --image=registry.k8s.io/hpa-example --port=80",
+        "kubectl -n kl-lab autoscale deployment busy --cpu-percent=50 --min=1 --max=4",
+        "sleep 45",
+        "kubectl -n kl-lab get hpa busy"
+      ],
+      "expect": "TARGETS shows `<unknown>/50%`."
+    },
+    {
+      "title": "Read the HPA conditions",
+      "why": "Conditions give the exact reason, which is more reliable than guessing.",
+      "commands": [
+        "kubectl -n kl-lab describe hpa busy | sed -n '/Conditions/,/Events/p'",
+        "kubectl -n kl-lab describe hpa busy | grep -i -E 'FailedGetResourceMetric|missing request'"
+      ],
+      "expect": "`ScalingActive False FailedGetResourceMetric ... missing request for cpu in container ...`."
+    },
+    {
+      "title": "Add the request and wait for a measurement",
+      "why": "Utilization is relative to the request.",
+      "commands": [
+        "kubectl -n kl-lab set resources deployment busy --requests=cpu=100m,memory=64Mi --limits=cpu=500m,memory=128Mi",
+        "kubectl -n kl-lab rollout status deployment/busy --timeout=90s",
+        "sleep 60",
+        "kubectl -n kl-lab get hpa busy"
+      ],
+      "expect": "TARGETS shows a number such as `1%/50%`."
+    },
+    {
+      "title": "Generate load and watch it scale",
+      "why": "Proves the loop works end to end.",
+      "commands": [
+        "kubectl -n kl-lab run load --image=busybox:1.36 --restart=Never -- sh -c 'while true; do wget -q -O- http://busy >/dev/null; done'",
+        "kubectl -n kl-lab expose deployment busy --port=80",
+        "kubectl -n kl-lab get hpa busy -w   # Ctrl-C after replicas grow"
+      ],
+      "expect": "CPU utilization rises above 50% and REPLICAS grows toward 4."
+    },
+    {
+      "title": "Stop the load and clean up",
+      "why": "Scale-down is slow by design (5 minute stabilization window), so do not wait for it.",
+      "commands": [
+        "kubectl -n kl-lab delete pod load --wait=false",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "The namespace and HPA are removed."
+    }
+  ],
+  "interviewAnswer": "I check HPA conditions and events first because they name the reason, then the metrics pipeline: the metrics.k8s.io APIService must be Available and kubectl top must work. For CPU or memory utilization targets every container needs a resource request, since utilization is a percentage of the request; a missing request gives <unknown> and FailedGetResourceMetric. I also verify the scaleTargetRef, that Pods are Ready, min and max replicas, behavior and stabilization windows, and whether new Pods can actually schedule given quota and capacity. Only after metrics are measurable do I tune thresholds.",
+  "commonMistakes": [
+    "Lowering the target percentage when the real problem is missing metrics or requests.",
+    "Forgetting requests on a sidecar container, which breaks utilization calculations for the Pod.",
+    "Pointing scaleTargetRef at the wrong object kind or name.",
+    "Expecting immediate scale-down; the default stabilization window is 5 minutes.",
+    "Running an HPA and a fixed `replicas` in the Deployment manifest applied by GitOps, so they fight each other."
+  ],
+  "followUps": [
+    "How does the HPA calculate desired replicas and what is the 10% tolerance?",
+    "When would you use KEDA or custom metrics instead of CPU?",
+    "How do VPA and HPA interact, and why is using both on CPU a problem?",
+    "How do `behavior` policies change scale-up and scale-down speed?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

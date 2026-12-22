@@ -1,0 +1,150 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-node-affinity-typo",
+  "version": "1.1.0",
+  "title": "Pending: required nodeAffinity expression has a typo",
+  "type": "troubleshooting",
+  "difficulty": "beginner",
+  "description": "A required node affinity rule demands kubernetes.io/os in (linus). Nothing matches, so the Pod stays Pending.",
+  "collections": [
+    "cka",
+    "ckad",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "kubernetes",
+    "nodeaffinity",
+    "scheduling"
+  ],
+  "estimatedMinutes": 20,
+  "points": 50,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"batch\",\"labels\":{\"app\":\"batch\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"batch\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"batch\"}},\"spec\":{\"containers\":[{\"name\":\"batch\",\"image\":\"nginx:1.27-alpine\"}],\"terminationGracePeriodSeconds\":1,\"affinity\":{\"nodeAffinity\":{\"requiredDuringSchedulingIgnoredDuringExecution\":{\"nodeSelectorTerms\":[{\"matchExpressions\":[{\"key\":\"kubernetes.io/os\",\"operator\":\"In\",\"values\":[\"linus\"]}]}]}}}}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "Pod Pending.",
+    "Event: 0/1 nodes are available: 1 node(s) didn't match Pod's node affinity/selector."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~8s, then confirm the broken state: `kubectl describe pod -l app=batch`"
+  ],
+  "setupCommands": [
+    "kubectl describe pod -l app=batch | grep -i 'affinity'",
+    "kubectl get deploy batch -o jsonpath='{.spec.template.spec.affinity.nodeAffinity}'",
+    "kubectl get nodes -L kubernetes.io/os",
+    "kubectl patch deployment batch --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/affinity/nodeAffinity/requiredDuringSchedulingIgnoredDuringExecution/nodeSelectorTerms/0/matchExpressions/0/values/0\",\"value\":\"linux\"}]'"
+  ],
+  "walkthrough": [
+    {
+      "title": "Event and rule",
+      "why": "Find the expression that cannot match.",
+      "commands": [
+        "kubectl describe pod -l app=batch | grep -i 'affinity'",
+        "kubectl get deploy batch -o jsonpath='{.spec.template.spec.affinity.nodeAffinity}'"
+      ],
+      "expect": "values: [linus]"
+    },
+    {
+      "title": "Compare with real labels",
+      "why": "Node labels are facts you can read.",
+      "commands": [
+        "kubectl get nodes -L kubernetes.io/os"
+      ],
+      "expect": "linux"
+    },
+    {
+      "title": "Fix the value",
+      "why": "Correct the value in the template; operators In/NotIn/Exists/DoesNotExist/Gt/Lt are available.",
+      "commands": [
+        "kubectl patch deployment batch --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/affinity/nodeAffinity/requiredDuringSchedulingIgnoredDuringExecution/nodeSelectorTerms/0/matchExpressions/0/values/0\",\"value\":\"linux\"}]'"
+      ],
+      "expect": "deployment.apps/batch patched"
+    },
+    {
+      "title": "Hard vs soft",
+      "why": "requiredDuringScheduling... is mandatory; preferredDuringScheduling... only influences scoring.",
+      "commands": [],
+      "expect": ""
+    }
+  ],
+  "hints": [
+    "Multiple matchExpressions in one term are ANDed; multiple terms are ORed."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Compare the affinity expression with kubectl get nodes --show-labels and correct it."
+    ],
+    "inefficientApproaches": [
+      "Switch to preferred just to make it schedule without understanding the typo."
+    ],
+    "rootCause": "matchExpressions requires the OS label value 'linus' (typo) so no node qualifies."
+  },
+  "solutionAnalysis": {
+    "optimized": "Compare the affinity expression with kubectl get nodes --show-labels and correct it.",
+    "optimizedWhy": "Affinity expressions are exact matches on real labels.",
+    "unoptimized": "Switch to preferred just to make it schedule without understanding the typo.",
+    "unoptimizedWhy": "Hides the misconfiguration and may place Pods on wrong nodes."
+  },
+  "solutions": [
+    "Root cause: matchExpressions requires the OS label value 'linus' (typo) so no node qualifies.",
+    "Correct approach: Compare the affinity expression with kubectl get nodes --show-labels and correct it."
+  ],
+  "fixCommands": [
+    "kubectl patch deployment batch --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/affinity/nodeAffinity/requiredDuringSchedulingIgnoredDuringExecution/nodeSelectorTerms/0/matchExpressions/0/values/0\",\"value\":\"linux\"}]'"
+  ],
+  "verifyCommands": [
+    "kubectl rollout status deployment/batch"
+  ],
+  "interviewAnswer": "requiredDuringSchedulingIgnoredDuringExecution node affinity is a hard filter built from matchExpressions; typos produce Pending Pods. I diff the rule against node labels.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl rollout status deployment/batch --timeout=90s   # expect: successfully rolled out"
+  ],
+  "brokenStateVerification": [
+    "kubectl describe pod -l app=batch   # expect: node affinity"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl rollout status deployment/batch --timeout=90s"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 8,
+    "broken": {
+      "command": "kubectl describe pod -l app=batch",
+      "contains": "node affinity"
+    },
+    "fixed": {
+      "command": "kubectl rollout status deployment/batch --timeout=90s",
+      "contains": "successfully rolled out"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling"
+  }
+}

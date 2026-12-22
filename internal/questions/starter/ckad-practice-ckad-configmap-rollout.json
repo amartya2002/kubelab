@@ -1,0 +1,145 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "ckad-practice-ckad-configmap-rollout",
+  "version": "1.0.0",
+  "title": "Roll Pods after a ConfigMap change",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "An application reads configuration from a ConfigMap at startup and does not reload changes from mounted files.",
+  "collections": [
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "ckad",
+    "practice",
+    "application-environment-configuration-and-security"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl get configmap app-config -n app -o yaml; kubectl rollout history deploy/app -n app"
+  ],
+  "hints": [
+    "Env vars and `subPath` mounts never update in running containers; whole-volume mounts update after a delay but the app must reread.",
+    "`kubectl rollout restart deployment/app` makes new Pods read the new configuration.",
+    "Declaratively, change the Pod template: checksum annotation or a hashed ConfigMap name.",
+    "Verify with `exec ... env` or `cat`, `rollout status` and `rollout history`."
+  ],
+  "solutions": [
+    "Update the ConfigMap and trigger a controlled Deployment rollout, or use a checksum annotation in the pod template to make config changes roll automatically."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Update the ConfigMap and trigger a controlled Deployment rollout, or use a checksum annotation in the pod template to make config changes roll automatically.",
+    "optimizedWhy": "Tying config changes to a Pod template change gives a controlled rollout, health checking and a rollback path.",
+    "unoptimized": "Editing the ConfigMap alone does not guarantee an application reload or a new rollout.",
+    "unoptimizedWhy": "Hoping the app picks up edits, or killing Pods ad hoc, gives no availability control, no history and no rollback."
+  },
+  "certificationDomains": {
+    "ckad": "Application Environment, Configuration and Security"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "ConfigMaps consumed as environment variables are read once when the container starts, and a ConfigMap mounted as a volume is updated in the Pod after a delay (kubelet sync, typically up to a minute) but only for non-`subPath` mounts. Many applications read their configuration only at startup, so even an updated file changes nothing until the process restarts. Pods are not restarted when a ConfigMap changes, and the Deployment controller does not watch ConfigMaps.",
+    "The standard fix is to trigger a rollout so new Pods read the new configuration: `kubectl rollout restart deployment/app` (adds a `kubectl.kubernetes.io/restartedAt` annotation to the Pod template, which changes the template hash). The declarative equivalent, used by Helm and Kustomize, is to put a hash of the ConfigMap content in a Pod template annotation (`checksum/config`) or to give the ConfigMap an immutable, versioned name (`app-config-v2`, Kustomize `configMapGenerator` adds a content hash suffix) and update the reference. A rollout also gives a rollback point: `kubectl rollout undo` returns to the previous config together with the previous Pod template.",
+    "Verification: confirm the running Pods see the new value (`kubectl exec ... env` or `cat` the mounted file), watch `kubectl rollout status`, and check `kubectl rollout history`. Consider `immutable: true` ConfigMaps for safety and API server load, and configuration reloaders (such as Reloader or an app-level file watcher) only when a restart is unacceptable."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a ConfigMap and a Deployment that reads it as env",
+      "why": "Environment values are fixed at container start.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create configmap app-config --from-literal=GREETING=hello",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: app}\nspec:\n  replicas: 2\n  selector: {matchLabels: {app: app}}\n  template:\n    metadata: {labels: {app: app}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      containers:\n      - name: c\n        image: busybox:1.36\n        command: [sh, -c, 'while true; do echo $GREETING; sleep 5; done']\n        envFrom: [{configMapRef: {name: app-config}}]\nEOF",
+        "kubectl -n kl-lab rollout status deployment/app --timeout=90s",
+        "kubectl -n kl-lab logs deploy/app --tail=1"
+      ],
+      "expect": "`hello`."
+    },
+    {
+      "title": "Change the ConfigMap and observe that nothing changes",
+      "why": "The Pods do not restart.",
+      "commands": [
+        "kubectl -n kl-lab patch configmap app-config -p '{\"data\":{\"GREETING\":\"hola\"}}'",
+        "sleep 10",
+        "kubectl -n kl-lab logs deploy/app --tail=1",
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "Still `hello`, same Pods and ages."
+    },
+    {
+      "title": "Roll the Deployment",
+      "why": "A new Pod template makes new Pods read the new value.",
+      "commands": [
+        "kubectl -n kl-lab rollout restart deployment/app",
+        "kubectl -n kl-lab rollout status deployment/app --timeout=120s",
+        "kubectl -n kl-lab logs deploy/app --tail=1",
+        "kubectl -n kl-lab rollout history deployment/app"
+      ],
+      "expect": "`hola`; two revisions in history."
+    },
+    {
+      "title": "Make config changes trigger rollouts automatically with a checksum annotation",
+      "why": "This is what Helm charts do.",
+      "commands": [
+        "SUM=$(kubectl -n kl-lab get configmap app-config -o jsonpath='{.data}' | sha256sum | cut -c1-12)",
+        "kubectl -n kl-lab patch deployment app -p \"{\\\"spec\\\":{\\\"template\\\":{\\\"metadata\\\":{\\\"annotations\\\":{\\\"checksum/config\\\":\\\"$SUM\\\"}}}}}\"",
+        "kubectl -n kl-lab rollout status deployment/app --timeout=120s",
+        "kubectl -n kl-lab get deployment app -o jsonpath='{.spec.template.metadata.annotations}{\"\\n\"}'"
+      ],
+      "expect": "A `checksum/config` annotation; any change to the data changes the hash and therefore the template."
+    },
+    {
+      "title": "Use a mounted file to see the delayed update (and its limits)",
+      "why": "Volume updates arrive without a restart but apps must reread files.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: filewatch}\nspec:\n  terminationGracePeriodSeconds: 1\n  volumes: [{name: cfg, configMap: {name: app-config}}]\n  containers: [{name: c, image: 'busybox:1.36', command: [sh, -c, 'while true; do cat /cfg/GREETING; echo; sleep 5; done'], volumeMounts: [{name: cfg, mountPath: /cfg}]}]\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/filewatch --timeout=60s",
+        "kubectl -n kl-lab patch configmap app-config -p '{\"data\":{\"GREETING\":\"bonjour\"}}'",
+        "sleep 75",
+        "kubectl -n kl-lab logs filewatch --tail=1"
+      ],
+      "expect": "`bonjour` after about a minute with no restart. env-based and subPath mounts would not update."
+    },
+    {
+      "title": "Roll back if the new config is bad, then clean up",
+      "why": "Rollback restores the previous template, but not the ConfigMap content.",
+      "commands": [
+        "kubectl -n kl-lab rollout undo deployment/app",
+        "kubectl -n kl-lab rollout status deployment/app --timeout=120s",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Remember: undo reverts the Pod template only; revert the ConfigMap itself if needed (versioned names avoid this problem). Lab removed."
+    }
+  ],
+  "interviewAnswer": "Pods do not restart when a ConfigMap changes, and env vars are read only at container start, so I trigger a rollout with kubectl rollout restart or, declaratively, by changing the Pod template, for example with a checksum annotation of the ConfigMap content or a versioned ConfigMap name, as Helm and Kustomize do. Then I verify that new Pods see the new value, watch rollout status and keep the rollback option in mind, remembering that undo reverts the template, not the ConfigMap's content. A reloader or an application-level file watcher is only for cases where restarts are unacceptable.",
+  "commonMistakes": [
+    "Editing the ConfigMap and assuming the app picked it up.",
+    "Deleting Pods by hand instead of using a rollout.",
+    "Using `subPath` and expecting live updates.",
+    "Assuming `rollout undo` reverts the ConfigMap data.",
+    "Changing a shared ConfigMap that other workloads use without checking."
+  ],
+  "followUps": [
+    "How do immutable ConfigMaps and versioned names improve safety?",
+    "What does Kustomize's configMapGenerator do?",
+    "How does a tool like Reloader work?",
+    "How long can a mounted ConfigMap update take and why?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

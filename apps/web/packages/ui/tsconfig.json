@@ -1,0 +1,19 @@
+{
+  "extends": "@oneview/config/tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "types": [],
+    // theme-script.ts is loaded by Node itself (from vite.config.ts), which needs the explicit .ts extension on its imports.
+    "allowImportingTsExtensions": true,
+    "noUncheckedIndexedAccess": false,
+    "paths": {
+      "@oneview/ui/components/*": ["./src/legacy/components/*"],
+      "@oneview/ui/lib/*": ["./src/legacy/lib/*"],
+      "@oneview/ui/hooks/*": ["./src/legacy/hooks/*"],
+      "@ui/*": ["./src/*"]
+    }
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx"],
+  "exclude": ["node_modules"]
+}

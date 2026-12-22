@@ -1,0 +1,128 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-container-resource-sharing",
+  "version": "1.0.0",
+  "title": "How should resource requests be chosen for multi-container Pods?",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "Scheduling accounts for the resource requests of regular containers and relevant Pod overhead; init containers have special effective-request calculation, and restartable sidecars affect scheduling semantics in current Kubernetes versions. The scheduler places the Pod as a unit. Set realistic requests for every container, including sidecars, and verify behavior against the cluster version. Do not assume a sidecar has free capacity because the main app is small.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "ckad"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Look at every container's requests, including sidecars and init containers, not only the main app.",
+    "The Pod's effective request is the sum of regular containers (sidecars included), combined with init containers as a maximum.",
+    "QoS class is per Pod: Guaranteed needs requests equal to limits for CPU and memory on every container.",
+    "Measure real usage with `kubectl top pod --containers` before choosing numbers."
+  ],
+  "solutions": [
+    "Measure representative usage, include proxies and agents, and validate scheduling and QoS behavior on the Kubernetes version in use."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "ckad": "Application Design and Build"
+  },
+  "solutionAnalysis": {
+    "optimized": "Measure representative usage, include proxies and agents, and validate scheduling and QoS behavior on the Kubernetes version in use.",
+    "optimizedWhy": "Measuring each container and accounting for sidecars, init containers and overhead gives requests that match real use, so scheduling, QoS and eviction behave as intended.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Sizing only the main container or guessing from another service produces Pods that cannot schedule, get throttled or OOM-killed in the sidecar, or are evicted first under pressure."
+  },
+  "deepDive": [
+    "The scheduler treats a Pod as one unit. Its effective request is the sum of the requests of all regular containers, compared against the node's allocatable capacity, then combined with init containers using the rule `max(max over init containers, sum of regular containers)` and with `RuntimeClass` overhead. Native sidecars (init containers with `restartPolicy: Always`, GA in 1.33) run for the entire Pod life, so their requests are added to the regular total instead of being compared as a one-time maximum.",
+    "Requests drive scheduling and the QoS class; limits drive runtime enforcement. A Pod is Guaranteed only if every container, including sidecars, has requests equal to limits for CPU and memory. One sidecar without a request downgrades the Pod to Burstable, and a Pod with no requests or limits anywhere is BestEffort and first to be evicted under node pressure. CPU limits throttle through the CFS quota per container; memory limits are enforced by the kernel OOM killer per container, so a sidecar that leaks memory is killed on its own limit.",
+    "Containers in a Pod share network namespace and can share volumes, but they do not share CPU or memory budgets. There is no pooled Pod limit in the container API (Pod-level resources are a newer feature that adds one). That means a small main app plus a heavy proxy or log agent really needs both budgets, and `kubectl top pod --containers` is how you see them separately.",
+    "Sizing method: measure under representative load (p95 usage over a window), set requests near typical usage, set memory limits with headroom above peaks, be careful with CPU limits that cause throttling when sidecars burst, and include init containers that run heavy migrations because they raise the effective request."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a Pod with an app and a sidecar that have different requests",
+      "why": "The scheduler should add them together. This makes the summation visible in describe output.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: two-containers\nspec:\n  terminationGracePeriodSeconds: 1\n  containers:\n  - name: app\n    image: busybox:1.36\n    command: [sleep, '3600']\n    resources:\n      requests: {cpu: 100m, memory: 64Mi}\n      limits: {cpu: 200m, memory: 128Mi}\n  - name: sidecar\n    image: busybox:1.36\n    command: [sleep, '3600']\n    resources:\n      requests: {cpu: 200m, memory: 128Mi}\n      limits: {cpu: 400m, memory: 256Mi}\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/two-containers --timeout=90s"
+      ],
+      "expect": "Pod is Ready."
+    },
+    {
+      "title": "Read the Pod's QoS class and per-container resources",
+      "why": "QoS determines eviction order. Both containers have requests below limits, so the Pod is Burstable.",
+      "commands": [
+        "kubectl -n kl-lab get pod two-containers -o jsonpath='{.status.qosClass}{\"\\n\"}'",
+        "kubectl -n kl-lab get pod two-containers -o jsonpath='{range .spec.containers[*]}{.name}{\" \"}{.resources}{\"\\n\"}{end}'"
+      ],
+      "expect": "Burstable, then two lines with each container's requests and limits."
+    },
+    {
+      "title": "See how the node accounts for the Pod",
+      "why": "The node's `Allocated resources` section sums the requests of every Pod on it. The sum for this Pod is 300m CPU and 192Mi memory.",
+      "commands": [
+        "NODE=$(kubectl -n kl-lab get pod two-containers -o jsonpath='{.spec.nodeName}')",
+        "kubectl describe node $NODE | sed -n '/Non-terminated Pods/,/Allocated resources/p' | grep -E 'two-containers|Namespace'"
+      ],
+      "expect": "The row for kl-lab/two-containers shows CPU requests 300m and memory requests 192Mi: the sum of both containers."
+    },
+    {
+      "title": "Make the sidecar the reason a Pod does not fit",
+      "why": "Asking for more than any node has proves that the sidecar counts toward scheduling even if the app is tiny.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: too-big\nspec:\n  terminationGracePeriodSeconds: 1\n  containers:\n  - name: app\n    image: busybox:1.36\n    command: [sleep, '3600']\n    resources: {requests: {cpu: 10m}}\n  - name: sidecar\n    image: busybox:1.36\n    command: [sleep, '3600']\n    resources: {requests: {cpu: '1000'}}\nEOF",
+        "kubectl -n kl-lab describe pod too-big | grep -A3 Events"
+      ],
+      "expect": "Pod is Pending with `0/N nodes are available: N Insufficient cpu`. The app is tiny; the sidecar alone makes it unschedulable."
+    },
+    {
+      "title": "Observe actual per-container usage",
+      "why": "Requests are a promise, usage is the truth. Compare them before resizing.",
+      "commands": [
+        "kubectl top pod two-containers -n kl-lab --containers   # requires metrics-server"
+      ],
+      "expect": "CPU and memory per container. If metrics-server is missing the command errors with `Metrics API not available`, which is itself a useful lesson."
+    },
+    {
+      "title": "Adjust requests from measurements, then re-check QoS",
+      "why": "Equal requests and limits for every container give the Guaranteed class.",
+      "commands": [
+        "kubectl -n kl-lab delete pod too-big --wait=false",
+        "kubectl -n kl-lab get pod two-containers -o jsonpath='{.status.qosClass}{\"\\n\"}'"
+      ],
+      "expect": "Still Burstable. To become Guaranteed every container needs requests equal to limits for both CPU and memory."
+    }
+  ],
+  "interviewAnswer": "The scheduler sums the requests of all regular containers, including sidecars, and compares init containers by their maximum, so I set realistic requests on every container, not just the main app. I measure usage under real load with kubectl top --containers or Prometheus, set requests near typical usage and memory limits with headroom, and avoid tight CPU limits that throttle bursty sidecars. QoS is computed for the whole Pod, so one container without requests makes it Burstable. I verify behavior on the cluster version in use, since native sidecars and Pod-level resources changed the accounting.",
+  "commonMistakes": [
+    "Assuming a tiny main container means the Pod is small while a service-mesh or logging sidecar needs more than the app.",
+    "Setting requests only on the main container, which silently makes the whole Pod Burstable or BestEffort.",
+    "Forgetting that heavy init containers (migrations) raise the effective request used for scheduling.",
+    "Setting low CPU limits on a sidecar, causing throttling and latency for the whole Pod.",
+    "Copying values from another service instead of measuring this workload."
+  ],
+  "followUps": [
+    "How are native sidecar containers (init containers with restartPolicy Always) counted compared with classic init containers?",
+    "What are Pod-level resources and when would you use them?",
+    "How do LimitRange and ResourceQuota interact with per-container requests?",
+    "What happens to each QoS class under node memory pressure?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

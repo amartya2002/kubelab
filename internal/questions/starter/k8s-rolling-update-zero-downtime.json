@@ -1,0 +1,166 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "k8s-rolling-update-zero-downtime",
+  "version": "1.0.0",
+  "title": "Rolling update drops requests (no preStop, no readiness)",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "During every deploy, clients see a burst of 502s for a few seconds. How do you make rolling updates truly zero-downtime?",
+  "collections": [
+    "ckad",
+    "interview",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "502",
+    "deployments",
+    "kubernetes",
+    "rollout"
+  ],
+  "estimatedMinutes": 15,
+  "points": 150,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "502/connection reset spikes exactly during rollouts.",
+    "Pods terminate while still listed as endpoints."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab && kubectl config set-context --current --namespace kl-lab",
+    "kubectl create deployment web --image=nginx:1.26-alpine --replicas=3 --port=80",
+    "kubectl expose deployment web --port=80",
+    "kubectl run load --image=curlimages/curl:8.12.1 --command -- sh -c 'while true; do curl -s -o /dev/null -w \"%{http_code}\\n\" http://web; done'",
+    "kubectl set image deployment/web nginx=nginx:1.27-alpine && kubectl logs -f load | grep -v 200"
+  ],
+  "setupCommands": [
+    "kubectl get deploy web -o jsonpath='{.spec.strategy}'",
+    "kubectl get deploy web -o jsonpath='{.spec.template.spec.containers[0].readinessProbe}'"
+  ],
+  "hints": [
+    "Readiness controls availability.",
+    "preStop sleep covers endpoint propagation.",
+    "maxUnavailable 0."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Add a readinessProbe so new Pods only get traffic when ready.",
+      "Add preStop: sleep 5-10 so the Pod keeps serving while endpoints/kube-proxy/LB deregister it.",
+      "Set maxUnavailable: 0, maxSurge: 1; make the app handle SIGTERM gracefully; add a PDB."
+    ],
+    "inefficientApproaches": [
+      "Use strategy Recreate.",
+      "Deploy at night."
+    ],
+    "rootCause": "Without readiness, Pods receive traffic before listening; without preStop, kube-proxy and load balancers still route to Pods that already received SIGTERM."
+  },
+  "solutionAnalysis": {
+    "optimized": "Add a readinessProbe so new Pods only get traffic when ready.\nAdd preStop: sleep 5-10 so the Pod keeps serving while endpoints/kube-proxy/LB deregister it.\nSet maxUnavailable: 0, maxSurge: 1; make the app handle SIGTERM gracefully; add a PDB.",
+    "optimizedWhy": "Readiness plus graceful shutdown makes updates measurably zero-downtime.",
+    "unoptimized": "Use strategy Recreate.\nDeploy at night.",
+    "unoptimizedWhy": "Default settings drop requests during replacement."
+  },
+  "solutions": [
+    "Root cause: Without readiness, Pods receive traffic before listening; without preStop, kube-proxy and load balancers still route to Pods that already received SIGTERM.",
+    "Correct approach: Add a readinessProbe so new Pods only get traffic when ready. Add preStop: sleep 5-10 so the Pod keeps serving while endpoints/kube-proxy/LB deregister it. Set maxUnavailable: 0, maxSurge: 1; make the app handle SIGTERM gracefully; add a PDB."
+  ],
+  "fixCommands": [
+    "kubectl patch deployment web --type=json -p '[{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/readinessProbe\",\"value\":{\"httpGet\":{\"path\":\"/\",\"port\":80},\"periodSeconds\":2}},{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/lifecycle\",\"value\":{\"preStop\":{\"exec\":{\"command\":[\"sleep\",\"5\"]}}}}]'",
+    "kubectl patch deployment web -p '{\"spec\":{\"strategy\":{\"rollingUpdate\":{\"maxUnavailable\":0,\"maxSurge\":1}}}}'"
+  ],
+  "verifyCommands": [
+    "kubectl set image deployment/web nginx=nginx:1.26-alpine; kubectl logs load --since=60s | grep -vc 200   # 0"
+  ],
+  "certificationDomains": {
+    "ckad": "Application Deployment"
+  },
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Bursts of 502s during deploys come from sending traffic to Pods that are not ready (no readiness probe) or are shutting down (no graceful termination). Zero-downtime needs: a real readiness probe; `maxUnavailable: 0, maxSurge: 1`; graceful shutdown (SIGTERM handling and a `preStop` sleep of a few seconds so endpoint removal propagates before the process exits); a `terminationGracePeriodSeconds` above that; and enough replicas.",
+    "The race: when a Pod terminates, endpoint removal and the container SIGTERM happen concurrently; proxies may still send requests for a few seconds. `preStop: sleep 5-10` covers it.",
+    "Verify with a request loop during the rollout and count failures."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "No readiness probe, no preStop.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  replicas: 3\n  strategy: {rollingUpdate: {maxUnavailable: 1, maxSurge: 1}}\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n    spec:\n      containers: [{name: c, image: 'nginx:1.26-alpine'}]\nEOF",
+        "kubectl -n kl-lab expose deployment web --port=80",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab get deploy web -o jsonpath='{.spec.strategy} {.spec.template.spec.containers[0].readinessProbe} {.spec.template.spec.containers[0].lifecycle}{\"\\n\"}'"
+      ],
+      "expect": "No probe and no lifecycle hook."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab run loop --image=busybox:1.36 --restart=Never -- sh -c 'ok=0; fail=0; while true; do wget -qO- -T 1 http://web >/dev/null && ok=$((ok+1)) || fail=$((fail+1)); echo ok=$ok fail=$fail > /tmp/r; sleep 0.1; done'",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/loop --timeout=60s",
+        "kubectl -n kl-lab set image deployment/web c=nginx:1.27-alpine",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=120s",
+        "kubectl -n kl-lab exec loop -- cat /tmp/r"
+      ],
+      "expect": "Some failures may appear during the update (timing dependent)."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab patch deployment web --type=merge -p '{\"spec\":{\"strategy\":{\"rollingUpdate\":{\"maxUnavailable\":0,\"maxSurge\":1}},\"template\":{\"spec\":{\"terminationGracePeriodSeconds\":30,\"containers\":[{\"name\":\"c\",\"readinessProbe\":{\"httpGet\":{\"path\":\"/\",\"port\":80},\"periodSeconds\":2},\"lifecycle\":{\"preStop\":{\"exec\":{\"command\":[\"sh\",\"-c\",\"sleep 8\"]}}}}]}}}}'",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=120s"
+      ],
+      "expect": "Readiness, surge-first strategy and preStop delay."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab exec loop -- sh -c 'echo ok=0 fail=0 > /tmp/r'",
+        "kubectl -n kl-lab set image deployment/web c=nginx:1.26-alpine",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=180s",
+        "kubectl -n kl-lab exec loop -- cat /tmp/r"
+      ],
+      "expect": "`fail=0` (or near zero) during the second rollout."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "I add a real readiness probe, use maxUnavailable 0 with maxSurge 1, handle SIGTERM and add a preStop sleep with an adequate terminationGracePeriodSeconds so endpoint removal propagates before shutdown, keep enough replicas and a PDB, and verify with a request loop during the rollout, counting failures.",
+  "commonMistakes": [
+    "No readiness.",
+    "Ignoring SIGTERM handling.",
+    "Grace period shorter than preStop."
+  ],
+  "followUps": [
+    "Why a preStop sleep?",
+    "Connection draining at load balancers?",
+    "Canary alternatives?"
+  ]
+}

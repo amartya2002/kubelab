@@ -1,0 +1,96 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-cicd-deployment-strategies-compared",
+  "version": "1.1.0",
+  "title": "Rolling, blue/green, canary, shadow and recreate: when to use each",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Compare deployment strategies by risk, cost and rollback speed, and say how you would implement each on Kubernetes.",
+  "collections": [
+    "ckad",
+    "devops-cicd",
+    "interview"
+  ],
+  "tags": [
+    "blue-green",
+    "canary",
+    "cicd",
+    "deployment"
+  ],
+  "estimatedMinutes": 12,
+  "points": 100,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Compares risk/cost/rollback for each.",
+      "Mentions compatibility, metrics-based promotion, and tools."
+    ],
+    "inefficientApproaches": [
+      "Saying blue/green and canary are the same."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Compares risk/cost/rollback for each.\nMentions compatibility, metrics-based promotion, and tools.",
+    "optimizedWhy": "Recreate: stop old, start new (downtime, simplest, fine for dev or incompatible schema). Rolling: replace Pods gradually (default Deployment, no extra infra, rollback by undo, versions mix during rollout so both must be compatible). Blue/green: run full new stack beside old, switch traffic atomically (Service selector/Ingress/LB), instant rollback but double capacity. Canary: send a small percentage to the new version and increase while watching metrics (Argo Rollouts, Flagger, Gateway API weights, service mesh), lowest blast radius. Shadow/mirror: copy production traffic to the new version without returning its responses to validate behaviour.",
+    "unoptimized": "Saying blue/green and canary are the same.",
+    "unoptimizedWhy": "Blue/green flips everything at once; canary shifts traffic gradually with analysis."
+  },
+  "solutions": [
+    "Recreate: stop old, start new (downtime, simplest, fine for dev or incompatible schema). Rolling: replace Pods gradually (default Deployment, no extra infra, rollback by undo, versions mix during rollout so both must be compatible). Blue/green: run full new stack beside old, switch traffic atomically (Service selector/Ingress/LB), instant rollback but double capacity. Canary: send a small percentage to the new version and increase while watching metrics (Argo Rollouts, Flagger, Gateway API weights, service mesh), lowest blast radius. Shadow/mirror: copy production traffic to the new version without returning its responses to validate behaviour."
+  ],
+  "interviewAnswer": "Recreate: stop old, start new (downtime, simplest, fine for dev or incompatible schema). Rolling: replace Pods gradually (default Deployment, no extra infra, rollback by undo, versions mix during rollout so both must be compatible). Blue/green: run full new stack beside old, switch traffic atomically (Service selector/Ingress/LB), instant rollback but double capacity. Canary: send a small percentage to the new version and increase while watching metrics (Argo Rollouts, Flagger, Gateway API weights, service mesh), lowest blast radius. Shadow/mirror: copy production traffic to the new version without returning its responses to validate behaviour.",
+  "deepDive": [
+    "Backward compatibility is the real constraint: with rolling/canary two versions serve simultaneously, so APIs and DB schemas must be compatible (expand, migrate, contract).",
+    "Canary needs automated analysis: error rate, latency percentiles and business metrics compared against baseline with automatic abort. Weighted traffic needs an L7 router or mesh; replica-ratio canaries via two Deployments behind one Service are coarse (1 of 10 Pods = 10%).",
+    "Readiness probes and preStop hooks/ terminationGracePeriod prevent dropped requests in all strategies."
+  ],
+  "followUps": [
+    "How would you do a canary without a service mesh?",
+    "What breaks with blue/green and a database schema change?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Blue/green with a Service selector switch",
+      "why": "Two Deployments, one Service, flip the selector.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl create deployment blue --image=nginx:1.26-alpine -n kl-lab && kubectl create deployment green --image=nginx:1.27-alpine -n kl-lab",
+        "kubectl label deployment blue -n kl-lab color=blue --overwrite",
+        "kubectl expose deployment blue -n kl-lab --name=web --port=80",
+        "kubectl get endpoints web -n kl-lab",
+        "kubectl patch service web -n kl-lab -p '{\"spec\":{\"selector\":{\"app\":\"green\"}}}'",
+        "kubectl get endpoints web -n kl-lab"
+      ],
+      "expect": "Endpoints switch from the blue Pod IP to the green Pod IP instantly"
+    }
+  ],
+  "setupCommands": [
+    "kubectl create namespace kl-lab",
+    "kubectl create deployment blue --image=nginx:1.26-alpine -n kl-lab && kubectl create deployment green --image=nginx:1.27-alpine -n kl-lab",
+    "kubectl label deployment blue -n kl-lab color=blue --overwrite",
+    "kubectl expose deployment blue -n kl-lab --name=web --port=80",
+    "kubectl get endpoints web -n kl-lab",
+    "kubectl patch service web -n kl-lab -p '{\"spec\":{\"selector\":{\"app\":\"green\"}}}'",
+    "kubectl get endpoints web -n kl-lab"
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab   # skip if you already created it",
+    "Blue/green with a Service selector switch: `kubectl create namespace kl-lab`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  }
+}

@@ -1,0 +1,171 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-deployment-rollout-image-failure",
+  "version": "1.0.0",
+  "title": "Deployment rollout stalls on an unavailable image",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "New ReplicaSet Pods cannot pull the configured image. Restore a known-good image and verify availability.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "deployment"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the stated failure from the supplied manifests or reproduction steps.",
+    "Use Kubernetes status and Events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and kubectl access.",
+    "NetworkPolicy cases need an enforcing CNI; Ingress cases need a compatible controller."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":2,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:missing-kubelab-tag\"}]}}}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl rollout status deployment/web -n kl-question-lab",
+    "kubectl get replicasets,pods -n kl-question-lab",
+    "kubectl describe pod -n kl-question-lab -l app=web"
+  ],
+  "expectedSymptoms": [
+    "New Pods report ImagePullBackOff and rollout does not complete."
+  ],
+  "reproductionSteps": [
+    "Create a disposable namespace: kubectl create namespace kl-question-lab",
+    "Download this question YAML and apply it: kubectl apply --namespace kl-question-lab --filename trouble-deployment-rollout-image-failure.yaml",
+    "Run the investigation commands shown below to confirm the failure.",
+    "Apply the repair and verify healthy state. Clean up with: kubectl delete namespace kl-question-lab"
+  ],
+  "hints": [
+    "Look at both ReplicaSets.",
+    "ProgressDeadlineExceeded marks failure.",
+    "Undo is the fast path."
+  ],
+  "solutions": [
+    "Set the image to nginx:1.27-alpine and verify rollout status and available replicas.",
+    "Root cause: New ReplicaSet Pods cannot pull the configured image. Restore a known-good image and verify availability."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Set the image to nginx:1.27-alpine and verify rollout status and available replicas.",
+    "optimizedWhy": "Rollback restores the known-good revision quickly, leaving evidence for the real fix.",
+    "unoptimized": "Delete old ReplicaSets or keep increasing replicas while the new template cannot pull its image.",
+    "unoptimizedWhy": "Waiting or deleting objects leaves the bad revision active in the Deployment."
+  },
+  "healthyStateChecks": [
+    "The relevant workload condition or request path recovers.",
+    "The scenario-specific unhealthy status is cleared."
+  ],
+  "brokenStateVerification": [
+    "New Pods report ImagePullBackOff and rollout does not complete."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl rollout status deployment/web -n kl-question-lab",
+      "kubectl get replicasets,pods -n kl-question-lab",
+      "kubectl describe pod -n kl-question-lab -l app=web"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the disposable namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Deployment"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A rollout with an unpullable image creates a new ReplicaSet whose Pods never become available. With the default maxUnavailable 25%, the old ReplicaSet keeps most Pods, so service continues degraded, and `rollout status` hangs until `progressDeadlineSeconds` marks it failed (it does not roll back by itself).",
+    "Evidence first: `get rs`, `describe pod` events, Deployment conditions. Then either `rollout undo` to the last good revision or set a valid image (roll forward).",
+    "Undo is quickest for incidents; follow with a proper fix and release."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "A healthy Deployment, then an update to a non-existent tag.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.26-alpine --replicas=3",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab patch deployment web -p '{\"spec\":{\"progressDeadlineSeconds\":30}}'",
+        "kubectl -n kl-lab set image deployment/web nginx=nginx:no-such-tag"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 40",
+        "kubectl -n kl-lab get rs",
+        "kubectl -n kl-lab get pods",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=10s"
+      ],
+      "expect": "New RS with ImagePullBackOff Pods; old RS still serving."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get deploy web -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{\"\\n\"}{end}'",
+        "kubectl -n kl-lab describe pod -l app=web | grep -E 'manifest|Failed' | sort -u | head -3"
+      ],
+      "expect": "`Progressing=False ProgressDeadlineExceeded`; manifest not found."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab rollout undo deployment/web",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s"
+      ],
+      "expect": "Rolled back."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get deploy web -o jsonpath='{.spec.template.spec.containers[0].image}{\"\\n\"}'",
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "`nginx:1.26-alpine`, 3/3 Running."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "I check the ReplicaSets and Pod events to see the new revision cannot pull its image, confirm the Progressing condition, and restore service with rollout undo (or set a valid image), then verify image and ready replicas. Kubernetes does not roll back automatically, so alerts on ProgressDeadlineExceeded matter.",
+  "commonMistakes": [
+    "Waiting for an automatic rollback.",
+    "Deleting the new ReplicaSet manually.",
+    "Not capturing the cause before undo."
+  ],
+  "followUps": [
+    "How do maxUnavailable and maxSurge limit impact?",
+    "How would Argo Rollouts automate this?",
+    "Why pin digests?"
+  ]
+}

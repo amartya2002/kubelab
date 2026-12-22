@@ -1,0 +1,155 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "linux-tcp-time-wait-port-exhaustion",
+  "version": "1.0.0",
+  "title": "Outbound connections fail: cannot assign requested address",
+  "type": "troubleshooting",
+  "difficulty": "advanced",
+  "description": "A service making many short HTTP calls to one upstream starts failing with EADDRNOTAVAIL under load.",
+  "collections": [
+    "devops-linux",
+    "interview",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "linux",
+    "networking",
+    "tcp"
+  ],
+  "estimatedMinutes": 15,
+  "points": 150,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "connect: cannot assign requested address.",
+    "ss shows ~28k sockets in TIME-WAIT to one destination."
+  ],
+  "reproductionSteps": [
+    "for i in $(seq 1 30000); do curl -s -o /dev/null http://127.0.0.1:8080/ & done   # against a local server"
+  ],
+  "setupCommands": [
+    "ss -s",
+    "ss -tan state time-wait | wc -l",
+    "sysctl net.ipv4.ip_local_port_range"
+  ],
+  "hints": [
+    "ss -s.",
+    "Connection reuse.",
+    "Check NAT/SNAT limits."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Reuse connections (HTTP keep-alive, connection pooling) in the client. Secondary: widen ip_local_port_range and enable net.ipv4.tcp_tw_reuse."
+    ],
+    "inefficientApproaches": [
+      "Set tcp_tw_recycle=1.",
+      "Restart the service on failure."
+    ],
+    "rootCause": "Each new connection to the same (dst ip, dst port) consumes an ephemeral port that sits in TIME-WAIT for 60s."
+  },
+  "solutionAnalysis": {
+    "optimized": "Reuse connections (HTTP keep-alive, connection pooling) in the client. Secondary: widen ip_local_port_range and enable net.ipv4.tcp_tw_reuse.",
+    "optimizedWhy": "Reusing connections removes the cause rather than moving the limit.",
+    "unoptimized": "Set tcp_tw_recycle=1.\nRestart the service on failure.",
+    "unoptimizedWhy": "Sysctl hacks alone leave inefficient connection churn."
+  },
+  "solutions": [
+    "Root cause: Each new connection to the same (dst ip, dst port) consumes an ephemeral port that sits in TIME-WAIT for 60s.",
+    "Correct approach: Reuse connections (HTTP keep-alive, connection pooling) in the client. Secondary: widen ip_local_port_range and enable net.ipv4.tcp_tw_reuse."
+  ],
+  "fixCommands": [
+    "sudo sysctl -w net.ipv4.ip_local_port_range='15000 65000'",
+    "sudo sysctl -w net.ipv4.tcp_tw_reuse=1",
+    "# app: enable keep-alive/pooling"
+  ],
+  "verifyCommands": [
+    "ss -s   # TIME-WAIT count drops after enabling keep-alive"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Each outbound TCP connection uses a local port from the ephemeral range (`net.ipv4.ip_local_port_range`, default 32768-60999, about 28k ports) for a unique 4-tuple (src IP, src port, dst IP, dst port). Closing connections leaves the side that closes first in TIME_WAIT for 60 seconds. A service making many short calls to one upstream (one destination IP:port) can consume all available local ports, then fails with `EADDRNOTAVAIL: cannot assign requested address`.",
+    "Diagnose: `ss -s` and `ss -tan state time-wait | wc -l` (tens of thousands), the port range, and per-destination counts (`ss -tan state time-wait | awk '{print $4}' | sort | uniq -c`). Root fix: reuse connections (HTTP keep-alive, connection pools, HTTP/2) so you do not open a new connection per request. Mitigations: widen the port range, spread across more source IPs or destination IPs, enable `net.ipv4.tcp_tw_reuse=1` (safe for outbound with timestamps), lower fin timeout carefully. Avoid `tcp_tw_recycle` (removed) and be cautious with aggressive TIME_WAIT hacks (NAT problems).",
+    "In containers and Kubernetes also consider NAT/conntrack table limits and SNAT port exhaustion on cloud NAT gateways, which show the same symptom."
+  ],
+  "walkthrough": [
+    {
+      "title": "Measure sockets and the port range",
+      "why": "How close to exhaustion?",
+      "commands": [
+        "ss -s",
+        "ss -tan state time-wait | wc -l",
+        "sysctl net.ipv4.ip_local_port_range net.ipv4.tcp_tw_reuse net.ipv4.tcp_fin_timeout"
+      ],
+      "expect": "Tens of thousands in TIME_WAIT; default range."
+    },
+    {
+      "title": "See which destination consumes the ports",
+      "why": "One upstream concentrates connections.",
+      "commands": [
+        "ss -tan state time-wait | awk '{print $4}' | sort | uniq -c | sort -rn | head -5"
+      ],
+      "expect": "A single upstream IP:port with most sockets."
+    },
+    {
+      "title": "Reproduce the pattern",
+      "why": "New connection per request.",
+      "commands": [
+        "for i in $(seq 1 2000); do curl -s -o /dev/null http://localhost:8080/ ; done; ss -tan state time-wait | wc -l",
+        "# versus keep-alive: curl -s -o /dev/null http://localhost:8080/ http://localhost:8080/ ... (one process, one connection)"
+      ],
+      "expect": "TIME_WAIT count grows with new-connection-per-request."
+    },
+    {
+      "title": "Fix the root cause: reuse connections",
+      "why": "Keep-alive and pooling in the client.",
+      "commands": [
+        "# Go: reuse one http.Client with Transport{MaxIdleConnsPerHost: 100}",
+        "# Python: requests.Session(); Node: keepAlive agent; Java: pooled HttpClient",
+        "curl -s -o /dev/null -w '%{num_connects}\\n' http://localhost:8080/ http://localhost:8080/"
+      ],
+      "expect": "num_connects stays 1 for repeated requests."
+    },
+    {
+      "title": "Apply safe tuning if needed",
+      "why": "Widen range and allow safe reuse.",
+      "commands": [
+        "sudo sysctl -w net.ipv4.ip_local_port_range='15000 65000'",
+        "sudo sysctl -w net.ipv4.tcp_tw_reuse=1",
+        "# persist in /etc/sysctl.d/99-net.conf"
+      ],
+      "expect": "More ports and faster outbound reuse."
+    },
+    {
+      "title": "Verify and monitor",
+      "why": "The error is gone and capacity has headroom.",
+      "commands": [
+        "ss -s",
+        "# alert on TIME_WAIT/ephemeral port usage and on EADDRNOTAVAIL in app logs"
+      ],
+      "expect": "Stable TIME_WAIT count; no EADDRNOTAVAIL."
+    }
+  ],
+  "interviewAnswer": "Each outbound connection needs a unique local port per destination, and closed connections linger in TIME_WAIT for 60 seconds, so many short connections to one upstream exhaust the ephemeral range and fail with EADDRNOTAVAIL. I confirm with ss -s and TIME_WAIT counts per destination, fix the root cause with connection reuse (keep-alive, pools, HTTP/2), and add safe mitigations like a wider port range and tcp_tw_reuse or more source or destination IPs, also checking NAT and conntrack limits in cloud environments.",
+  "commonMistakes": [
+    "Lowering TIME_WAIT hacks blindly.",
+    "Ignoring client pooling.",
+    "Forgetting conntrack."
+  ],
+  "followUps": [
+    "tcp_tw_reuse safety?",
+    "SO_REUSEADDR vs reuse?",
+    "Cloud NAT port allocation?"
+  ]
+}

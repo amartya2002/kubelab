@@ -1,0 +1,134 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-pending-pvc",
+  "version": "1.0.0",
+  "title": "A Pod is Pending because its PVC is unbound. What do you inspect?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Inspect PVC events and status, StorageClass provisioner and binding mode, requested access mode and capacity, provisioner health, and any topology constraints. With `WaitForFirstConsumer`, the PVC may remain Pending until the scheduler chooses a compatible node for a consuming Pod. Avoid manually binding or deleting storage before understanding data and ownership.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka",
+    "ckad"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes control-plane or workload behavior.",
+    "Name the evidence that distinguishes likely causes.",
+    "Choose a safe, scoped remediation and describe how to verify it."
+  ],
+  "hints": [
+    "`kubectl describe pvc` events usually say exactly why: class not found, provisioning failed, waiting for first consumer.",
+    "Check `kubectl get storageclass`: provisioner, `volumeBindingMode`, and which one is the default.",
+    "WaitForFirstConsumer means Pending is normal until a Pod using the claim is scheduled.",
+    "For provisioning errors read the CSI controller logs and check cloud permissions, quotas and zone constraints."
+  ],
+  "solutions": [
+    "The fix depends on whether dynamic provisioning is unavailable, the request is unsupported, topology prevents placement, or delayed binding is waiting for scheduling."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Storage",
+    "ckad": "Application Design and Build"
+  },
+  "solutionAnalysis": {
+    "optimized": "The fix depends on whether dynamic provisioning is unavailable, the request is unsupported, topology prevents placement, or delayed binding is waiting for scheduling.",
+    "optimizedWhy": "Reading the claim events and StorageClass first identifies whether provisioning, request parameters, topology or delayed binding is responsible, so the fix is precise and data is not put at risk.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Deleting claims or binding volumes by hand can destroy or misattach data, and without events you may keep recreating a claim that can never be satisfied."
+  },
+  "deepDive": [
+    "A PersistentVolumeClaim (PVC) is a request for storage (size, access mode, optional StorageClass). The PV controller binds it to an existing PV that satisfies the request, or the external provisioner of the StorageClass creates one dynamically (CSI driver). Until bound, the PVC is `Pending`, and a Pod using it cannot start: the Pod is Pending with `pod has unbound immediate PersistentVolumeClaims`, or `ContainerCreating` while volumes attach and mount.",
+    "The common causes, in rough frequency: the StorageClass does not exist or none is default (`storageClassName` typo, or a cluster without a default class), the provisioner is not installed or unhealthy (CSI controller Pods crashing, missing IAM permissions on cloud, quota reached), the request cannot be satisfied (size above limit, unsupported access mode such as `ReadWriteMany` on an EBS-style disk), `volumeBindingMode: WaitForFirstConsumer` waiting for a Pod to be scheduled (this is expected and not a failure), topology constraints (a zonal volume in zone A while the Pod can only run in zone B), and static PV mismatches (capacity, access mode, class or selector do not match any available PV).",
+    "Read evidence in this order: `kubectl describe pvc` events (`ProvisioningFailed`, `WaitForFirstConsumer`, `FailedBinding`, `no persistent volumes available for this claim and no storage class is set`), `kubectl get storageclass` (provisioner, binding mode, default annotation), the CSI controller logs (`kubectl -n kube-system logs deploy/<csi-controller> -c csi-provisioner`), and the consuming Pod's scheduling events (the scheduler reports volume node affinity conflicts).",
+    "Do not bind PVs manually, delete the claim, or change the reclaim policy until you know who owns the data. A Retained PV in `Released` state still holds data and must be cleaned (clear `claimRef`) deliberately before reuse. Deleting a PVC with reclaim policy `Delete` deletes the volume and its data."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a PVC with a non-existent StorageClass",
+      "why": "The simplest reproducible Pending PVC.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data}\nspec:\n  accessModes: [ReadWriteOnce]\n  storageClassName: fast-ssd-typo\n  resources: {requests: {storage: 1Gi}}\nEOF",
+        "kubectl -n kl-lab get pvc data"
+      ],
+      "expect": "STATUS Pending."
+    },
+    {
+      "title": "Read the PVC events",
+      "why": "Events name the cause precisely.",
+      "commands": [
+        "kubectl -n kl-lab describe pvc data | sed -n '/Events:/,$p'"
+      ],
+      "expect": "`storageclass.storage.k8s.io \"fast-ssd-typo\" not found`."
+    },
+    {
+      "title": "Inspect the available StorageClasses",
+      "why": "Check provisioner, default class and binding mode.",
+      "commands": [
+        "kubectl get storageclass",
+        "kubectl get storageclass -o jsonpath='{range .items[*]}{.metadata.name}{\" provisioner=\"}{.provisioner}{\" mode=\"}{.volumeBindingMode}{\" reclaim=\"}{.reclaimPolicy}{\"\\n\"}{end}'"
+      ],
+      "expect": "A list such as `standard (default) rancher.io/local-path WaitForFirstConsumer Delete` on kind."
+    },
+    {
+      "title": "Fix the class and observe WaitForFirstConsumer",
+      "why": "With delayed binding, the PVC stays Pending until a Pod uses it; that is normal.",
+      "commands": [
+        "kubectl -n kl-lab delete pvc data",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data}\nspec:\n  accessModes: [ReadWriteOnce]\n  resources: {requests: {storage: 1Gi}}\nEOF",
+        "sleep 3",
+        "kubectl -n kl-lab describe pvc data | grep -A2 Events"
+      ],
+      "expect": "STATUS Pending with `waiting for first consumer to be created before binding` when the class uses WaitForFirstConsumer."
+    },
+    {
+      "title": "Create the consumer Pod and watch binding",
+      "why": "Scheduling selects the node, then the volume is provisioned there.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: user}\nspec:\n  terminationGracePeriodSeconds: 1\n  volumes: [{name: d, persistentVolumeClaim: {claimName: data}}]\n  containers:\n  - name: c\n    image: busybox:1.36\n    command: [sh, -c, 'echo hello > /data/f; sleep 3600']\n    volumeMounts: [{name: d, mountPath: /data}]\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/user --timeout=120s",
+        "kubectl -n kl-lab get pvc,pv"
+      ],
+      "expect": "PVC Bound, a PV created, the Pod Running."
+    },
+    {
+      "title": "Demonstrate an unsatisfiable request and clean up",
+      "why": "RWX on a driver that does not support it, or an oversize request, gives ProvisioningFailed events.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: shared}\nspec:\n  accessModes: [ReadWriteMany]\n  resources: {requests: {storage: 1Gi}}\nEOF",
+        "kubectl -n kl-lab describe pvc shared | sed -n '/Events:/,$p'",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Provisioning may fail or hang with a message about unsupported access modes depending on the driver. The lab is removed; the PV is deleted with it when the reclaim policy is Delete."
+    }
+  ],
+  "interviewAnswer": "I start with `kubectl describe pvc` events and the StorageClass: does the class exist or is there a default, which provisioner and volumeBindingMode does it use, and is the CSI provisioner healthy? Then I check whether the request is satisfiable, meaning size, access mode and zone topology. With WaitForFirstConsumer a Pending PVC is expected until a Pod is scheduled, so I check the Pod's scheduling events instead. I fix the class, driver, permissions or constraints, and I avoid manually binding or deleting storage before I know the data's ownership and the reclaim policy.",
+  "commonMistakes": [
+    "Deleting and recreating the PVC repeatedly without reading its events.",
+    "Treating a WaitForFirstConsumer Pending PVC as an error.",
+    "Requesting ReadWriteMany on a block-storage class that only supports ReadWriteOnce.",
+    "Ignoring zone topology: a volume in one zone and a Pod restricted to another.",
+    "Deleting PVCs or PVs without checking the reclaim policy and whether data matters."
+  ],
+  "followUps": [
+    "What is the difference between Immediate and WaitForFirstConsumer binding modes?",
+    "How do you recover data from a PV in `Released` state with reclaimPolicy Retain?",
+    "How does volume expansion work (`allowVolumeExpansion`)?",
+    "How do CSI drivers handle snapshots and clones?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

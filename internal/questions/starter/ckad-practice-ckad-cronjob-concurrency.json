@@ -1,0 +1,141 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "ckad-practice-ckad-cronjob-concurrency",
+  "version": "1.0.0",
+  "title": "Prevent overlapping scheduled batch runs",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "A CronJob sometimes takes longer than its schedule interval; do not allow duplicate concurrent runs.",
+  "collections": [
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "ckad",
+    "practice",
+    "application-deployment"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl get cronjob,job -n batch -o wide"
+  ],
+  "hints": [
+    "`concurrencyPolicy` has three values: Allow (default), Forbid, Replace.",
+    "Add `activeDeadlineSeconds` and `backoffLimit` so a stuck run cannot block future runs forever.",
+    "Check `kubectl get jobs` and events (`JobAlreadyActive`) to see skipped runs.",
+    "Manual runs with `create job --from=cronjob/x` ignore the policy."
+  ],
+  "solutions": [
+    "Set concurrencyPolicy: Forbid, define history limits and a deadline suitable for the workload, then inspect the next scheduled Job."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Set concurrencyPolicy: Forbid, define history limits and a deadline suitable for the workload, then inspect the next scheduled Job.",
+    "optimizedWhy": "Forbid (or Replace) plus deadlines and cleanup settings keeps scheduled work predictable, bounded and tidy.",
+    "unoptimized": "A shell lock inside the container adds coordination complexity and can fail across nodes.",
+    "unoptimizedWhy": "The default Allow lets slow runs pile up and compete for resources or corrupt shared state."
+  },
+  "certificationDomains": {
+    "ckad": "Application Deployment"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A CronJob creates Jobs on a schedule. If a run takes longer than the interval, the next scheduled time arrives while the previous Job is still active, and `spec.concurrencyPolicy` decides what happens: `Allow` (default) starts another concurrent run, `Forbid` skips the new run while one is active, and `Replace` cancels the running Job and starts a new one. For tasks that must not overlap (reports, backups, database migrations), use `Forbid` (or `Replace` if only the latest run matters).",
+    "Related controls: `startingDeadlineSeconds` (how late a missed run may still start; if more than 100 schedules are missed for lack of this, the CronJob stops scheduling), `suspend`, `successfulJobsHistoryLimit` and `failedJobsHistoryLimit` (keep logs without clutter), and in the Job template `activeDeadlineSeconds`, `backoffLimit` and `ttlSecondsAfterFinished`. The schedule uses the controller manager's time zone unless `timeZone` is set (stable since 1.27). Skipped runs under Forbid are visible as events: `JobAlreadyActive`.",
+    "Even with Forbid, design the job to be idempotent and bounded: a deadline prevents a hung run from blocking all future runs forever, and a lock or deterministic output location protects against a manual run overlapping with the scheduled one. Test by creating a manual run (`kubectl create job --from=cronjob/x`) and checking events and active Jobs."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a CronJob that takes longer than its interval with the default policy",
+      "why": "Every minute, each run sleeps 150 seconds.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: batch/v1\nkind: CronJob\nmetadata: {name: slow}\nspec:\n  schedule: '* * * * *'\n  jobTemplate:\n    spec:\n      template:\n        spec:\n          restartPolicy: Never\n          terminationGracePeriodSeconds: 1\n          containers: [{name: c, image: 'busybox:1.36', command: [sh, -c, 'echo start; sleep 150; echo end']}]\nEOF",
+        "kubectl -n kl-lab get cronjob slow -o jsonpath='{.spec.concurrencyPolicy}{\"\\n\"}'",
+        "sleep 150",
+        "kubectl -n kl-lab get jobs,pods"
+      ],
+      "expect": "`Allow`, and two or more Jobs running at once."
+    },
+    {
+      "title": "Set concurrencyPolicy: Forbid",
+      "why": "Overlapping runs are skipped from now on.",
+      "commands": [
+        "kubectl -n kl-lab delete jobs --all",
+        "kubectl -n kl-lab patch cronjob slow -p '{\"spec\":{\"concurrencyPolicy\":\"Forbid\"}}'",
+        "kubectl -n kl-lab get cronjob slow -o jsonpath='{.spec.concurrencyPolicy}{\"\\n\"}'"
+      ],
+      "expect": "`Forbid`."
+    },
+    {
+      "title": "Watch overlapping schedules being skipped",
+      "why": "Three schedule ticks pass while one Job is running.",
+      "commands": [
+        "sleep 200",
+        "kubectl -n kl-lab get jobs",
+        "kubectl -n kl-lab get events --sort-by=.lastTimestamp | grep -i -E 'JobAlreadyActive|SuccessfulCreate|Completed' | tail"
+      ],
+      "expect": "At most one active Job at any time and `JobAlreadyActive` / skipped-run events."
+    },
+    {
+      "title": "Bound the run time with activeDeadlineSeconds",
+      "why": "A hung run must not block the schedule forever.",
+      "commands": [
+        "kubectl -n kl-lab patch cronjob slow --type=merge -p '{\"spec\":{\"jobTemplate\":{\"spec\":{\"activeDeadlineSeconds\":100,\"ttlSecondsAfterFinished\":600}}}}'",
+        "kubectl -n kl-lab get cronjob slow -o jsonpath='{.spec.jobTemplate.spec.activeDeadlineSeconds}{\"\\n\"}'"
+      ],
+      "expect": "100; later runs fail with `DeadlineExceeded` instead of running past their budget."
+    },
+    {
+      "title": "Compare Replace and set history limits",
+      "why": "Replace is for jobs where only the latest run matters.",
+      "commands": [
+        "kubectl -n kl-lab patch cronjob slow -p '{\"spec\":{\"concurrencyPolicy\":\"Replace\",\"successfulJobsHistoryLimit\":2,\"failedJobsHistoryLimit\":2}}'",
+        "sleep 130",
+        "kubectl -n kl-lab get jobs",
+        "kubectl -n kl-lab get events --sort-by=.lastTimestamp | grep -i -E 'Deleted|Replace|SawCompletedJob' | tail -3"
+      ],
+      "expect": "The running Job is deleted and a new one starts at each tick."
+    },
+    {
+      "title": "Trigger a manual run and clean up",
+      "why": "Manual runs bypass concurrencyPolicy, so design for idempotency.",
+      "commands": [
+        "kubectl -n kl-lab create job manual-1 --from=cronjob/slow",
+        "kubectl -n kl-lab get jobs",
+        "kubectl -n kl-lab patch cronjob slow -p '{\"spec\":{\"suspend\":true}}'",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "A manual Job runs next to the scheduled one. Lab removed."
+    }
+  ],
+  "interviewAnswer": "I set spec.concurrencyPolicy to Forbid so a new run is skipped while the previous Job is active (Replace if only the latest run matters), and I add bounds: activeDeadlineSeconds and backoffLimit in the Job template so a hung run cannot block the schedule, startingDeadlineSeconds for missed runs, and history limits and a TTL to keep the namespace clean. I verify with kubectl get cronjob,jobs and events such as JobAlreadyActive, and design the work to be idempotent because manual runs bypass the policy.",
+  "commonMistakes": [
+    "Leaving the default `Allow` for work that is not safe to overlap.",
+    "Using Forbid without a deadline, so a hung Job blocks everything.",
+    "Forgetting history limits and TTL, leaving hundreds of Jobs.",
+    "Ignoring time zones in the schedule.",
+    "Non-idempotent jobs that break when retried or overlapped manually."
+  ],
+  "followUps": [
+    "What does `startingDeadlineSeconds` do and what happens after 100 missed schedules?",
+    "How do you set a time zone on a CronJob?",
+    "How do you pause a CronJob and resume it?",
+    "How would you implement distributed locking for jobs across clusters?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

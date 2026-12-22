@@ -1,0 +1,102 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-k8s-control-plane-components",
+  "version": "1.1.0",
+  "title": "Name the control-plane components and what breaks when each one fails",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "List the Kubernetes control-plane and node components. For each, say what the cluster can and cannot do if it is down for ten minutes.",
+  "collections": [
+    "cka",
+    "interview"
+  ],
+  "tags": [
+    "architecture",
+    "control-plane",
+    "etcd",
+    "kubernetes"
+  ],
+  "estimatedMinutes": 12,
+  "points": 100,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Differentiates control plane from data plane impact.",
+      "Mentions etcd quorum/Raft and backups.",
+      "Mentions leader election for scheduler and controller-manager."
+    ],
+    "inefficientApproaches": [
+      "'Everything stops when the API server is down.'"
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Differentiates control plane from data plane impact.\nMentions etcd quorum/Raft and backups.\nMentions leader election for scheduler and controller-manager.",
+    "optimizedWhy": "kube-apiserver: all reads/writes through the API stop but running Pods keep serving. etcd: API cannot persist/read, same effect, and data loss risk if no backup. kube-scheduler: new Pods stay Pending. kube-controller-manager: no self-healing, scaling or rollouts. cloud-controller-manager: no LBs/volumes/node lifecycle from the cloud. kubelet: that node goes NotReady and its Pods are eventually evicted. kube-proxy/CNI: new Service routing or networking breaks on that node. Existing containers keep running because the data plane does not need the control plane.",
+    "unoptimized": "'Everything stops when the API server is down.'",
+    "unoptimizedWhy": "Running Pods and Services keep working; only changes and self-healing stop. Not knowing this causes panic and wrong incident decisions."
+  },
+  "solutions": [
+    "kube-apiserver: all reads/writes through the API stop but running Pods keep serving. etcd: API cannot persist/read, same effect, and data loss risk if no backup. kube-scheduler: new Pods stay Pending. kube-controller-manager: no self-healing, scaling or rollouts. cloud-controller-manager: no LBs/volumes/node lifecycle from the cloud. kubelet: that node goes NotReady and its Pods are eventually evicted. kube-proxy/CNI: new Service routing or networking breaks on that node. Existing containers keep running because the data plane does not need the control plane."
+  ],
+  "interviewAnswer": "kube-apiserver: all reads/writes through the API stop but running Pods keep serving. etcd: API cannot persist/read, same effect, and data loss risk if no backup. kube-scheduler: new Pods stay Pending. kube-controller-manager: no self-healing, scaling or rollouts. cloud-controller-manager: no LBs/volumes/node lifecycle from the cloud. kubelet: that node goes NotReady and its Pods are eventually evicted. kube-proxy/CNI: new Service routing or networking breaks on that node. Existing containers keep running because the data plane does not need the control plane.",
+  "deepDive": [
+    "Separate control plane (decisions) from data plane (running containers and traffic). A control-plane outage is a management outage: your applications keep running and serving traffic because the kubelet, container runtime and network rules are already programmed on nodes.",
+    "etcd is the only stateful component. It uses Raft, so a 3-member cluster tolerates 1 failure and a 5-member tolerates 2. Losing quorum makes the API read-only/unavailable. Back up with etcdctl snapshot save and rehearse restores.",
+    "The kube-apiserver is stateless and horizontally scalable behind a load balancer. The scheduler and controller-manager use leader election (Lease objects) so only one active instance performs work.",
+    "The kubelet is the only component that runs on the node as a regular process (systemd) rather than as a container in most clusters. If the kubelet dies, node-lifecycle controller marks the node NotReady after node-monitor-grace-period (default 40s), taints it, and Pods are evicted after tolerationSeconds (default 300s)."
+  ],
+  "followUps": [
+    "How many etcd members for HA and why odd numbers?",
+    "How do you recover from losing etcd quorum?",
+    "Why do static Pods exist?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "See control-plane Pods on a kubeadm/kind cluster",
+      "why": "They are static Pods in kube-system.",
+      "commands": [
+        "kubectl get pods -n kube-system -o wide"
+      ],
+      "expect": "etcd-*, kube-apiserver-*, kube-controller-manager-*, kube-scheduler-*, coredns, kube-proxy"
+    },
+    {
+      "title": "Find the current leaders",
+      "why": "Leases show which instance holds leadership.",
+      "commands": [
+        "kubectl get lease -n kube-system"
+      ],
+      "expect": "kube-scheduler, kube-controller-manager holders"
+    },
+    {
+      "title": "Check component health",
+      "why": "readyz endpoint of the API server aggregates checks.",
+      "commands": [
+        "kubectl get --raw='/readyz?verbose' | tail -8"
+      ],
+      "expect": "readyz check passed"
+    }
+  ],
+  "setupCommands": [
+    "kubectl get pods -n kube-system -o wide",
+    "kubectl get lease -n kube-system",
+    "kubectl get --raw='/readyz?verbose' | tail -8"
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab   # skip if you already created it",
+    "See control-plane Pods on a kubeadm/kind cluster: `kubectl get pods -n kube-system -o wide`",
+    "Find the current leaders: `kubectl get lease -n kube-system`",
+    "Check component health: `kubectl get --raw='/readyz?verbose' | tail -8`"
+  ],
+  "certificationDomains": {
+    "cka": "Cluster Architecture, Installation & Configuration"
+  }
+}

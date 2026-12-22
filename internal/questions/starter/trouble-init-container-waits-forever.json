@@ -1,0 +1,173 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-init-container-waits-forever",
+  "version": "1.0.0",
+  "title": "Application never starts because the init container waits on a wrong dependency name",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "An init container loops on DNS for `dbb`, while the intended Service is `db`. Correct the dependency reference or the Service name.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "init"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure from the included Kubernetes manifests.",
+    "Use controller status and recent events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster with kubectl access and permission to create namespaced resources."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"db\"},\"spec\":{\"clusterIP\":\"None\",\"selector\":{\"app\":\"db\"},\"ports\":[{\"port\":5432}]}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"db\",\"labels\":{\"app\":\"db\"}},\"spec\":{\"restartPolicy\":\"Always\",\"containers\":[{\"name\":\"db\",\"image\":\"busybox:1.36\",\"command\":[\"sh\",\"-c\",\"sleep 3600\"]}]}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\"}],\"initContainers\":[{\"name\":\"wait-db\",\"image\":\"busybox:1.36\",\"command\":[\"sh\",\"-c\",\"until nslookup dbb; do sleep 2; done\"]}]}}}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl get pods,svc -n kl-question-lab",
+    "kubectl describe pod -n kl-question-lab -l app=web",
+    "kubectl logs -n kl-question-lab deploy/web -c wait-db"
+  ],
+  "expectedSymptoms": [
+    "Pod remains in Init state while the init-container log repeats failed DNS lookups for dbb."
+  ],
+  "reproductionSteps": [
+    "Create an isolated namespace: `kubectl create namespace kl-question-lab`",
+    "Download this question’s YAML and apply it: `kubectl apply --namespace kl-question-lab --filename trouble-init-container-waits-forever.yaml`",
+    "Observe the failure using the investigation commands shown below.",
+    "Apply the repair, verify the healthy-state checks, then remove the namespace: `kubectl delete namespace kl-question-lab`"
+  ],
+  "hints": [
+    "Use `logs -c <init>`.",
+    "Compare the waited name to `kubectl get svc`.",
+    "Bound the loop."
+  ],
+  "solutions": [
+    "Correct the init-container lookup from `dbb` to the real Service `db`, then verify init completion and the application container becomes Ready.",
+    "Root cause: An init container loops on DNS for `dbb`, while the intended Service is `db`. Correct the dependency reference or the Service name."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Correct the init-container lookup from `dbb` to the real Service `db`, then verify init completion and the application container becomes Ready.",
+    "optimizedWhy": "Correcting the name and bounding the wait fixes the hang and makes future errors visible.",
+    "unoptimized": "Remove all initialization ordering or restart the application container while its init container remains blocked.",
+    "unoptimizedWhy": "Restarting the Pod repeats the infinite wait."
+  },
+  "healthyStateChecks": [
+    "The controller reports the expected healthy/available state.",
+    "The scenario-specific failure condition is cleared."
+  ],
+  "brokenStateVerification": [
+    "Pod remains in Init state while the init-container log repeats failed DNS lookups for dbb."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get pods,svc -n kl-question-lab",
+      "kubectl describe pod -n kl-question-lab -l app=web",
+      "kubectl logs -n kl-question-lab deploy/web -c wait-db"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the isolated namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Design and Build"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "An init container that loops until a dependency resolves blocks the app container indefinitely. The Pod stays in `Init:0/1`; there is no error because the init container is still 'running'. The loop's own output is the only clue.",
+    "Here the init container waits for DNS name `dbb` while the Service is `db`. Always read logs of the init container (`-c`), compare the name with `kubectl get svc`, and fix the reference in the Pod template (or the Service name).",
+    "Prevent this with a bounded wait that fails loudly after a deadline."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Init container waits for `dbb`; the Service is `db`.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment db --image=nginx:1.27-alpine",
+        "kubectl -n kl-lab expose deployment db --port=80",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  replicas: 1\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      initContainers:\n      - name: wait-db\n        image: busybox:1.36\n        command: [sh, -c, 'until nslookup dbb; do echo waiting for dbb; sleep 2; done']\n      containers: [{name: c, image: 'nginx:1.27-alpine'}]\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 15",
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "`Init:0/1` that never changes."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab logs deploy/web -c wait-db --tail=4",
+        "kubectl -n kl-lab get svc"
+      ],
+      "expect": "`waiting for dbb`; the only Service is `db`."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab patch deployment web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/initContainers/0/command\",\"value\":[\"sh\",\"-c\",\"for i in $(seq 1 30); do nslookup db && exit 0; sleep 2; done; echo FATAL dependency db not found >&2; exit 1\"]}]'",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=120s"
+      ],
+      "expect": "New Pod passes the init step."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get pods",
+        "kubectl -n kl-lab logs deploy/web -c wait-db --tail=3"
+      ],
+      "expect": "Running 1/1; init log shows `db` resolved."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "The Pod is stuck in Init because its init container waits for a name that does not exist. I read the init container logs, compare the name with the Services, fix the reference, and make the wait bounded with a clear failure so a wrong name surfaces as Init:Error rather than a silent hang.",
+  "commonMistakes": [
+    "Reading only the main container logs.",
+    "Infinite loops without a deadline.",
+    "Fixing DNS when the name is wrong."
+  ],
+  "followUps": [
+    "How do init containers affect effective requests?",
+    "What are native sidecars?",
+    "When use readiness instead?"
+  ]
+}

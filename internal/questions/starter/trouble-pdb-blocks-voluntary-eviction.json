@@ -1,0 +1,172 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-pdb-blocks-voluntary-eviction",
+  "version": "1.0.0",
+  "title": "Node drain is blocked by a PodDisruptionBudget",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A single-replica workload has minAvailable=1, leaving no allowed voluntary disruptions. Check availability intent before maintenance.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "pdb"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure from the included Kubernetes manifests.",
+    "Use controller status and recent events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster with kubectl access and permission to create namespaced resources."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"name\":\"http\",\"containerPort\":80}]}]}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"policy/v1\",\"kind\":\"PodDisruptionBudget\",\"metadata\":{\"name\":\"web-pdb\"},\"spec\":{\"minAvailable\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}}}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl get pdb web-pdb -n kl-question-lab",
+    "kubectl describe pdb web-pdb -n kl-question-lab",
+    "kubectl get pods -n kl-question-lab -l app=web"
+  ],
+  "expectedSymptoms": [
+    "PDB reports disruptionsAllowed=0 and eviction is denied while only one replica is available."
+  ],
+  "reproductionSteps": [
+    "Create an isolated namespace: `kubectl create namespace kl-question-lab`",
+    "Download this question’s YAML and apply it: `kubectl apply --namespace kl-question-lab --filename trouble-pdb-blocks-voluntary-eviction.yaml`",
+    "Observe the failure using the investigation commands shown below.",
+    "Apply the repair, verify the healthy-state checks, then remove the namespace: `kubectl delete namespace kl-question-lab`"
+  ],
+  "hints": [
+    "Check ALLOWED DISRUPTIONS.",
+    "minAvailable equals replicas blocks drains.",
+    "Avoid `--disable-eviction`."
+  ],
+  "solutions": [
+    "Restore sufficient healthy replicas or coordinate a reviewed temporary PDB adjustment before retrying an eviction-based drain; verify disruptionsAllowed and preserve the workload availability objective.",
+    "Root cause: A single-replica workload has minAvailable=1, leaving no allowed voluntary disruptions. Check availability intent before maintenance."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Restore sufficient healthy replicas or coordinate a reviewed temporary PDB adjustment before retrying an eviction-based drain; verify disruptionsAllowed and preserve the workload availability objective.",
+    "optimizedWhy": "More replicas keep protection and allow maintenance.",
+    "unoptimized": "Use kubectl drain --disable-eviction or delete the Pod directly to bypass the protection.",
+    "unoptimizedWhy": "Bypassing the PDB risks the outage it exists to prevent."
+  },
+  "healthyStateChecks": [
+    "The controller reports the expected healthy/available state.",
+    "The scenario-specific failure condition is cleared."
+  ],
+  "brokenStateVerification": [
+    "PDB reports disruptionsAllowed=0 and eviction is denied while only one replica is available."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get pdb web-pdb -n kl-question-lab",
+      "kubectl describe pdb web-pdb -n kl-question-lab",
+      "kubectl get pods -n kl-question-lab -l app=web"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the isolated namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Workloads & Scheduling"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A PodDisruptionBudget limits voluntary disruptions (drain, eviction API). With one replica and `minAvailable: 1`, `disruptionsAllowed` is 0, so `kubectl drain` retries forever with `Cannot evict pod as it would violate the pod's disruption budget`.",
+    "Resolve by changing the design, not bypassing: add replicas so one can be evicted, use `maxUnavailable: 1` where brief downtime is acceptable, or coordinate downtime. `--disable-eviction` bypasses PDBs and risks the outage the PDB protects.",
+    "Check ALLOWED DISRUPTIONS in `kubectl get pdb` before maintenance."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "One replica protected by minAvailable=1.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine --replicas=1",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab create poddisruptionbudget web-pdb --selector=app=web --min-available=1"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab get pdb web-pdb",
+        "NODE=$(kubectl -n kl-lab get pod -l app=web -o jsonpath='{.items[0].spec.nodeName}')",
+        "kubectl -n kl-lab create -f - -o name <<EOF\napiVersion: policy/v1\nkind: Eviction\nmetadata: {name: $(kubectl -n kl-lab get pod -l app=web -o jsonpath='{.items[0].metadata.name}'), namespace: kl-lab}\nEOF"
+      ],
+      "expect": "ALLOWED DISRUPTIONS 0; the eviction request is refused (429)."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab describe pdb web-pdb",
+        "kubectl -n kl-lab get deploy web -o jsonpath='{.spec.replicas}{\"\\n\"}'"
+      ],
+      "expect": "Min available 1, current healthy 1, allowed 0; one replica."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab scale deployment web --replicas=2",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab get pdb web-pdb"
+      ],
+      "expect": "ALLOWED DISRUPTIONS 1."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get pods -o wide",
+        "kubectl -n kl-lab get pdb web-pdb -o jsonpath='{.status.disruptionsAllowed}{\"\\n\"}'"
+      ],
+      "expect": "Two Pods; one disruption allowed, so a drain can proceed one Pod at a time."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "The PDB allows zero disruptions because one replica must always be available. I read ALLOWED DISRUPTIONS, confirm replicas, and fix the design by adding replicas or choosing maxUnavailable where brief downtime is acceptable, rather than bypassing eviction, then verify disruptionsAllowed is above zero before draining.",
+  "commonMistakes": [
+    "Forcing the drain.",
+    "Deleting the PDB casually.",
+    "Single replica with minAvailable 1."
+  ],
+  "followUps": [
+    "minAvailable vs maxUnavailable?",
+    "How do PDBs affect cluster autoscaler?",
+    "Unhealthy pod eviction policy?"
+  ]
+}

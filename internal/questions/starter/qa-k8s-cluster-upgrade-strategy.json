@@ -1,0 +1,93 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-k8s-cluster-upgrade-strategy",
+  "version": "1.1.0",
+  "title": "Upgrading a Kubernetes cluster with zero downtime: order, skew and rollback",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "Describe how you upgrade a production cluster from 1.33 to 1.35. What is version skew policy, what order do you follow and what can go wrong?",
+  "collections": [
+    "cka",
+    "interview"
+  ],
+  "tags": [
+    "kubeadm",
+    "kubernetes",
+    "operations",
+    "upgrade"
+  ],
+  "estimatedMinutes": 15,
+  "points": 150,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Mentions one minor at a time, skew policy, etcd backup, deprecation scan.",
+      "Describes drain/PDB handling and add-on compatibility."
+    ],
+    "inefficientApproaches": [
+      "Jumping several minor versions at once.",
+      "Upgrading nodes before the control plane."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Mentions one minor at a time, skew policy, etcd backup, deprecation scan.\nDescribes drain/PDB handling and add-on compatibility.",
+    "optimizedWhy": "Upgrade one minor version at a time (1.33 -> 1.34 -> 1.35). Order: back up etcd, read release notes and check deprecated API usage; upgrade control plane (kubeadm upgrade plan/apply on the first node, kubeadm upgrade node on the others), then upgrade kubelet/kubectl on control-plane nodes; then drain and upgrade workers one (or one batch) at a time. The API server must be the newest component; kubelets may be up to 3 minor versions behind (as of 1.28+ policy), kubectl +/-1. Rollback is by restoring etcd and the previous binaries, which is why you snapshot first and rehearse in staging.",
+    "unoptimized": "Jumping several minor versions at once.\nUpgrading nodes before the control plane.",
+    "unoptimizedWhy": "Unsupported skew can break the API; kubelets newer than the API server are not allowed."
+  },
+  "solutions": [
+    "Upgrade one minor version at a time (1.33 -> 1.34 -> 1.35). Order: back up etcd, read release notes and check deprecated API usage; upgrade control plane (kubeadm upgrade plan/apply on the first node, kubeadm upgrade node on the others), then upgrade kubelet/kubectl on control-plane nodes; then drain and upgrade workers one (or one batch) at a time. The API server must be the newest component; kubelets may be up to 3 minor versions behind (as of 1.28+ policy), kubectl +/-1. Rollback is by restoring etcd and the previous binaries, which is why you snapshot first and rehearse in staging."
+  ],
+  "interviewAnswer": "Upgrade one minor version at a time (1.33 -> 1.34 -> 1.35). Order: back up etcd, read release notes and check deprecated API usage; upgrade control plane (kubeadm upgrade plan/apply on the first node, kubeadm upgrade node on the others), then upgrade kubelet/kubectl on control-plane nodes; then drain and upgrade workers one (or one batch) at a time. The API server must be the newest component; kubelets may be up to 3 minor versions behind (as of 1.28+ policy), kubectl +/-1. Rollback is by restoring etcd and the previous binaries, which is why you snapshot first and rehearse in staging.",
+  "deepDive": [
+    "Pre-checks: kubectl get --raw /metrics | grep apiserver_requested_deprecated_apis (or tools like pluto/kubent) to find removed API versions in manifests/Helm charts; confirm add-ons (CNI, CSI, ingress, cert-manager) support the target version; PodDisruptionBudgets allow drains; enough spare capacity for surge.",
+    "Managed services (EKS/GKE/AKS) upgrade the control plane for you; you still upgrade node groups (rolling replace, blue/green node pools) and add-ons. Surge upgrades create new nodes before draining old ones.",
+    "Common failures: a PDB with minAvailable equal to replicas blocks drain forever, local storage Pods without safe eviction, CNI or CSI incompatibility, webhook with failurePolicy: Fail pointing at a Pod that is being drained, and removed APIs in Helm releases."
+  ],
+  "followUps": [
+    "How do you roll back a failed control-plane upgrade?",
+    "What is kubeadm upgrade plan?",
+    "How do you upgrade managed node groups without downtime?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Check versions and skew",
+      "why": "Server vs node versions.",
+      "commands": [
+        "kubectl version",
+        "kubectl get nodes -o wide"
+      ],
+      "expect": "Server and kubelet versions"
+    },
+    {
+      "title": "Find deprecated API calls in use",
+      "why": "Metric counts requests to deprecated APIs.",
+      "commands": [
+        "kubectl get --raw /metrics | grep apiserver_requested_deprecated_apis | head -5 || true"
+      ],
+      "expect": "Often empty on a fresh cluster"
+    }
+  ],
+  "setupCommands": [
+    "kubectl version",
+    "kubectl get nodes -o wide",
+    "kubectl get --raw /metrics | grep apiserver_requested_deprecated_apis | head -5 || true"
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab   # skip if you already created it",
+    "Check versions and skew: `kubectl version`",
+    "Find deprecated API calls in use: `kubectl get --raw /metrics | grep apiserver_requested_deprecated_apis | head -5 || true`"
+  ],
+  "certificationDomains": {
+    "cka": "Cluster Architecture, Installation & Configuration"
+  }
+}

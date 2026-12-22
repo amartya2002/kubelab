@@ -1,0 +1,87 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-obs-prometheus-promql-essentials",
+  "version": "1.1.0",
+  "title": "Prometheus and PromQL essentials: rate, histograms, labels and cardinality",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Explain Prometheus' pull model, metric types, and write queries for request rate, error ratio and p99 latency. What is cardinality and why can it kill Prometheus?",
+  "collections": [
+    "devops-observability",
+    "interview"
+  ],
+  "tags": [
+    "metrics",
+    "prometheus",
+    "promql"
+  ],
+  "estimatedMinutes": 12,
+  "points": 100,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Describes counter/histogram usage correctly.",
+      "Writes error ratio and p99 queries.",
+      "Explains cardinality risk."
+    ],
+    "inefficientApproaches": [
+      "Using user IDs as labels."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Describes counter/histogram usage correctly.\nWrites error ratio and p99 queries.\nExplains cardinality risk.",
+    "optimizedWhy": "Prometheus scrapes /metrics endpoints on a schedule and stores time series (name + label set). Types: counter (only increases; use rate()), gauge, histogram (cumulative buckets; use histogram_quantile on rate of buckets), summary. Queries: rate: sum(rate(http_requests_total[5m])) by (service); error ratio: sum(rate(http_requests_total{code=~\"5..\"}[5m])) / sum(rate(http_requests_total[5m])); p99: histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket[5m])) by (le)). Cardinality is the number of distinct label combinations; unbounded labels (user_id, URL path with IDs, pod UID churn) create millions of series and exhaust memory, so keep labels bounded and use recording rules and relabeling to drop dimensions.",
+    "unoptimized": "Using user IDs as labels.",
+    "unoptimizedWhy": "Each unique value is a new series; memory grows without bound."
+  },
+  "solutions": [
+    "Prometheus scrapes /metrics endpoints on a schedule and stores time series (name + label set). Types: counter (only increases; use rate()), gauge, histogram (cumulative buckets; use histogram_quantile on rate of buckets), summary. Queries: rate: sum(rate(http_requests_total[5m])) by (service); error ratio: sum(rate(http_requests_total{code=~\"5..\"}[5m])) / sum(rate(http_requests_total[5m])); p99: histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket[5m])) by (le)). Cardinality is the number of distinct label combinations; unbounded labels (user_id, URL path with IDs, pod UID churn) create millions of series and exhaust memory, so keep labels bounded and use recording rules and relabeling to drop dimensions."
+  ],
+  "interviewAnswer": "Prometheus scrapes /metrics endpoints on a schedule and stores time series (name + label set). Types: counter (only increases; use rate()), gauge, histogram (cumulative buckets; use histogram_quantile on rate of buckets), summary. Queries: rate: sum(rate(http_requests_total[5m])) by (service); error ratio: sum(rate(http_requests_total{code=~\"5..\"}[5m])) / sum(rate(http_requests_total[5m])); p99: histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket[5m])) by (le)). Cardinality is the number of distinct label combinations; unbounded labels (user_id, URL path with IDs, pod UID churn) create millions of series and exhaust memory, so keep labels bounded and use recording rules and relabeling to drop dimensions.",
+  "deepDive": [
+    "rate() handles counter resets and needs at least two samples within the range (use window >= 4x scrape interval). increase() = rate * window. Never graph raw counters or take rate of a gauge.",
+    "Aggregation without 'by (le)' breaks histogram_quantile. Quantiles of quantiles are meaningless; averages of averages mislead.",
+    "Long-term storage and HA: Thanos/Cortex/Mimir/VictoriaMetrics; Alertmanager groups, routes, silences and inhibits alerts."
+  ],
+  "followUps": [
+    "Recording rules vs alert rules?",
+    "Why is histogram_quantile approximate?",
+    "How do you federate or scale Prometheus?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Try PromQL syntax offline with promtool",
+      "why": "Parse an expression (install: brew install prometheus).",
+      "commands": [
+        "printf 'sum(rate(http_requests_total{code=~\"5..\"}[5m])) / sum(rate(http_requests_total[5m]))' > /tmp/kl-q.promql",
+        "cat /tmp/kl-q.promql",
+        "promtool query instant --help >/dev/null 2>&1 && echo 'promtool available' || echo 'promtool not installed: skip'"
+      ],
+      "expect": "Expression shown"
+    }
+  ],
+  "setupCommands": [
+    "printf 'sum(rate(http_requests_total{code=~\"5..\"}[5m])) / sum(rate(http_requests_total[5m]))' > /tmp/kl-q.promql",
+    "cat /tmp/kl-q.promql",
+    "promtool query instant --help >/dev/null 2>&1 && echo 'promtool available' || echo 'promtool not installed: skip'"
+  ],
+  "reproductionSteps": [
+    "Try PromQL syntax offline with promtool: `printf 'sum(rate(http_requests_total{code=~\"5..\"}[5m])) / sum(rate(http_requests_total[5m]))' > /tmp/kl-q.promql`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "rm -f /tmp/kl-q.promql"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  }
+}

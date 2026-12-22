@@ -1,0 +1,150 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "cks-image-scanning-supply-chain",
+  "version": "1.0.0",
+  "title": "Securing the container image supply chain",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "How do you prevent vulnerable or untrusted images from reaching production clusters?",
+  "collections": [
+    "cks",
+    "devops-cicd",
+    "interview"
+  ],
+  "tags": [
+    "ci-cd",
+    "images",
+    "security",
+    "supply-chain"
+  ],
+  "estimatedMinutes": 15,
+  "points": 150,
+  "source": "certification",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "reproductionSteps": [
+    "trivy image nginx:1.19   # shows many CVEs",
+    "cosign verify --key cosign.pub ghcr.io/ORG/APP:1.0"
+  ],
+  "setupCommands": [
+    "trivy image --severity HIGH,CRITICAL IMAGE",
+    "kubectl get pods -A -o jsonpath='{..image}' | tr ' ' '\\n' | sort -u"
+  ],
+  "hints": [
+    "Scan, sign, enforce.",
+    "Digests not tags.",
+    "Rescan after build."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Build minimal images (distroless), scan in CI (Trivy/Grype) with fail thresholds, sign images (cosign/Sigstore), generate SBOMs, pin by digest, and enforce at admission (Kyverno/Gatekeeper: allowed registries + signature verification)."
+    ],
+    "inefficientApproaches": [
+      "Scan images once a quarter.",
+      "Trust :latest from Docker Hub."
+    ],
+    "rootCause": "Without admission control, any image reference that kubelet can pull will run."
+  },
+  "solutionAnalysis": {
+    "optimized": "Build minimal images (distroless), scan in CI (Trivy/Grype) with fail thresholds, sign images (cosign/Sigstore), generate SBOMs, pin by digest, and enforce at admission (Kyverno/Gatekeeper: allowed registries + signature verification).",
+    "optimizedWhy": "Layered controls from build to admission stop untrusted images.",
+    "unoptimized": "Scan images once a quarter.\nTrust :latest from Docker Hub.",
+    "unoptimizedWhy": "Scanning without enforcement lets bad images through."
+  },
+  "solutions": [
+    "Root cause: Without admission control, any image reference that kubelet can pull will run.",
+    "Correct approach: Build minimal images (distroless), scan in CI (Trivy/Grype) with fail thresholds, sign images (cosign/Sigstore), generate SBOMs, pin by digest, and enforce at admission (Kyverno/Gatekeeper: allowed registries + signature verification)."
+  ],
+  "fixCommands": [
+    "# Kyverno policy: verifyImages for ghcr.io/ORG/* with cosign public key",
+    "# CI: trivy image --exit-code 1 --severity CRITICAL $IMAGE"
+  ],
+  "verifyCommands": [
+    "kubectl run bad --image=docker.io/library/nginx:latest   # denied by policy"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Defence in depth across the pipeline: build from minimal, pinned base images (digest), scan images and dependencies for vulnerabilities (Trivy, Grype) and fail the build above a severity threshold, generate an SBOM (Syft), sign images and attestations (cosign/Sigstore), store them in a trusted private registry, and enforce at admission that only signed images from allowed registries run (Kyverno, OPA Gatekeeper, Sigstore policy-controller, ValidatingAdmissionPolicy).",
+    "Runtime: scan continuously because new CVEs appear after build (registry scanning, in-cluster scanners like Trivy Operator), use read-only roots and least privilege, and have a patch/rebuild process. Pin by digest (tags are mutable), avoid `latest`, restrict registries by policy, use imagePullSecrets/IAM with least privilege and protect CI credentials and build provenance (SLSA).",
+    "Verify enforcement: attempt to deploy an unsigned or disallowed image and confirm it is rejected."
+  ],
+  "walkthrough": [
+    {
+      "title": "Scan an image and gate the build",
+      "why": "Fail on HIGH/CRITICAL.",
+      "commands": [
+        "trivy image --severity HIGH,CRITICAL --exit-code 1 nginx:1.27-alpine; echo exit=$?",
+        "trivy image --format json -o report.json myapp:1.0"
+      ],
+      "expect": "A findings table; non-zero exit blocks the CI job."
+    },
+    {
+      "title": "Generate an SBOM",
+      "why": "Know what is inside.",
+      "commands": [
+        "syft myapp:1.0 -o spdx-json > sbom.spdx.json",
+        "trivy sbom sbom.spdx.json --severity HIGH,CRITICAL"
+      ],
+      "expect": "An SBOM that can be rescanned later."
+    },
+    {
+      "title": "Sign and verify with cosign",
+      "why": "Prove origin and integrity.",
+      "commands": [
+        "cosign generate-key-pair",
+        "cosign sign --key cosign.key registry.example.com/myapp@sha256:<digest>",
+        "cosign verify --key cosign.pub registry.example.com/myapp@sha256:<digest>"
+      ],
+      "expect": "Signature verified for the digest."
+    },
+    {
+      "title": "Audit what is running",
+      "why": "Find images by registry and tag.",
+      "commands": [
+        "kubectl get pods -A -o jsonpath='{..image}' | tr ' ' '\\n' | sort -u",
+        "kubectl get pods -A -o jsonpath='{..image}' | tr ' ' '\\n' | grep -v '^registry.example.com/' | sort -u"
+      ],
+      "expect": "Unapproved registries or unpinned tags stand out."
+    },
+    {
+      "title": "Enforce at admission",
+      "why": "Reject unsigned or disallowed images.",
+      "commands": [
+        "kubectl apply -f - <<'EOF'\napiVersion: kyverno.io/v1\nkind: ClusterPolicy\nmetadata: {name: verify-images}\nspec:\n  validationFailureAction: Enforce\n  rules:\n  - name: signed-images\n    match: {any: [{resources: {kinds: [Pod]}}]}\n    verifyImages:\n    - imageReferences: [\"registry.example.com/*\"]\n      attestors: [{entries: [{keys: {publicKeys: \"<cosign.pub contents>\"}}]}]\nEOF",
+        "kubectl run bad --image=docker.io/library/nginx:latest"
+      ],
+      "expect": "The unsigned/unapproved image is rejected with a policy message."
+    },
+    {
+      "title": "Operate continuously",
+      "why": "New CVEs appear after build.",
+      "commands": [
+        "# registry or in-cluster scanning (Trivy Operator) with alerts",
+        "# rebuild base images regularly, pin digests via Renovate/Dependabot"
+      ],
+      "expect": "Patching is routine, not an incident."
+    }
+  ],
+  "interviewAnswer": "I build from minimal pinned bases, scan images and dependencies in CI with a severity gate, produce SBOMs, sign images and attestations with cosign, keep them in a trusted registry, and enforce at admission with Kyverno, Gatekeeper or policy-controller that only signed images from approved registries run, pinned by digest. I also rescan running workloads continuously, patch and rebuild routinely, and protect CI credentials and provenance, verifying enforcement by trying to deploy a disallowed image.",
+  "commonMistakes": [
+    "Scanning only once.",
+    "Tags instead of digests.",
+    "No admission enforcement."
+  ],
+  "followUps": [
+    "SLSA levels?",
+    "Keyless signing?",
+    "VEX documents?"
+  ]
+}

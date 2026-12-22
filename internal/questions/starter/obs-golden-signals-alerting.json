@@ -1,0 +1,140 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "obs-golden-signals-alerting",
+  "version": "1.0.0",
+  "title": "Design alerting that doesn't page for noise",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "The on-call gets 200 alerts/week, mostly CPU > 80%. How do you redesign alerting?",
+  "collections": [
+    "devops-observability",
+    "interview"
+  ],
+  "tags": [
+    "alerting",
+    "slo",
+    "sre"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "setupCommands": [
+    "# count alerts by name over 30 days in Alertmanager / PagerDuty analytics"
+  ],
+  "hints": [
+    "Symptoms over causes.",
+    "Burn rate.",
+    "Every page needs an action."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Alert on symptoms users feel (SLO burn rate on latency/errors), not causes. Use multi-window burn-rate alerts; route causes (CPU, disk) to tickets/dashboards. Every page must be actionable with a runbook."
+    ],
+    "inefficientApproaches": [
+      "Raise all thresholds.",
+      "Mute noisy alerts."
+    ],
+    "rootCause": "Cause-based static thresholds don't correlate with user pain."
+  },
+  "solutionAnalysis": {
+    "optimized": "Alert on symptoms users feel (SLO burn rate on latency/errors), not causes. Use multi-window burn-rate alerts; route causes (CPU, disk) to tickets/dashboards. Every page must be actionable with a runbook.",
+    "optimizedWhy": "Alerting on user-facing SLO burn pages only when it matters.",
+    "unoptimized": "Raise all thresholds.\nMute noisy alerts.",
+    "unoptimizedWhy": "Cause-based thresholds create noise and burnout."
+  },
+  "solutions": [
+    "Root cause: Cause-based static thresholds don't correlate with user pain.",
+    "Correct approach: Alert on symptoms users feel (SLO burn rate on latency/errors), not causes. Use multi-window burn-rate alerts; route causes (CPU, disk) to tickets/dashboards. Every page must be actionable with a runbook."
+  ],
+  "fixCommands": [
+    "# (sum(rate(http_requests_total{code=~\"5..\"}[1h])) / sum(rate(http_requests_total[1h]))) > 14.4 * 0.001"
+  ],
+  "verifyCommands": [
+    "Pages/week trend down while incident detection stays."
+  ],
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "Alert on symptoms users feel, not every cause: the four golden signals are latency, traffic, errors and saturation. 'CPU > 80%' is a cause metric that is often harmless; it pages without a user impact. Page when users are affected or about to be (SLO burn), ticket for the rest.",
+    "Redesign: define SLIs/SLOs (for example 99.9% of checkout requests succeed under 500ms), alert on multi-window multi-burn-rate error-budget consumption (for example 14.4x burn over 1h and 5m pages; 6x over 6h and 30m tickets), keep saturation alerts predictive (disk full in 4h, queue growing) rather than static thresholds, and use `for:` durations and inhibition to cut flapping. Every page must be actionable with a runbook, have an owner and be urgent; delete or downgrade the rest.",
+    "Measure alert quality: count alerts by name and outcome (actionable vs noise) over 30 days, review weekly, track pages per on-call shift, and set a budget. Dashboards for diagnosis, alerts for decisions."
+  ],
+  "walkthrough": [
+    {
+      "title": "Measure the current noise",
+      "why": "Data first.",
+      "commands": [
+        "# Alertmanager/PagerDuty: count alerts by alertname over 30 days",
+        "curl -s localhost:9093/api/v2/alerts | jq -r '.[].labels.alertname' | sort | uniq -c | sort -rn | head"
+      ],
+      "expect": "A ranking of the noisiest alerts."
+    },
+    {
+      "title": "Classify each alert",
+      "why": "Actionable? urgent? user-impacting?",
+      "commands": [
+        "# for each alert: did a human act? was it urgent? was there user impact?",
+        "# delete: no action; ticket: not urgent; page: urgent+actionable"
+      ],
+      "expect": "A short list worth paging on."
+    },
+    {
+      "title": "Define SLIs and SLOs",
+      "why": "What users care about.",
+      "commands": [
+        "# availability: sum(rate(http_requests_total{code!~\"5..\"}[5m])) / sum(rate(http_requests_total[5m]))",
+        "# latency: histogram_quantile(0.99, sum by (le)(rate(http_request_duration_seconds_bucket[5m])))"
+      ],
+      "expect": "Concrete SLIs with targets."
+    },
+    {
+      "title": "Alert on burn rate",
+      "why": "Multi-window, multi-burn-rate rules.",
+      "commands": [
+        "cat > slo-alerts.yaml <<'EOF'\ngroups:\n- name: slo\n  rules:\n  - alert: ErrorBudgetBurnFast\n    expr: (sum(rate(http_requests_total{code=~\"5..\"}[5m])) / sum(rate(http_requests_total[5m])) > 14.4*0.001) and (sum(rate(http_requests_total{code=~\"5..\"}[1h])) / sum(rate(http_requests_total[1h])) > 14.4*0.001)\n    for: 2m\n    labels: {severity: page}\n    annotations: {runbook: https://runbooks.example.com/slo-burn}\nEOF",
+        "promtool check rules slo-alerts.yaml"
+      ],
+      "expect": "Valid rules; pages only on fast budget burn."
+    },
+    {
+      "title": "Make saturation predictive",
+      "why": "Time to full, not percentage.",
+      "commands": [
+        "# predict_linear(node_filesystem_avail_bytes[6h], 4*3600) < 0   (ticket)",
+        "# queue depth growing for 15m (ticket)"
+      ],
+      "expect": "Warnings before impact."
+    },
+    {
+      "title": "Review and iterate",
+      "why": "Close the loop weekly.",
+      "commands": [
+        "# weekly: review pages, delete noise, add missing coverage from incidents",
+        "# target: <2 pages per on-call shift, every page actionable"
+      ],
+      "expect": "Page volume drops and trust rises."
+    }
+  ],
+  "interviewAnswer": "I measure which alerts fire and whether anyone acted, then keep pages only for urgent, actionable, user-impacting conditions. I define SLIs and SLOs on the golden signals and page on multi-window error-budget burn rates, use predictive saturation alerts as tickets, delete or downgrade cause-based alerts like CPU over 80%, add for-durations, inhibition and runbooks, and review weekly against a target of a few pages per shift.",
+  "commonMistakes": [
+    "Paging on CPU.",
+    "No runbooks.",
+    "No review loop."
+  ],
+  "followUps": [
+    "Error budgets?",
+    "Alert fatigue metrics?",
+    "Inhibition rules?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

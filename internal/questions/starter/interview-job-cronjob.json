@@ -1,0 +1,134 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-job-cronjob",
+  "version": "1.0.0",
+  "title": "When would you use a Job or CronJob, and what does parallelism guarantee?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "A Job manages Pods toward a completion target; a CronJob creates Jobs on a schedule. Job completions, parallelism, backoff limits, deadlines, and restart policy influence retries and concurrency. They do not make a task exactly-once: workloads should tolerate retries and duplicate execution. CronJob concurrency policy controls overlap between scheduled Jobs, not application-level idempotency.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "ckad"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes control-plane or workload behavior.",
+    "Name the evidence that distinguishes likely causes.",
+    "Choose a safe, scoped remediation and describe how to verify it."
+  ],
+  "hints": [
+    "Separate desired successful completions from concurrent Pods and from retry behavior.",
+    "Read Job conditions (`Failed`, `BackoffLimitExceeded`, `DeadlineExceeded`) then the Pod logs and exit codes.",
+    "CronJob `concurrencyPolicy` and `startingDeadlineSeconds` explain skipped or overlapping runs; `suspend` explains silence.",
+    "Assume at-least-once execution and design idempotent work."
+  ],
+  "solutions": [
+    "Make work idempotent or deduplicate it, define resource/time limits, and inspect Job conditions and Pod termination details when work fails."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "ckad": "Application Design and Build"
+  },
+  "solutionAnalysis": {
+    "optimized": "Make work idempotent or deduplicate it, define resource/time limits, and inspect Job conditions and Pod termination details when work fails.",
+    "optimizedWhy": "Idempotent work with explicit time and resource limits, plus Job conditions and Pod exit details for diagnosis, keeps retries safe and failures visible.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Relying on the Job controller for exactly-once behavior or leaving overlap and history unconstrained produces duplicate side effects and piles of stale Pods."
+  },
+  "deepDive": [
+    "A Job creates Pods and tracks completions. Key fields: `completions` (how many successful Pods are needed), `parallelism` (how many Pods run at once), `backoffLimit` (failed Pod retries before the Job fails, default 6, with exponential back-off), `activeDeadlineSeconds` (total time budget), `ttlSecondsAfterFinished` (auto-cleanup), and the Pod `restartPolicy`, which must be `Never` or `OnFailure`. `completionMode: Indexed` gives every Pod a stable index through `JOB_COMPLETION_INDEX`, which is how you shard work.",
+    "Parallelism is a ceiling, not a guarantee: a Job asks for up to N Pods at once, but scheduling, quota and node capacity decide how many run. Jobs are at-least-once. A Pod can be evicted, a node can disappear, or a Pod can finish work and fail to report before the controller counts it, so the same unit of work can run twice. Idempotency (idempotent writes, deduplication keys, locks, transactional outbox) is the application's job.",
+    "A CronJob creates Jobs on a cron schedule (`schedule`, optional `timeZone`). `concurrencyPolicy` decides overlap: `Allow` (default), `Forbid` (skip if the previous run is active) or `Replace` (cancel the old run). `startingDeadlineSeconds` limits how late a missed start may still run; if more than 100 schedules were missed the controller stops scheduling and logs an error. `suspend: true` pauses it. `successfulJobsHistoryLimit` and `failedJobsHistoryLimit` control kept history.",
+    "Debug failed work with the chain CronJob -> Job (`conditions`, `Failed` reason `BackoffLimitExceeded` or `DeadlineExceeded`) -> Pods (`kubectl logs`, exit codes, events). With `restartPolicy: OnFailure` the container restarts inside the same Pod and logs can be lost between attempts, while `Never` creates a new Pod per attempt, which keeps evidence of each failure."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a parallel Job and watch the counts",
+      "why": "Shows completions and parallelism in action.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: batch/v1\nkind: Job\nmetadata: {name: batch}\nspec:\n  completions: 6\n  parallelism: 2\n  backoffLimit: 2\n  template:\n    spec:\n      restartPolicy: Never\n      terminationGracePeriodSeconds: 1\n      containers:\n      - name: w\n        image: busybox:1.36\n        command: [sh, -c, 'echo work-$JOB_COMPLETION_INDEX; sleep 5']\nEOF",
+        "kubectl -n kl-lab get pods -l job-name=batch -w   # Ctrl-C after a few seconds"
+      ],
+      "expect": "At most 2 Pods run at the same time until 6 have succeeded."
+    },
+    {
+      "title": "Check Job status and logs",
+      "why": "Status fields summarize active, succeeded and failed Pods.",
+      "commands": [
+        "kubectl -n kl-lab wait --for=condition=complete job/batch --timeout=120s",
+        "kubectl -n kl-lab get job batch -o jsonpath='{.status}{\"\\n\"}'",
+        "kubectl -n kl-lab logs -l job-name=batch --tail=1"
+      ],
+      "expect": "succeeded=6, active absent, and a Complete condition."
+    },
+    {
+      "title": "Force failures and see backoffLimit",
+      "why": "Failed Pods are retried with exponential back-off, then the Job fails. backoffLimit is immutable, so it is set in the manifest.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: batch/v1\nkind: Job\nmetadata: {name: failing}\nspec:\n  backoffLimit: 1\n  template:\n    spec:\n      restartPolicy: Never\n      terminationGracePeriodSeconds: 1\n      containers:\n      - name: c\n        image: busybox:1.36\n        command: [sh, -c, 'echo trying; exit 1']\nEOF",
+        "sleep 45",
+        "kubectl -n kl-lab get job failing -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{\"\\n\"}{end}'",
+        "kubectl -n kl-lab get pods -l job-name=failing"
+      ],
+      "expect": "`Failed=True BackoffLimitExceeded` and two failed Pods (the first attempt plus one retry), each keeping its own logs because restartPolicy is Never."
+    },
+    {
+      "title": "Create a CronJob with Forbid and observe overlap handling",
+      "why": "Concurrency policy protects non-reentrant work.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: batch/v1\nkind: CronJob\nmetadata: {name: tick}\nspec:\n  schedule: '* * * * *'\n  concurrencyPolicy: Forbid\n  successfulJobsHistoryLimit: 2\n  failedJobsHistoryLimit: 2\n  jobTemplate:\n    spec:\n      ttlSecondsAfterFinished: 120\n      template:\n        spec:\n          restartPolicy: Never\n          terminationGracePeriodSeconds: 1\n          containers:\n          - name: c\n            image: busybox:1.36\n            command: [sh, -c, 'date; sleep 90']\nEOF",
+        "sleep 130",
+        "kubectl -n kl-lab get cronjob tick",
+        "kubectl -n kl-lab get jobs"
+      ],
+      "expect": "Only one active Job at a time: the next scheduled run is skipped while the previous one runs for 90 seconds."
+    },
+    {
+      "title": "Suspend, inspect and trigger manually",
+      "why": "Operational controls you will use in incidents.",
+      "commands": [
+        "kubectl -n kl-lab patch cronjob tick -p '{\"spec\":{\"suspend\":true}}'",
+        "kubectl -n kl-lab create job manual-run --from=cronjob/tick",
+        "kubectl -n kl-lab get cronjob tick -o jsonpath='{.spec.suspend} {.status.lastScheduleTime}{\"\\n\"}'"
+      ],
+      "expect": "suspend true and a manually created Job from the template."
+    },
+    {
+      "title": "Clean up",
+      "why": "Deleting the namespace removes Jobs, Pods and CronJobs.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "A Job is for run-to-completion work, with completions, parallelism, backoffLimit, activeDeadlineSeconds and a restartPolicy of Never or OnFailure; a CronJob creates Jobs on a schedule with a concurrencyPolicy for overlap. Parallelism is only an upper bound and neither is exactly-once: Pods can be retried, evicted or duplicated, so the work must be idempotent or deduplicated. When work fails I follow CronJob to Job conditions (BackoffLimitExceeded, DeadlineExceeded) to Pod logs and exit codes, and I set time limits, TTL cleanup, history limits and resource requests so failures are visible and do not accumulate.",
+  "commonMistakes": [
+    "Assuming a Job runs each unit of work exactly once.",
+    "Using `restartPolicy: Always` in a Job template, which is invalid, or `OnFailure` when you need separate Pods per failure for evidence.",
+    "Leaving the default `concurrencyPolicy: Allow` for jobs that must not overlap.",
+    "Not setting `ttlSecondsAfterFinished` or history limits, which leaves thousands of finished Pods.",
+    "Ignoring time zones: CronJob schedules use the controller's time zone unless `timeZone` is set."
+  ],
+  "followUps": [
+    "How does an Indexed Job help shard a large dataset?",
+    "What happens if the CronJob controller misses schedules (for example during control-plane downtime)?",
+    "How do you make a database batch job idempotent?",
+    "When would you choose a queue-based worker Deployment over a Job?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

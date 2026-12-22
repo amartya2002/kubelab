@@ -1,0 +1,143 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "cka-practice-pv-reclaim-policy",
+  "version": "1.0.0",
+  "title": "Protect persistent data when a claim is deleted",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "A dynamically provisioned volume must retain its underlying data after its PVC is removed.",
+  "collections": [
+    "cka"
+  ],
+  "tags": [
+    "kubernetes",
+    "cka",
+    "practice",
+    "storage"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl get pv -o wide; kubectl get pv PV -o yaml"
+  ],
+  "hints": [
+    "The reclaim policy is a property of the PV; patch the PV before deleting the PVC.",
+    "`Retain` leaves the PV `Released` with a stale `claimRef`; it is not reusable automatically.",
+    "To rebind, clear `spec.claimRef` or create a PVC with `volumeName`, after deciding what to do with old data.",
+    "A retained PV does not disappear with the namespace; delete it and its backing disk deliberately."
+  ],
+  "solutions": [
+    "Set the PV reclaimPolicy to Retain before deleting the PVC, verify the PV policy, and document the manual recovery path."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Set the PV reclaimPolicy to Retain before deleting the PVC, verify the PV policy, and document the manual recovery path.",
+    "optimizedWhy": "Setting Retain on the PV first and documenting the recovery path protects the data and gives a safe manual process to reuse it.",
+    "unoptimized": "Deleting the PVC first with a Delete reclaim policy can remove the backing storage.",
+    "unoptimizedWhy": "Relying on the StorageClass default or deleting first can destroy the volume irrecoverably."
+  },
+  "certificationDomains": {
+    "cka": "Storage"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A PersistentVolume's `persistentVolumeReclaimPolicy` decides what happens to the underlying storage when its bound PVC is deleted. `Delete` (the default for dynamically provisioned volumes in most StorageClasses) removes the PV and the backing storage (the cloud disk). `Retain` keeps the PV and data: the PV moves to `Released`, still holds `claimRef` to the old claim, and is not available for a new claim until an administrator cleans it. `Recycle` is deprecated.",
+    "To protect data you must set `Retain` before the PVC is deleted: `kubectl patch pv <pv> -p '{\"spec\":{\"persistentVolumeReclaimPolicy\":\"Retain\"}}'`. Setting the StorageClass reclaimPolicy only affects newly provisioned volumes; existing PVs keep their own policy, which is why the task says to change the PV. Verify with `kubectl get pv` (RECLAIM POLICY column). The PV object is the pointer to the real disk, so deleting a Retain PV only removes the Kubernetes object, not the cloud disk; record the volume ID if you may need to re-import it.",
+    "Recovery path: after the PVC is deleted the PV is `Released`. To reuse: confirm data is safe, then either (a) clear the `claimRef` (`kubectl patch pv <pv> --type=json -p '[{\"op\":\"remove\",\"path\":\"/spec/claimRef\"}]'`) so the PV becomes `Available`, and create a new PVC that matches (storageClass, size, accessModes) or names it with `volumeName`, or (b) create a PVC with `volumeName: <pv>` and set `claimRef` appropriately. Clean the data first if the new tenant should not see it. For StatefulSets, deleting the PVC or namespace follows the same rules, so protect important volumes with Retain plus backups or snapshots."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a PVC and a Pod that writes data",
+      "why": "The PV is created dynamically.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data}\nspec:\n  accessModes: [ReadWriteOnce]\n  resources: {requests: {storage: 100Mi}}\n---\napiVersion: v1\nkind: Pod\nmetadata: {name: writer}\nspec:\n  terminationGracePeriodSeconds: 1\n  volumes: [{name: d, persistentVolumeClaim: {claimName: data}}]\n  containers:\n  - {name: c, image: 'busybox:1.36', command: [sh, -c, 'echo precious > /data/file; sleep 3600'], volumeMounts: [{name: d, mountPath: /data}]}\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/writer --timeout=120s",
+        "PV=$(kubectl -n kl-lab get pvc data -o jsonpath='{.spec.volumeName}')",
+        "kubectl get pv $PV"
+      ],
+      "expect": "PV Bound with RECLAIM POLICY Delete."
+    },
+    {
+      "title": "Set Retain before deleting anything",
+      "why": "Order matters: patching after the PVC is gone is too late if the PV is already deleted.",
+      "commands": [
+        "kubectl patch pv $PV -p '{\"spec\":{\"persistentVolumeReclaimPolicy\":\"Retain\"}}'",
+        "kubectl get pv $PV -o custom-columns=NAME:.metadata.name,RECLAIM:.spec.persistentVolumeReclaimPolicy,STATUS:.status.phase"
+      ],
+      "expect": "RECLAIM `Retain`, STATUS `Bound`."
+    },
+    {
+      "title": "Delete the Pod and the PVC",
+      "why": "The PV should survive.",
+      "commands": [
+        "kubectl -n kl-lab delete pod writer --wait=true",
+        "kubectl -n kl-lab delete pvc data --wait=true",
+        "kubectl get pv $PV"
+      ],
+      "expect": "The PV remains with STATUS `Released` and CLAIM `kl-lab/data`."
+    },
+    {
+      "title": "Show that a new claim cannot bind a Released PV",
+      "why": "claimRef still points to the old PVC.",
+      "commands": [
+        "kubectl get pv $PV -o jsonpath='{.spec.claimRef.namespace}/{.spec.claimRef.name}{\"\\n\"}'",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data2}\nspec:\n  accessModes: [ReadWriteOnce]\n  volumeName: PVNAME\n  resources: {requests: {storage: 100Mi}}\nEOF"
+      ],
+      "expect": "Replace the placeholder with the PV name; the claim stays Pending (`volume ... already bound to a different claim`)."
+    },
+    {
+      "title": "Make the PV Available again by clearing claimRef and bind a new claim",
+      "why": "The recovery path, after deciding whether the old data may be reused.",
+      "commands": [
+        "kubectl patch pv $PV --type=json -p '[{\"op\":\"remove\",\"path\":\"/spec/claimRef\"}]'",
+        "kubectl get pv $PV",
+        "kubectl -n kl-lab delete pvc data2 --ignore-not-found",
+        "kubectl -n kl-lab apply -f - <<EOF\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data2}\nspec:\n  accessModes: [ReadWriteOnce]\n  volumeName: $PV\n  resources: {requests: {storage: 100Mi}}\nEOF",
+        "kubectl -n kl-lab run reader --image=busybox:1.36 --restart=Never --overrides='{\"spec\":{\"terminationGracePeriodSeconds\":1,\"volumes\":[{\"name\":\"d\",\"persistentVolumeClaim\":{\"claimName\":\"data2\"}}],\"containers\":[{\"name\":\"c\",\"image\":\"busybox:1.36\",\"command\":[\"sleep\",\"3600\"],\"volumeMounts\":[{\"name\":\"d\",\"mountPath\":\"/data\"}]}]}}'",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/reader --timeout=120s",
+        "kubectl -n kl-lab exec reader -- cat /data/file"
+      ],
+      "expect": "PV `Available`, then `Bound` to data2, and the reader prints `precious`: the data survived."
+    },
+    {
+      "title": "Clean up, including the retained PV",
+      "why": "A Retain PV is not removed with the namespace; delete it deliberately. On clouds, delete the underlying disk separately.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=true",
+        "kubectl get pv $PV",
+        "kubectl delete pv $PV",
+        "kubectl get pv | grep $PV || echo gone"
+      ],
+      "expect": "The PV is Released after the namespace deletion and is removed explicitly; with the local-path provisioner the host directory may remain on the node."
+    }
+  ],
+  "interviewAnswer": "Before deleting the PVC I patch the PV's persistentVolumeReclaimPolicy to Retain, because the policy lives on the PV and changing the StorageClass only affects future volumes, and I verify it in kubectl get pv. After the PVC is deleted the PV is Released and keeps its data; to reuse it I confirm the data is safe, clear the claimRef or bind explicitly with volumeName in a new PVC, and delete the PV and underlying disk only deliberately. I also document the manual recovery path and keep backups or snapshots because Retain protects against accidental deletion, not corruption.",
+  "commonMistakes": [
+    "Changing the StorageClass reclaimPolicy and assuming existing PVs follow it.",
+    "Deleting the PVC first and only then discovering the policy was Delete.",
+    "Expecting a Released PV to bind a new PVC automatically.",
+    "Forgetting orphaned cloud disks and costs after deleting Retain PVs.",
+    "Treating Retain as a backup."
+  ],
+  "followUps": [
+    "How do VolumeSnapshots complement reclaim policies?",
+    "How does `persistentVolumeClaimRetentionPolicy` on StatefulSets affect PVC deletion?",
+    "How do you import an existing cloud disk as a PV?",
+    "What finalizers protect PVCs that are still in use (`kubernetes.io/pvc-protection`)?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

@@ -1,0 +1,140 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-service-endpoints",
+  "version": "1.0.0",
+  "title": "Why can a Service have no usable endpoints even when its Pods are Running?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "A Service continuously selects Pods by labels, while EndpointSlices represent eligible backends. Compare the Service selector with Pod labels, then inspect EndpointSlice addresses and readiness conditions. A mismatch yields no matching endpoints; an unready Pod is normally excluded from ready endpoints. Also verify namespace, port mapping, and whether the Service intentionally uses selectorless endpoints.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka",
+    "ckad"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes control-plane or workload behavior.",
+    "Name the evidence that distinguishes likely causes.",
+    "Choose a safe, scoped remediation and describe how to verify it."
+  ],
+  "hints": [
+    "Compare `.spec.selector` of the Service with the Pods' labels in the same namespace.",
+    "A matching Pod that is not Ready is not a ready endpoint; check READY and probe events.",
+    "Read the EndpointSlice: no endpoints means selection or readiness; endpoints with wrong ports means port mapping.",
+    "Remember Services select only Pods in their own namespace."
+  ],
+  "solutions": [
+    "An empty EndpointSlice means the selector or eligibility is wrong. Matching addresses with wrong ports points to port mapping instead."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Services & Networking",
+    "ckad": "Services and Networking"
+  },
+  "solutionAnalysis": {
+    "optimized": "An empty EndpointSlice means the selector or eligibility is wrong. Matching addresses with wrong ports points to port mapping instead.",
+    "optimizedWhy": "Comparing selector, Pod labels, readiness and the EndpointSlice itself identifies whether selection, readiness or port mapping is wrong, so a single targeted change fixes it.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Restarting Pods or recreating the Service without checking labels and readiness leaves the actual mismatch in place."
+  },
+  "deepDive": [
+    "A Service with a selector does not track Pods itself. The EndpointSlice controller lists Pods in the Service's namespace whose labels match the selector, filters by readiness, and writes EndpointSlice objects (with conditions per endpoint). kube-proxy and other data planes program only what is in those slices. So 'Service has no endpoints' reduces to a short list of causes: the selector does not match any Pod labels (typo, different label key, wrong namespace), matching Pods are not Ready (failing readiness probe, still starting, crashing), the Pods are matched but ports do not line up (targetPort vs container port, named port missing), or the Service intentionally has no selector (ExternalName, or manually managed EndpointSlices).",
+    "Comparison method. (1) `kubectl get svc <svc> -o jsonpath='{.spec.selector}'`. (2) `kubectl get pods -l <selector> -o wide --show-labels` in the same namespace. If this lists nothing, it is a label mismatch; fix either the Service selector or the Pod template labels (and for Deployments the template labels must also satisfy the Deployment selector). (3) If Pods exist but `READY` shows 0/1, look at readiness. (4) `kubectl get endpointslices -l kubernetes.io/service-name=<svc> -o yaml` shows addresses, ports and conditions. A slice with endpoints but wrong ports points to port mapping.",
+    "Remember scope and naming: Services select only within their own namespace; selectors are exact label equality (`matchLabels` semantics, no expressions in Service selectors); a Service targetPort by name must match a `ports[].name` in every selected Pod; and `kubectl port-forward svc/x` works through the endpoints, so it is a quick end-to-end test. For Pods with multiple Services, check overlapping selectors.",
+    "Selectorless Services (used for external databases, custom controllers) need manually created EndpointSlices (or Endpoints) with matching name and the label `kubernetes.io/service-name`. ExternalName Services only return a CNAME and never have endpoints."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a Deployment and a Service with a label typo",
+      "why": "The classic cause of empty endpoints.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine --replicas=2",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Service\nmetadata: {name: web}\nspec:\n  selector: {app: wbe}\n  ports: [{port: 80, targetPort: 80}]\nEOF",
+        "kubectl -n kl-lab get svc,endpointslices"
+      ],
+      "expect": "The Service has a ClusterIP and the EndpointSlice has no endpoints."
+    },
+    {
+      "title": "Compare the selector with the Pods' labels",
+      "why": "Direct comparison reveals the typo.",
+      "commands": [
+        "kubectl -n kl-lab get svc web -o jsonpath='{.spec.selector}{\"\\n\"}'",
+        "kubectl -n kl-lab get pods --show-labels",
+        "kubectl -n kl-lab get pods -l app=wbe"
+      ],
+      "expect": "Selector `{app: wbe}`; Pods labeled `app=web`; the selector query returns `No resources found`."
+    },
+    {
+      "title": "Fix the selector and confirm endpoints",
+      "why": "Endpoints appear within a second or two.",
+      "commands": [
+        "kubectl -n kl-lab patch svc web -p '{\"spec\":{\"selector\":{\"app\":\"web\"}}}'",
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{range .items[0].endpoints[*]}{.addresses[0]}{\" ready=\"}{.conditions.ready}{\"\\n\"}{end}'"
+      ],
+      "expect": "Two addresses, ready=true."
+    },
+    {
+      "title": "Break readiness and see Pods excluded",
+      "why": "A matching but unready Pod is not a ready endpoint.",
+      "commands": [
+        "kubectl -n kl-lab patch deployment web --type=json -p '[{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/readinessProbe\",\"value\":{\"httpGet\":{\"path\":\"/nope\",\"port\":80},\"periodSeconds\":2}}]'",
+        "sleep 15",
+        "kubectl -n kl-lab get pods -l app=web",
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{range .items[0].endpoints[*]}{.addresses[0]}{\" ready=\"}{.conditions.ready}{\"\\n\"}{end}'"
+      ],
+      "expect": "New Pods are 0/1 Ready; the slice has either no endpoints or entries with ready=false."
+    },
+    {
+      "title": "Break the port mapping and see endpoints with the wrong port",
+      "why": "Endpoints exist but connections fail.",
+      "commands": [
+        "kubectl -n kl-lab patch deployment web --type=json -p '[{\"op\":\"remove\",\"path\":\"/spec/template/spec/containers/0/readinessProbe\"}]'",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab patch svc web -p '{\"spec\":{\"ports\":[{\"port\":80,\"targetPort\":8081}]}}'",
+        "kubectl -n kl-lab run client --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/client --timeout=60s",
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{.items[0].ports}{\"\\n\"}'",
+        "kubectl -n kl-lab exec client -- wget -qO- -T 2 http://web; echo rc=$?"
+      ],
+      "expect": "The slice lists port 8081 with addresses; the request is refused. Matching addresses with the wrong port mean a port mapping problem."
+    },
+    {
+      "title": "Clean up",
+      "why": "Restoring is optional; delete the lab.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "A Service's endpoints come from EndpointSlices that the controller builds from Pods matching the selector in the Service's namespace and filters by readiness. So I compare the Service selector with `kubectl get pods --show-labels`, then check the Pods' READY state, then read the EndpointSlice addresses, ports and conditions. Empty slices mean a selector or namespace mismatch or unready Pods; addresses with the wrong port mean targetPort or named-port mapping is wrong. I also keep in mind selectorless Services and ExternalName, which have different endpoint semantics, and I verify with a request from a Pod or `port-forward svc/...`.",
+  "commonMistakes": [
+    "Fixing the Pod when the Service selector is wrong (or the reverse) without comparing both.",
+    "Forgetting that the Deployment template labels, not the Deployment's labels, are what Services match.",
+    "Treating a Service with endpoints as proof the application is listening on the target port.",
+    "Using different namespaces for the Service and Pods.",
+    "Using a named targetPort that does not exist in the Pod spec."
+  ],
+  "followUps": [
+    "How do selectorless Services and manual EndpointSlices work?",
+    "What does an ExternalName Service do and not do?",
+    "How does `kubectl port-forward svc/x` pick an endpoint?",
+    "How do `sessionAffinity` and `externalTrafficPolicy` affect endpoint selection?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

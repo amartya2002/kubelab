@@ -1,0 +1,148 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "net-dns-ttl-cutover",
+  "version": "1.0.0",
+  "title": "DNS cutover: half the traffic still hits the old server",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "You changed an A record to the new load balancer. Hours later, some clients still hit the old one. Explain and plan a proper cutover.",
+  "collections": [
+    "devops-linux",
+    "interview"
+  ],
+  "tags": [
+    "dns",
+    "migrations",
+    "networking"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "reproductionSteps": [
+    "dig +noall +answer example.com",
+    "dig @8.8.8.8 example.com +ttlunits"
+  ],
+  "setupCommands": [
+    "dig example.com +trace",
+    "dig example.com | grep -A1 'ANSWER SECTION'"
+  ],
+  "hints": [
+    "TTL counts down per cache.",
+    "Lower TTL in advance.",
+    "Keep the old server alive."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Lower TTL (e.g. 60s) at least one old-TTL period before the cutover, switch, keep the old target serving until traffic drains, then raise TTL. Use weighted records for gradual shift."
+    ],
+    "inefficientApproaches": [
+      "Change the record and shut down the old server immediately."
+    ],
+    "rootCause": "Recursive resolvers cache records for their TTL; the old TTL was 86400s."
+  },
+  "solutionAnalysis": {
+    "optimized": "Lower TTL (e.g. 60s) at least one old-TTL period before the cutover, switch, keep the old target serving until traffic drains, then raise TTL. Use weighted records for gradual shift.",
+    "optimizedWhy": "Pre-lowered TTLs and a draining old endpoint make cutovers smooth.",
+    "unoptimized": "Change the record and shut down the old server immediately.",
+    "unoptimizedWhy": "Changing a long-TTL record and shutting the old host breaks cached clients."
+  },
+  "solutions": [
+    "Root cause: Recursive resolvers cache records for their TTL; the old TTL was 86400s.",
+    "Correct approach: Lower TTL (e.g. 60s) at least one old-TTL period before the cutover, switch, keep the old target serving until traffic drains, then raise TTL. Use weighted records for gradual shift."
+  ],
+  "fixCommands": [
+    "# Route53: aws route53 change-resource-record-sets ... TTL 60 (a day before)"
+  ],
+  "verifyCommands": [
+    "dig example.com   # TTL counts down, new IP"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "DNS answers are cached by recursive resolvers, operating systems and applications for the record's TTL (and some caches exceed it, JVMs and some clients cache indefinitely or for long defaults). If the old record had a 24h TTL, clients that cached it may keep the old IP for up to 24h after the change; each client's cache expires independently, so traffic drains gradually.",
+    "Plan cutovers: lower the TTL (for example to 60s) well before the change, at least one old-TTL period ahead; change the record; keep the old server running and serving (or redirecting) until old caches expire and traffic drains; then raise the TTL again. Verify with `dig` against authoritative servers and public resolvers, and check that the old target sees dwindling traffic.",
+    "Alternatives that avoid DNS waiting: keep the same IP with a load balancer or anycast and move backends behind it, use weighted DNS for gradual shifts, and handle application-level caches (restart or configure `networkaddress.cache.ttl` in JVMs)."
+  ],
+  "walkthrough": [
+    {
+      "title": "Check what the authoritative server says now",
+      "why": "The source of truth.",
+      "commands": [
+        "dig +short NS example.com",
+        "dig @<authoritative-ns> example.com A +noall +answer"
+      ],
+      "expect": "New IP and the TTL configured."
+    },
+    {
+      "title": "Check what public resolvers cache",
+      "why": "Different resolvers can differ.",
+      "commands": [
+        "dig @8.8.8.8 example.com +noall +answer",
+        "dig @1.1.1.1 example.com +noall +answer",
+        "dig example.com | grep -A1 'ANSWER SECTION'"
+      ],
+      "expect": "Some return the old IP with a decreasing TTL."
+    },
+    {
+      "title": "Understand the remaining time",
+      "why": "TTL counts down in each cache.",
+      "commands": [
+        "dig @8.8.8.8 example.com +noall +answer; sleep 10; dig @8.8.8.8 example.com +noall +answer"
+      ],
+      "expect": "The TTL value drops by about 10."
+    },
+    {
+      "title": "Check client-side caches",
+      "why": "OS and application layers.",
+      "commands": [
+        "sudo resolvectl statistics 2>/dev/null | head -5",
+        "# macOS: sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder",
+        "# JVM: -Dnetworkaddress.cache.ttl=30"
+      ],
+      "expect": "Local caches may hold old data beyond the TTL."
+    },
+    {
+      "title": "Run a safe cutover next time",
+      "why": "Lower TTL first, then switch, drain, raise.",
+      "commands": [
+        "# T-2 days: set TTL 60",
+        "# T0: change the record",
+        "# T+24h: confirm old server traffic ~0 (access logs), then decommission",
+        "# raise TTL back to 3600+"
+      ],
+      "expect": "Predictable propagation."
+    },
+    {
+      "title": "Mitigate right now",
+      "why": "Keep the old endpoint useful.",
+      "commands": [
+        "# keep the old server running and proxy or redirect to the new one",
+        "# or move the old IP's traffic with a LB until caches expire"
+      ],
+      "expect": "No failed requests during the tail."
+    }
+  ],
+  "interviewAnswer": "Resolvers, operating systems and applications cache DNS answers for the old TTL, so clients expire independently and some, like JVMs, may cache longer. I explain that and plan cutovers by lowering the TTL ahead of time, changing the record, keeping the old server serving or redirecting until traffic drains, then raising the TTL again. I verify with dig against the authoritative and public resolvers, and consider load balancers, anycast or weighted DNS to avoid waiting on caches.",
+  "commonMistakes": [
+    "Lowering TTL at cutover time.",
+    "Shutting the old server immediately.",
+    "Ignoring app-level caches."
+  ],
+  "followUps": [
+    "Negative caching?",
+    "Anycast?",
+    "Weighted records?"
+  ]
+}

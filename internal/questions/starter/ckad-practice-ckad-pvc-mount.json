@@ -1,0 +1,137 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "ckad-practice-ckad-pvc-mount",
+  "version": "1.0.0",
+  "title": "Mount persistent storage in a Deployment",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "Store uploaded files across Pod replacement using a claim already provisioned in the namespace.",
+  "collections": [
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "ckad",
+    "practice",
+    "application-design-and-build"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl get pvc uploads -n app; kubectl describe pod POD -n app"
+  ],
+  "hints": [
+    "The PVC must be in the same namespace; reference it with `persistentVolumeClaim.claimName`.",
+    "Match access mode to your replicas: RWO suits one node; RWX is needed for shared writes across nodes.",
+    "Use `strategy: Recreate` for single-replica RWO Deployments.",
+    "Check `describe pod` events for `FailedMount` and `Multi-Attach error`."
+  ],
+  "solutions": [
+    "Reference the claim under volumes and mount it at the application data path; verify the claim is Bound and write/read across Pod recreation."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Reference the claim under volumes and mount it at the application data path; verify the claim is Bound and write/read across Pod recreation.",
+    "optimizedWhy": "Mounting the claim with a strategy that respects its access mode keeps data across Pod replacement and avoids attach conflicts.",
+    "unoptimized": "Writing to the container layer loses data when the Pod is replaced.",
+    "unoptimizedWhy": "Ignoring access mode and rollout strategy causes Multi-Attach hangs, and using emptyDir would lose the uploads."
+  },
+  "certificationDomains": {
+    "ckad": "Application Design and Build"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "To keep data across Pod replacement, mount a PersistentVolumeClaim in the Pod template: define `volumes: [{name: uploads, persistentVolumeClaim: {claimName: uploads}}]` and `volumeMounts` in the container. The claim must exist in the same namespace as the Pod, and its StorageClass and access mode decide behavior. With `ReadWriteOnce` (RWO) the volume can be attached to one node at a time (multiple Pods on the same node may share it), so a Deployment with several replicas on different nodes, or a rolling update that schedules the new Pod on another node while the old one runs, can hit `Multi-Attach error` or stay in ContainerCreating.",
+    "For a single-replica Deployment with RWO storage use `strategy: Recreate` (old Pod stops before the new one starts) or accept a brief overlap risk. For multiple replicas needing shared writes, use an RWX-capable storage class (NFS, CephFS, EFS, Azure Files) or move to a StatefulSet with per-replica claims. Also consider `subPath` for mounting a single directory, `securityContext.fsGroup` for permissions, and mount path conflicts with image content (mounting over a directory hides image files at that path).",
+    "Verification: write a file, delete the Pod, and show the file in the replacement Pod. Check `kubectl get pvc` (Bound), `kubectl describe pod` (events such as `FailedMount` or `FailedAttachVolume`), and `kubectl get pv`. A PVC in use cannot be deleted until Pods stop using it (pvc-protection finalizer). Back up data separately; a PVC is durability against Pod loss, not against deletion or corruption."
+  ],
+  "walkthrough": [
+    {
+      "title": "Check the claim exists and is Bound",
+      "why": "Task says the claim is already provisioned; create one for the lab.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: uploads}\nspec:\n  accessModes: [ReadWriteOnce]\n  resources: {requests: {storage: 200Mi}}\nEOF",
+        "kubectl -n kl-lab get pvc uploads"
+      ],
+      "expect": "Pending (WaitForFirstConsumer) or Bound; it binds when the Pod is scheduled."
+    },
+    {
+      "title": "Mount the claim in a Deployment with Recreate strategy",
+      "why": "Single replica, RWO storage.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: upload-app}\nspec:\n  replicas: 1\n  strategy: {type: Recreate}\n  selector: {matchLabels: {app: upload-app}}\n  template:\n    metadata: {labels: {app: upload-app}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      volumes: [{name: uploads, persistentVolumeClaim: {claimName: uploads}}]\n      containers:\n      - name: c\n        image: busybox:1.36\n        command: [sleep, '3600']\n        volumeMounts: [{name: uploads, mountPath: /data/uploads}]\nEOF",
+        "kubectl -n kl-lab rollout status deployment/upload-app --timeout=120s",
+        "kubectl -n kl-lab get pvc uploads"
+      ],
+      "expect": "Deployment ready and PVC Bound."
+    },
+    {
+      "title": "Write a file and replace the Pod",
+      "why": "The file must survive Pod deletion.",
+      "commands": [
+        "kubectl -n kl-lab exec deploy/upload-app -- sh -c 'echo report-2026 > /data/uploads/report.txt; ls -l /data/uploads'",
+        "kubectl -n kl-lab delete pod -l app=upload-app --wait=true",
+        "kubectl -n kl-lab rollout status deployment/upload-app --timeout=120s",
+        "kubectl -n kl-lab exec deploy/upload-app -- cat /data/uploads/report.txt"
+      ],
+      "expect": "`report-2026` read from the replacement Pod."
+    },
+    {
+      "title": "Show what an update does with RWO and the rollout strategy",
+      "why": "Recreate stops the old Pod before starting the new one.",
+      "commands": [
+        "kubectl -n kl-lab set image deployment/upload-app c=busybox:1.37",
+        "kubectl -n kl-lab rollout status deployment/upload-app --timeout=120s",
+        "kubectl -n kl-lab exec deploy/upload-app -- cat /data/uploads/report.txt"
+      ],
+      "expect": "Update succeeds and the file is still there. With RollingUpdate on multi-node RWO storage the new Pod may be Pending with Multi-Attach errors."
+    },
+    {
+      "title": "Inspect mount details and common failures",
+      "why": "Know where to look when a mount fails.",
+      "commands": [
+        "kubectl -n kl-lab describe pod -l app=upload-app | sed -n '/Volumes:/,/QoS Class/p'",
+        "kubectl get pv",
+        "kubectl -n kl-lab get events --sort-by=.lastTimestamp | grep -i -E 'mount|attach' | tail -3"
+      ],
+      "expect": "Volume source `PersistentVolumeClaim` with claim name uploads; no `FailedMount` events."
+    },
+    {
+      "title": "Clean up and understand data lifetime",
+      "why": "Deleting the namespace deletes the PVC and, with reclaim Delete, the data.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed; for real data use Retain/snapshots/backups."
+    }
+  ],
+  "interviewAnswer": "I add the PVC as a volume in the Pod template and mount it at the uploads path, in the same namespace as the claim, then verify that the claim is Bound and that a file written in one Pod is present in the replacement Pod after deleting it. Because RWO volumes attach to one node, a single-replica Deployment should use the Recreate strategy to avoid Multi-Attach conflicts, and multi-replica shared writes need RWX storage or a StatefulSet with per-Pod claims. I check describe pod events for FailedMount, mind subPath and permissions with fsGroup, and keep separate backups.",
+  "commonMistakes": [
+    "Running several replicas on RWO storage across nodes.",
+    "Mounting over an image directory and hiding its files.",
+    "Forgetting permissions (`fsGroup`) for a non-root app.",
+    "Assuming the PVC is a backup.",
+    "Deleting the namespace or PVC and losing the data with a Delete reclaim policy."
+  ],
+  "followUps": [
+    "How does a StatefulSet give each replica its own claim?",
+    "What is the difference between RWO, ROX, RWX and RWOP access modes?",
+    "How do VolumeSnapshots help with backups?",
+    "How do you expand a PVC?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

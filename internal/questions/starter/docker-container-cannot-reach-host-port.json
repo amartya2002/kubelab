@@ -1,0 +1,149 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "docker-container-cannot-reach-host-port",
+  "version": "1.0.0",
+  "title": "App in container cannot connect to database on localhost",
+  "type": "troubleshooting",
+  "difficulty": "beginner",
+  "description": "A containerized app is configured with DB_HOST=localhost and fails with connection refused, although Postgres runs on the host.",
+  "collections": [
+    "devops-docker",
+    "interview"
+  ],
+  "tags": [
+    "docker",
+    "networking"
+  ],
+  "estimatedMinutes": 15,
+  "points": 50,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "ECONNREFUSED 127.0.0.1:5432."
+  ],
+  "reproductionSteps": [
+    "docker run -d --name pg -e POSTGRES_PASSWORD=x -p 5432:5432 postgres:16",
+    "docker run --rm -e PGPASSWORD=x postgres:16 psql -h localhost -U postgres -c 'select 1'"
+  ],
+  "setupCommands": [
+    "docker network inspect bridge",
+    "docker run --rm busybox ip addr"
+  ],
+  "hints": [
+    "localhost means the container.",
+    "Name resolution works only on user-defined networks.",
+    "host.docker.internal for host services."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Each container has its own network namespace; localhost is the container itself. Put both containers on a user-defined network and use the container name as host (Docker DNS)."
+    ],
+    "inefficientApproaches": [
+      "--network host everywhere.",
+      "Hardcode the docker0 IP."
+    ],
+    "rootCause": "localhost inside a container refers to the container's own loopback."
+  },
+  "solutionAnalysis": {
+    "optimized": "Each container has its own network namespace; localhost is the container itself. Put both containers on a user-defined network and use the container name as host (Docker DNS).",
+    "optimizedWhy": "Addressing by name on a shared network is portable and explicit.",
+    "unoptimized": "--network host everywhere.\nHardcode the docker0 IP.",
+    "unoptimizedWhy": "Host networking or hard-coded IPs break isolation and portability."
+  },
+  "solutions": [
+    "Root cause: localhost inside a container refers to the container's own loopback.",
+    "Correct approach: Each container has its own network namespace; localhost is the container itself. Put both containers on a user-defined network and use the container name as host (Docker DNS)."
+  ],
+  "fixCommands": [
+    "docker network create appnet",
+    "docker network connect appnet pg",
+    "docker run --rm --network appnet -e PGPASSWORD=x postgres:16 psql -h pg -U postgres -c 'select 1'"
+  ],
+  "verifyCommands": [
+    "# returns 1 row"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Inside a container, `localhost` is the container's own network namespace, not the host and not other containers. So `DB_HOST=localhost` points at the app container itself, where nothing listens on 5432, giving `connection refused` even though Postgres runs fine elsewhere.",
+    "Fix by addressing the database by a reachable name: another container on a user-defined network by container/service name (Docker DNS works only on user-defined networks, not the default bridge); the host via `host.docker.internal` (Docker Desktop, or `--add-host=host.docker.internal:host-gateway` on Linux) or the bridge gateway IP; or run with `--network host` on Linux (loses isolation). Postgres on the host must also listen beyond localhost (`listen_addresses`) and allow the client in `pg_hba.conf`.",
+    "In Compose, put both services in the same network and use the service name; use healthchecks and `depends_on: condition: service_healthy` for startup ordering."
+  ],
+  "walkthrough": [
+    {
+      "title": "Start Postgres in a container and publish it",
+      "why": "A DB that is reachable from the host.",
+      "commands": [
+        "docker run -d --name pg -e POSTGRES_PASSWORD=\"$(head -c 12 /dev/urandom | base64 | tr -d '/+=')\" -p 5433:5432 postgres:16-alpine",
+        "docker ps --filter name=pg"
+      ],
+      "expect": "Container Up, port 5433 published."
+    },
+    {
+      "title": "Reproduce the failure with localhost",
+      "why": "The client container sees only its own loopback.",
+      "commands": [
+        "docker run --rm busybox:1.36 sh -c 'nc -zv -w 2 localhost 5432; echo rc=$?'"
+      ],
+      "expect": "`Connection refused` (rc=1)."
+    },
+    {
+      "title": "See why: the container's network namespace",
+      "why": "Compare addresses.",
+      "commands": [
+        "docker run --rm busybox:1.36 ip addr | grep -E 'inet |lo|eth0'",
+        "docker network inspect bridge --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}'"
+      ],
+      "expect": "Its own loopback and an eth0 on the bridge subnet; the host is at the bridge gateway."
+    },
+    {
+      "title": "Fix 1: user-defined network and container name",
+      "why": "Docker DNS resolves names on user-defined networks.",
+      "commands": [
+        "docker network create appnet",
+        "docker network connect appnet pg",
+        "docker run --rm --network appnet busybox:1.36 sh -c 'nc -zv -w 2 pg 5432; echo rc=$?'"
+      ],
+      "expect": "`pg (172.x.x.x:5432) open`, rc=0."
+    },
+    {
+      "title": "Fix 2: reach a host service from a container",
+      "why": "host.docker.internal (Linux needs the host-gateway mapping).",
+      "commands": [
+        "docker run --rm --add-host=host.docker.internal:host-gateway busybox:1.36 sh -c 'nc -zv -w 2 host.docker.internal 5433; echo rc=$?'"
+      ],
+      "expect": "Open, because Postgres is published on the host port 5433."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove the containers and network.",
+      "commands": [
+        "docker rm -f pg",
+        "docker network rm appnet"
+      ],
+      "expect": "Clean."
+    }
+  ],
+  "interviewAnswer": "localhost inside a container is the container itself, so the app cannot reach a database elsewhere through it. I use the service or container name on a user-defined network (Docker DNS), or host.docker.internal / the gateway for a host service, making sure the database listens on non-loopback addresses and allows the client; in Compose I use service names with healthchecks.",
+  "commonMistakes": [
+    "Using localhost.",
+    "Default bridge and names.",
+    "Postgres listening only on 127.0.0.1."
+  ],
+  "followUps": [
+    "host network mode trade-offs?",
+    "Compose networks?",
+    "pg_hba.conf?"
+  ]
+}

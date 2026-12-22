@@ -1,0 +1,138 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "cka-practice-control-plane-static-pod",
+  "version": "1.0.0",
+  "title": "Change a control-plane static Pod",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "Update the kube-apiserver static Pod manifest and verify kubelet recreates the mirror Pod.",
+  "collections": [
+    "cka"
+  ],
+  "tags": [
+    "kubernetes",
+    "cka",
+    "practice",
+    "cluster-architecture-installation-configuration"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "sudoedit /etc/kubernetes/manifests/kube-apiserver.yaml; kubectl -n kube-system get pods -w"
+  ],
+  "hints": [
+    "The source of truth is the file in the kubelet's staticPodPath, normally `/etc/kubernetes/manifests`.",
+    "Back up outside the manifests directory, edit a copy, validate, then move atomically.",
+    "Referenced files need `volumes` and `volumeMounts` entries; otherwise the container cannot see them.",
+    "Watch with `crictl ps -a`, `crictl logs` and `journalctl -u kubelet` when kubectl is down; keep the backup for rollback."
+  ],
+  "solutions": [
+    "Make a minimal manifest change, validate its arguments and file permissions, then watch the kubelet-managed Pod and inspect events/logs."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Make a minimal manifest change, validate its arguments and file permissions, then watch the kubelet-managed Pod and inspect events/logs.",
+    "optimizedWhy": "A backed-up, minimal, validated and atomic edit, watched through the runtime, keeps the change reversible even if the API server briefly disappears.",
+    "unoptimized": "Using kubectl edit on the mirror Pod fails because the kubelet owns the static Pod.",
+    "unoptimizedWhy": "In-place edits of several flags without a backup can leave the API server down with no kubectl access to diagnose it."
+  },
+  "certificationDomains": {
+    "cka": "Cluster Architecture, Installation & Configuration"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "Control-plane components in a kubeadm cluster are static Pods: YAML files in `/etc/kubernetes/manifests` read by the kubelet on that node. To change a component (an API server flag, an admission plugin list, an audit log path, a feature gate) you edit its file. The kubelet watches the directory, notices the change within seconds, stops the old container and creates a new one, and the API server shows the mirror Pod again. There is no `kubectl apply` for these Pods, and `kubectl delete pod` does not change anything durable.",
+    "The risk is that you are editing the thing `kubectl` talks to. A typo in `kube-apiserver.yaml` makes the container crash-loop and the API disappear, and then you can no longer use kubectl to see why. So the procedure must be defensive: copy the file first, make a minimal edit, validate the YAML (`python3 -c 'import yaml,sys; yaml.safe_load(open(sys.argv[1]))'` or `kubectl apply --dry-run=client -f`), make sure referenced files exist and are mounted (every `--audit-policy-file` needs a `volumeMounts` and `volumes` entry, because the Pod only sees what is mounted), and watch from the node with `crictl ps -a`, `crictl logs` and `journalctl -u kubelet`.",
+    "Flags that appear in `command:` are visible in `ps` and in `kubectl -n kube-system describe pod`. Always verify the result by checking the running arguments, not only that the Pod is Running. If the change breaks the API server, restore the backup file; the kubelet recreates the old Pod. Some changes (feature gates, admission plugins) have side effects on running workloads, so test in a non-production cluster first."
+  ],
+  "walkthrough": [
+    {
+      "title": "Locate the manifest and the kubelet's static Pod path",
+      "why": "The file is the source of truth.",
+      "commands": [
+        "grep staticPodPath /var/lib/kubelet/config.yaml",
+        "ls -l /etc/kubernetes/manifests",
+        "kubectl -n kube-system get pod -l component=kube-apiserver -o wide"
+      ],
+      "expect": "staticPodPath `/etc/kubernetes/manifests` and the four control-plane YAML files."
+    },
+    {
+      "title": "Back up the manifest outside the manifests directory",
+      "why": "Anything left in that directory is treated as a Pod definition.",
+      "commands": [
+        "sudo mkdir -p /root/manifest-backups",
+        "sudo cp /etc/kubernetes/manifests/kube-apiserver.yaml /root/manifest-backups/kube-apiserver.yaml.$(date +%s)",
+        "sudo ls /root/manifest-backups"
+      ],
+      "expect": "A timestamped copy outside `/etc/kubernetes/manifests`."
+    },
+    {
+      "title": "Make a minimal, valid change",
+      "why": "Example: raise API server verbosity or add an audit log flag with its mounts. Keep the change tiny.",
+      "commands": [
+        "sudo cp /etc/kubernetes/manifests/kube-apiserver.yaml /tmp/kube-apiserver.new.yaml",
+        "sudo sed -i 's|    - --v=.*||' /tmp/kube-apiserver.new.yaml",
+        "sudo sed -i '/- kube-apiserver/a\\    - --v=2' /tmp/kube-apiserver.new.yaml",
+        "python3 -c \"import yaml,sys; yaml.safe_load(open('/tmp/kube-apiserver.new.yaml')); print('yaml ok')\""
+      ],
+      "expect": "`yaml ok`. Editing a copy first avoids the kubelet reading a half-written file."
+    },
+    {
+      "title": "Move the new file into place atomically and watch the restart",
+      "why": "mv on the same filesystem is atomic; cross-filesystem mv is not, so copy to a temp name in the same directory first.",
+      "commands": [
+        "sudo cp /tmp/kube-apiserver.new.yaml /etc/kubernetes/manifests/.kube-apiserver.tmp && sudo mv /etc/kubernetes/manifests/.kube-apiserver.tmp /etc/kubernetes/manifests/kube-apiserver.yaml",
+        "watch -n 2 'sudo crictl ps -a | grep kube-apiserver'",
+        "sudo journalctl -u kubelet -n 30 --no-pager"
+      ],
+      "expect": "The old container exits and a new one starts within about a minute; the API briefly drops, so kubectl may hang."
+    },
+    {
+      "title": "Verify the new arguments are in effect",
+      "why": "Running is not enough: confirm the change applied.",
+      "commands": [
+        "kubectl -n kube-system get pod -l component=kube-apiserver -o jsonpath='{.items[0].spec.containers[0].command}' | tr ',' '\\n' | grep -E 'v=|audit'",
+        "kubectl get --raw /readyz",
+        "kubectl get nodes"
+      ],
+      "expect": "The flag appears, `/readyz` returns `ok` and the cluster responds."
+    },
+    {
+      "title": "Roll back if the API does not come back",
+      "why": "Restoring the backup is the recovery.",
+      "commands": [
+        "sudo crictl logs $(sudo crictl ps -a --name kube-apiserver -q | head -1) 2>&1 | tail -20",
+        "sudo cp /root/manifest-backups/kube-apiserver.yaml.<timestamp> /etc/kubernetes/manifests/kube-apiserver.yaml"
+      ],
+      "expect": "The log names the bad flag or missing file; after restoring, the kubelet recreates the previous Pod."
+    }
+  ],
+  "interviewAnswer": "Control-plane components are static Pods defined by files in /etc/kubernetes/manifests, so I change the file, not the mirror Pod. I back up the manifest outside that directory, make a minimal edit on a copy, validate the YAML and that every referenced file is mounted into the Pod, then move it into place atomically. I watch the kubelet recreate the container with crictl and journalctl because kubectl may be unavailable during the restart, verify the new arguments and /readyz, and I roll back from the backup if the API server does not return.",
+  "commonMistakes": [
+    "Leaving a backup file inside `/etc/kubernetes/manifests`, which the kubelet treats as another Pod.",
+    "Editing in place with an editor that writes partial files while the kubelet reads.",
+    "Adding a flag that references a file without mounting it.",
+    "Deleting the mirror Pod and expecting it to apply changes.",
+    "Changing several flags at once, which makes failures hard to attribute."
+  ],
+  "followUps": [
+    "How does the kubelet detect changes in the manifest directory?",
+    "How do you change the etcd static Pod (data dir, quota) safely?",
+    "What does `kubeadm init phase control-plane` regenerate?",
+    "How do you enable audit logging on the API server (policy file, log path, mounts)?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

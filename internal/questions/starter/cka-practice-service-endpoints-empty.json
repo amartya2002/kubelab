@@ -1,0 +1,143 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "cka-practice-service-endpoints-empty",
+  "version": "1.0.0",
+  "title": "Repair a Service with no endpoints",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "A ClusterIP Service exists but its EndpointSlices contain no ready backend addresses.",
+  "collections": [
+    "cka"
+  ],
+  "tags": [
+    "kubernetes",
+    "cka",
+    "practice",
+    "services-networking"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl get svc,deploy -n app --show-labels; kubectl get endpointslices -n app -l kubernetes.io/service-name=api -o yaml"
+  ],
+  "hints": [
+    "Compare `.spec.selector` of the Service with `kubectl get pods --show-labels` in the same namespace.",
+    "If labels match but endpoints are empty, check Pod readiness.",
+    "Fix the Service selector or the Deployment's Pod template labels; the Deployment selector is immutable.",
+    "Verify EndpointSlice addresses and make a real request."
+  ],
+  "solutions": [
+    "Compare Service selector to Pod labels, then correct the selector or workload labels and verify EndpointSlice addresses and readiness."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Compare Service selector to Pod labels, then correct the selector or workload labels and verify EndpointSlice addresses and readiness.",
+    "optimizedWhy": "Comparing selector, labels, readiness and ports pinpoints the mismatch, and changing the narrowest object fixes it without unnecessary rollouts.",
+    "unoptimized": "Restarting Pods does not correct a selector mismatch.",
+    "unoptimizedWhy": "Restarting Pods or recreating the Service without comparing labels leaves the mismatch in place."
+  },
+  "certificationDomains": {
+    "cka": "Services & Networking"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A ClusterIP Service with empty EndpointSlices means no Pod is both selected and ready. Work from Service to Pods: read `.spec.selector` and ports of the Service, list Pods with the same selector in the same namespace (`kubectl get pods -n app -l <selector> --show-labels`), and compare. The mismatch is usually a label typo, a Deployment whose Pod template labels differ from the Service selector, or Pods in another namespace. If Pods match but are not Ready, the readiness probe is failing or the container is still starting, so the endpoint is present but not ready (or absent from the ready set).",
+    "Choose the fix at the right place. If the Service selector is wrong, patch the Service (`kubectl patch svc`). If the Pod labels are wrong, change the Pod template labels in the Deployment (this triggers a rollout; plain `kubectl label pod` is temporary and will be lost on replacement). Remember that Deployment `spec.selector` is immutable, so you cannot rewrite it to suit the Service: change the Service or only the template labels that the selector does not use. Then re-check `kubectl get endpointslices -n app -l kubernetes.io/service-name=api` and test with a request from a client Pod.",
+    "Also check ports: the Service `targetPort` must be the container's listening port or a named port that exists in the Pods. EndpointSlices list the resolved ports, which helps validation. Finally, verify end to end rather than trusting the presence of addresses; `kubectl port-forward svc/api 8080:80` or a client Pod `curl` confirms the application responds."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a Deployment and a Service with a mismatched selector",
+      "why": "Reproduce the empty endpoints.",
+      "commands": [
+        "kubectl create namespace app",
+        "kubectl -n app create deployment api --image=nginx:1.27-alpine --replicas=2",
+        "kubectl -n app rollout status deployment/api --timeout=90s",
+        "kubectl -n app apply -f - <<'EOF'\napiVersion: v1\nkind: Service\nmetadata: {name: api}\nspec:\n  selector: {app: api-server}\n  ports: [{port: 80, targetPort: 80}]\nEOF",
+        "kubectl -n app get svc,endpointslices"
+      ],
+      "expect": "The Service exists and its EndpointSlice has no endpoints."
+    },
+    {
+      "title": "Compare selector and labels",
+      "why": "The comparison identifies the mismatch.",
+      "commands": [
+        "kubectl -n app get svc api -o jsonpath='{.spec.selector}{\"\\n\"}'",
+        "kubectl -n app get pods --show-labels",
+        "kubectl -n app get pods -l app=api-server"
+      ],
+      "expect": "Selector `app: api-server`, Pods labeled `app=api`, selector query returns nothing."
+    },
+    {
+      "title": "Choose the right place to fix it",
+      "why": "Services are cheap to change; Pod template changes cause rollouts.",
+      "commands": [
+        "kubectl -n app get deployment api -o jsonpath='{.spec.selector.matchLabels}{\"\\n\"}'",
+        "kubectl -n app patch svc api -p '{\"spec\":{\"selector\":{\"app\":\"api\"}}}'"
+      ],
+      "expect": "Deployment selector is `app: api` and immutable; so the Service is patched to match."
+    },
+    {
+      "title": "Verify the EndpointSlice addresses and readiness",
+      "why": "Addresses and conditions confirm the selection.",
+      "commands": [
+        "kubectl -n app get endpointslices -l kubernetes.io/service-name=api -o jsonpath='{range .items[0].endpoints[*]}{.addresses[0]}{\" ready=\"}{.conditions.ready}{\"\\n\"}{end}'",
+        "kubectl -n app get pods -o wide"
+      ],
+      "expect": "Two addresses matching the Pod IPs, ready=true."
+    },
+    {
+      "title": "Check the readiness and port causes too",
+      "why": "Matching labels are not the only reason endpoints can be empty.",
+      "commands": [
+        "kubectl -n app patch deployment api --type=json -p '[{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/readinessProbe\",\"value\":{\"httpGet\":{\"path\":\"/missing\",\"port\":80},\"periodSeconds\":2}}]'",
+        "sleep 15",
+        "kubectl -n app get pods",
+        "kubectl -n app get endpointslices -l kubernetes.io/service-name=api -o jsonpath='{range .items[0].endpoints[*]}{.addresses[0]}{\" ready=\"}{.conditions.ready}{\"\\n\"}{end}'",
+        "kubectl -n app describe pod -l app=api | grep -i 'readiness probe failed' | head -2"
+      ],
+      "expect": "New Pods 0/1 Ready and no ready endpoints; the event `Readiness probe failed: HTTP probe failed with statuscode: 404`. Remove the probe (or fix the path) to recover."
+    },
+    {
+      "title": "Prove end-to-end and clean up",
+      "why": "Test traffic through the Service.",
+      "commands": [
+        "kubectl -n app patch deployment api --type=json -p '[{\"op\":\"remove\",\"path\":\"/spec/template/spec/containers/0/readinessProbe\"}]'",
+        "kubectl -n app rollout status deployment/api --timeout=90s",
+        "kubectl -n app run client --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n app wait --for=condition=Ready pod/client --timeout=60s",
+        "kubectl -n app exec client -- wget -qO- -T 3 http://api | head -2",
+        "kubectl delete namespace app --wait=false"
+      ],
+      "expect": "The nginx page through the Service. Lab removed."
+    }
+  ],
+  "interviewAnswer": "I compare the Service selector with the labels of the Pods in the same namespace, then check readiness, and then the ports in the EndpointSlice. If the selector is wrong I patch the Service; if the Pod template labels are wrong I change them in the Deployment, remembering the Deployment selector is immutable and that labeling a single Pod is temporary. After the fix I verify the EndpointSlice addresses and conditions and make a real request through the Service, since endpoints existing does not prove the application listens on the target port.",
+  "commonMistakes": [
+    "Labeling individual Pods by hand, which disappears on replacement.",
+    "Trying to edit the immutable Deployment selector.",
+    "Forgetting that Services only select Pods in their namespace.",
+    "Declaring success when addresses appear but the targetPort is wrong.",
+    "Ignoring failing readiness probes."
+  ],
+  "followUps": [
+    "How do selectorless Services and manual EndpointSlices work?",
+    "How does `publishNotReadyAddresses` change which endpoints are published?",
+    "How would you alert on Services with no endpoints?",
+    "What is the difference between Endpoints and EndpointSlices?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

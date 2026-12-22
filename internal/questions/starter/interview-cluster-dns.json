@@ -1,0 +1,127 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-cluster-dns",
+  "version": "1.0.0",
+  "title": "How would you diagnose a Pod that cannot resolve a Kubernetes Service name?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Check the exact DNS name and namespace search behavior, then compare short name with `service.namespace.svc.cluster.local`. Inspect the client Pod DNS policy and `/etc/resolv.conf`, CoreDNS Pods and Service, CoreDNS logs, and endpoint/network reachability. Distinguish name resolution failure from a resolved Service whose backends are unreachable.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes control-plane or workload behavior.",
+    "Name the evidence that distinguishes likely causes.",
+    "Choose a safe, scoped remediation and describe how to verify it."
+  ],
+  "hints": [
+    "Test the fully qualified name `svc.namespace.svc.cluster.local` from the failing Pod; it removes search-domain ambiguity.",
+    "Read `/etc/resolv.conf` in the Pod. The nameserver should be the kube-dns ClusterIP; `hostNetwork: true` Pods default to the node's DNS.",
+    "NXDOMAIN means the name is wrong or the Service is missing. A timeout means the Pod cannot reach CoreDNS or CoreDNS is unhealthy.",
+    "Check CoreDNS Pods, the `kube-dns` Service endpoints and logs, then NetworkPolicies that block egress to port 53 (UDP and TCP)."
+  ],
+  "solutions": [
+    "If lookup fails, investigate DNS configuration and CoreDNS; if it resolves, move to Service selectors, EndpointSlices, ports, and network policy."
+  ],
+  "contentStatus": "draft-unverified",
+  "solutionAnalysis": {
+    "optimized": "If lookup fails, investigate DNS configuration and CoreDNS; if it resolves, move to Service selectors, EndpointSlices, ports, and network policy.",
+    "optimizedWhy": "Testing the exact name from the failing Pod, then walking resolv.conf, CoreDNS and policy in order, proves which layer fails using evidence, so you change only the component that is actually broken.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Restarting CoreDNS or editing the Corefile without evidence changes a shared, cluster-wide component for a problem that is usually a wrong name, a namespace mistake or a blocked port 53 on one workload."
+  },
+  "deepDive": [
+    "Every Pod gets `/etc/resolv.conf` written by the kubelet. For the default `ClusterFirst` policy it contains the CoreDNS Service IP as `nameserver`, a `search` list (`<ns>.svc.cluster.local svc.cluster.local cluster.local` plus node search domains) and `options ndots:5`. `ndots:5` means any name with fewer than five dots is tried with every search suffix first, so `web` becomes `web.<ns>.svc.cluster.local` and resolves to the Service in the Pod's own namespace.",
+    "A Service named `web` in namespace `shop` has these names: `web` (only from `shop`), `web.shop` (from any namespace), and the fully qualified `web.shop.svc.cluster.local`. Headless Services return Pod IPs as A records; StatefulSet Pods get `<pod>.<service>.<ns>.svc.cluster.local`. DNS answers only tell you the name exists and what IP it maps to. They say nothing about whether a backend is ready or reachable.",
+    "Debug in layers. (1) What does the Pod ask? Inspect `/etc/resolv.conf` and `dnsPolicy` (`hostNetwork: true` Pods default to the node's resolver, so cluster names fail). (2) Is CoreDNS healthy? Pods Running, `kube-dns` Service has endpoints, logs show no loop or upstream errors. (3) Can the Pod reach CoreDNS? A NetworkPolicy that blocks egress to port 53 on UDP and TCP is the classic cause. (4) Is the name correct? Namespace typos and short names across namespaces are the most frequent real-world cause.",
+    "Distinguish NXDOMAIN (name does not exist: wrong name or namespace, or Service missing) from SERVFAIL or timeout (the resolver is unhealthy or unreachable). Separate DNS from connectivity: if `nslookup` returns a ClusterIP, DNS is fine and the problem has moved to Service endpoints, ports and policies."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a Service and a client Pod to experiment with",
+      "why": "A controlled setup makes expected output known, so deviations stand out.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine",
+        "kubectl -n kl-lab expose deployment web --port=80",
+        "kubectl -n kl-lab run client --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/client --timeout=90s"
+      ],
+      "expect": "deployment, service and pod are created and the client Pod becomes Ready."
+    },
+    {
+      "title": "Look at what the Pod is configured to ask",
+      "why": "resolv.conf shows the nameserver and search list. This is where wrong dnsPolicy or hostNetwork shows up.",
+      "commands": [
+        "kubectl -n kl-lab exec client -- cat /etc/resolv.conf"
+      ],
+      "expect": "nameserver is the kube-dns ClusterIP (often 10.96.0.10), search is `kl-lab.svc.cluster.local svc.cluster.local cluster.local`, options ndots:5."
+    },
+    {
+      "title": "Resolve the short name and the fully qualified name",
+      "why": "Comparing both separates a search-domain or namespace mistake from a broken resolver.",
+      "commands": [
+        "kubectl -n kl-lab exec client -- nslookup web",
+        "kubectl -n kl-lab exec client -- nslookup web.kl-lab.svc.cluster.local"
+      ],
+      "expect": "Both return the Service ClusterIP. If only the FQDN works, the Pod is in another namespace or resolv.conf is non-default."
+    },
+    {
+      "title": "Prove a cross-namespace name needs the namespace",
+      "why": "Short names resolve only in the Pod's own namespace.",
+      "commands": [
+        "kubectl -n default run probe --image=busybox:1.36 --restart=Never --rm -it -- nslookup web",
+        "kubectl -n default run probe --image=busybox:1.36 --restart=Never --rm -it -- nslookup web.kl-lab"
+      ],
+      "expect": "`web` gives NXDOMAIN from the default namespace, `web.kl-lab` resolves."
+    },
+    {
+      "title": "Check CoreDNS itself",
+      "why": "If every lookup fails, the cluster resolver is the suspect, not the client.",
+      "commands": [
+        "kubectl -n kube-system get deploy,pods -l k8s-app=kube-dns -o wide",
+        "kubectl -n kube-system get endpointslices -l kubernetes.io/service-name=kube-dns",
+        "kubectl -n kube-system logs -l k8s-app=kube-dns --tail=30"
+      ],
+      "expect": "CoreDNS Pods Running, endpoints present, logs without `plugin/loop` or upstream timeout errors."
+    },
+    {
+      "title": "Once the name resolves, move to the next layer",
+      "why": "A returned ClusterIP proves DNS works. Now test Service routing with the same client.",
+      "commands": [
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web",
+        "kubectl -n kl-lab exec client -- wget -qO- -T 3 http://web | head -3"
+      ],
+      "expect": "Endpoints list a Pod IP and wget prints the nginx welcome HTML. Failure here is a Service/port/NetworkPolicy issue, not DNS."
+    }
+  ],
+  "interviewAnswer": "I start from the failing Pod and test the exact name, because most DNS problems are wrong names. I compare the short name with service.namespace.svc.cluster.local, since short names only resolve within the Pod's own namespace. I read /etc/resolv.conf to confirm the nameserver is CoreDNS and check dnsPolicy, because hostNetwork Pods do not use cluster DNS. If the FQDN also fails I look at CoreDNS: Pods, the kube-dns Service endpoints and logs, and whether a NetworkPolicy blocks UDP and TCP 53 from the client. NXDOMAIN means the name does not exist; a timeout means the resolver is unreachable. Once nslookup returns a ClusterIP I stop investigating DNS and move to endpoints, ports and policies.",
+  "commonMistakes": [
+    "Restarting CoreDNS before checking whether the name or namespace in the request is correct.",
+    "Using a short Service name from a different namespace and concluding DNS is broken.",
+    "Testing from your laptop or the node instead of from the failing Pod, so you test a different resolver.",
+    "Treating a resolved ClusterIP as proof the application is reachable; it only proves the name exists.",
+    "Writing a default-deny egress NetworkPolicy and forgetting to allow DNS (UDP and TCP 53 to kube-system)."
+  ],
+  "followUps": [
+    "What does ndots:5 do, and why can it cause extra DNS queries and latency?",
+    "How would you debug intermittent 5s DNS timeouts?",
+    "How does a headless Service change the DNS answer?",
+    "What is NodeLocal DNSCache and what problem does it solve?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

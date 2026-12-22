@@ -1,0 +1,142 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "cka-practice-pvc-pending-storageclass",
+  "version": "1.0.0",
+  "title": "Diagnose a Pending PVC",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "A PVC is Pending and its consumer Pod has not started.",
+  "collections": [
+    "cka"
+  ],
+  "tags": [
+    "kubernetes",
+    "cka",
+    "practice",
+    "storage"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl describe pvc CLAIM -n NS; kubectl get storageclass"
+  ],
+  "hints": [
+    "`kubectl describe pvc` events state the reason; read them first.",
+    "Check `kubectl get storageclass`: does the named class exist, is there a default, what is the binding mode?",
+    "For provisioning failures, check CSI controller Pods and logs, quotas, size and access modes.",
+    "Most PVC fields are immutable; recreate an unbound claim with the fix."
+  ],
+  "solutions": [
+    "Compare requested capacity/accessModes with provisioner and StorageClass; inspect events and provisioner health before changing the claim."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Compare requested capacity/accessModes with provisioner and StorageClass; inspect events and provisioner health before changing the claim.",
+    "optimizedWhy": "Reading claim events and comparing the request with the class and provisioner identifies the exact mismatch to correct.",
+    "unoptimized": "Deleting and recreating the claim can discard binding intent and risk data if it was already provisioned.",
+    "unoptimizedWhy": "Recreating Pods or changing random fields hides the actual cause and can endanger bound data."
+  },
+  "certificationDomains": {
+    "cka": "Storage"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A PVC stays `Pending` until a PV is bound to it, either an existing static PV that matches or a dynamically provisioned one. Matching requires compatible `storageClassName`, `accessModes`, requested size (PV capacity >= request), volume mode and any selector. Dynamic provisioning requires a StorageClass whose provisioner is installed and healthy. Empty `storageClassName: \"\"` means static only; omitting the field uses the default StorageClass if one exists, and if none exists the claim waits forever.",
+    "Diagnose with `kubectl describe pvc` first: events say what happened. Common messages: `no persistent volumes available for this claim and no storage class is set`; `storageclass.storage.k8s.io \"fast\" not found` (typo); `waiting for first consumer to be created before binding` (WaitForFirstConsumer, create the Pod); `waiting for a volume to be created, either by external provisioner \"x\" or manually created` (provisioner not running: check CSI controller Pods and logs); `ProvisioningFailed` with cloud errors (quota, permissions, zone, unsupported size or access mode); `failed to provision volume ... only ReadWriteOnce supported`. Then `kubectl get storageclass` (default marked `(default)`), `kubectl get pv`, and the CSI driver Pods in kube-system.",
+    "Fix the mismatch, not by randomly editing: PVC `spec` (storageClassName, accessModes, volumeName) is largely immutable, only size may grow if the class allows expansion, so delete and recreate an unbound PVC with corrected fields. Do not delete a PVC that is bound to data. After fixing, confirm the PVC is Bound and the consumer Pod starts; if the Pod was created first it will pick up the volume automatically."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a PVC with a StorageClass that does not exist",
+      "why": "The simplest reproducible cause.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data}\nspec:\n  storageClassName: fast-ssd\n  accessModes: [ReadWriteOnce]\n  resources: {requests: {storage: 100Mi}}\nEOF",
+        "sleep 5",
+        "kubectl -n kl-lab get pvc data"
+      ],
+      "expect": "STATUS Pending."
+    },
+    {
+      "title": "Read the PVC events and the available classes",
+      "why": "Events state the reason directly.",
+      "commands": [
+        "kubectl -n kl-lab describe pvc data | sed -n '/Events:/,$p'",
+        "kubectl get storageclass"
+      ],
+      "expect": "`storageclass.storage.k8s.io \"fast-ssd\" not found`; the list shows the real class names and which one is `(default)`."
+    },
+    {
+      "title": "Create a consumer Pod and see it Pending because of the claim",
+      "why": "Pod events point back to the PVC.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: app}\nspec:\n  terminationGracePeriodSeconds: 1\n  volumes: [{name: d, persistentVolumeClaim: {claimName: data}}]\n  containers: [{name: c, image: 'busybox:1.36', command: [sleep, '3600'], volumeMounts: [{name: d, mountPath: /data}]}]\nEOF",
+        "sleep 5",
+        "kubectl -n kl-lab describe pod app | grep -A2 -i FailedScheduling"
+      ],
+      "expect": "`pod has unbound immediate PersistentVolumeClaims`."
+    },
+    {
+      "title": "Fix by recreating the claim with a valid class",
+      "why": "storageClassName is immutable on an existing PVC.",
+      "commands": [
+        "SC=$(kubectl get storageclass -o jsonpath='{.items[?(@.metadata.annotations.storageclass\\.kubernetes\\.io/is-default-class==\"true\")].metadata.name}')",
+        "echo default=$SC",
+        "kubectl -n kl-lab delete pod app --wait=true",
+        "kubectl -n kl-lab delete pvc data --wait=true",
+        "kubectl -n kl-lab apply -f - <<EOF\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data}\nspec:\n  storageClassName: $SC\n  accessModes: [ReadWriteOnce]\n  resources: {requests: {storage: 100Mi}}\nEOF",
+        "kubectl -n kl-lab get pvc data"
+      ],
+      "expect": "Pending (WaitForFirstConsumer) or Bound depending on the class."
+    },
+    {
+      "title": "Recreate the Pod and confirm binding",
+      "why": "With WaitForFirstConsumer the Pod triggers provisioning.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: app}\nspec:\n  terminationGracePeriodSeconds: 1\n  volumes: [{name: d, persistentVolumeClaim: {claimName: data}}]\n  containers: [{name: c, image: 'busybox:1.36', command: [sleep, '3600'], volumeMounts: [{name: d, mountPath: /data}]}]\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/app --timeout=120s",
+        "kubectl -n kl-lab get pvc,pod"
+      ],
+      "expect": "PVC Bound and Pod Running."
+    },
+    {
+      "title": "Review other causes and clean up",
+      "why": "Know the signatures of the remaining causes.",
+      "commands": [
+        "# too-large request or unsupported accessMode (RWX on block storage): ProvisioningFailed event with the provisioner's message",
+        "# provisioner down: kubectl -n kube-system get pods | grep -i -E 'csi|provisioner'; kubectl -n kube-system logs <controller-pod>",
+        "# no default class and no storageClassName: PVC waits forever",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "I run kubectl describe pvc and read the events, which usually name the cause: a missing or misspelled StorageClass, no default class, waiting for first consumer, a provisioner that is not running, or a provisioning failure such as quota, size or unsupported access mode. Then I compare the claim's class, size and access modes with kubectl get storageclass and the provisioner's capabilities and check the CSI controller Pods and logs. Because most PVC fields are immutable, I fix by recreating an unbound claim with corrected fields rather than editing, never deleting a claim that holds data, and I confirm the PVC is Bound and the Pod starts.",
+  "commonMistakes": [
+    "Debugging the Pod when the PVC is the problem.",
+    "Assuming a default StorageClass exists.",
+    "Requesting ReadWriteMany on storage that supports only ReadWriteOnce.",
+    "Deleting a PVC that is already bound to important data.",
+    "Ignoring the CSI controller logs."
+  ],
+  "followUps": [
+    "How does volume expansion work and when is it allowed?",
+    "What does `WaitForFirstConsumer` change about diagnosing Pending PVCs?",
+    "How do static PVs and `volumeName` binding work?",
+    "How do storage quotas in a namespace cause provisioning failures?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

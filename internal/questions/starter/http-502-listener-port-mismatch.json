@@ -1,0 +1,195 @@
+{
+  "schemaVersion": "1.0.0",
+  "version": "1.0.0",
+  "type": "troubleshooting",
+  "collections": [
+    "http-errors-502-503-504",
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "networking",
+    "services",
+    "troubleshooting",
+    "502"
+  ],
+  "points": 100,
+  "id": "http-502-listener-port-mismatch",
+  "title": "Service targets a port where the application is not listening",
+  "difficulty": "intermediate",
+  "estimatedMinutes": 25,
+  "description": "A Service selects a Running, Ready Pod and has an EndpointSlice, but connections are refused. The application listens on port 8081 while the Service sends traffic to port 80. Container port declarations do not configure the process listener.",
+  "objectives": [
+    "Separate declared containerPort from the actual listening socket.",
+    "Use logs and in-Pod socket/request checks to find the listener.",
+    "Align the Service targetPort with the application."
+  ],
+  "prerequisites": [
+    "A disposable cluster with access to pull python:3.12-alpine.",
+    "kubectl access to the lab namespace."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"python:3.12-alpine\",\"ports\":[{\"name\":\"http\",\"containerPort\":80}],\"command\":[\"python\",\"-c\"],\"args\":[\"from http.server import BaseHTTPRequestHandler,HTTPServer; H=type(\\\"H\\\",(BaseHTTPRequestHandler,),{\\\"do_GET\\\":lambda s:(s.send_response(200),s.end_headers(),s.wfile.write(b\\\"app on 8081\\\\n\\\"))}); HTTPServer((\\\"0.0.0.0\\\",8081),H).serve_forever()\"]}],\"terminationGracePeriodSeconds\":1}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"selector\":{\"app\":\"web\"},\"ports\":[{\"name\":\"http\",\"port\":80,\"targetPort\":80}]}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl get endpointslices -l kubernetes.io/service-name=web -o yaml",
+    "kubectl logs deploy/web",
+    "kubectl exec deploy/web -- python -c \"import socket; s=socket.socket(); print(s.connect_ex(('127.0.0.1',8081)), s.connect_ex(('127.0.0.1',80)))\""
+  ],
+  "healthyStateChecks": [
+    "Application process listens on 0.0.0.0:8081.",
+    "Service targetPort resolves to 8081.",
+    "Service request returns `app on 8081`."
+  ],
+  "brokenStateVerification": [
+    "Pod is Running and Ready; readiness is not configured in this variant.",
+    "Service routes to port 80 while application listens on 8081.",
+    "Requests fail at the Pod connection."
+  ],
+  "expectedSymptoms": [
+    "EndpointSlice contains the Pod IP and port 80.",
+    "Application logs show no successful request; a direct connection to 8081 succeeds while port 80 is closed."
+  ],
+  "hints": [
+    "Refused means wrong port or address.",
+    "Slice port vs listener.",
+    "Check bind address."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Confirm selector and EndpointSlice are correct.",
+      "Check process logs and test listener ports inside the Pod.",
+      "Patch Service targetPort to 8081 and verify requests."
+    ],
+    "alternativeSolutions": [
+      "Configure the application to listen on port 80 and keep the Service as-is.",
+      "Use a named port on the Pod and reference that name from the Service after making the listener and declaration agree."
+    ],
+    "inefficientApproaches": [
+      "Changing only spec.containers[].ports[].containerPort and assuming the process listener changes.",
+      "Restarting the Pod without changing its application configuration."
+    ],
+    "rootCause": "The Python HTTP server binds to 8081, but the Service sends traffic to 80. Declaring containerPort 80 does not configure the Python process."
+  },
+  "validation": {
+    "mode": "manual",
+    "checks": [
+      "Service targetPort equals 8081, or the application listener is intentionally changed to port 80.",
+      "An in-namespace HTTP request returns `app on 8081`."
+    ],
+    "automated": false
+  },
+  "cleanup": {
+    "mode": "delete-lab-session",
+    "instructions": "Delete the KubeLab lab session to remove the Deployment and Service.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "contentStatus": "draft-unverified",
+  "solutions": [
+    "Efficient approach: Confirm selector and EndpointSlice are correct. Check process logs and test listener ports inside the Pod. Patch Service targetPort to 8081 and verify requests.",
+    "Root cause: The Python HTTP server binds to 8081, but the Service sends traffic to 80. Declaring containerPort 80 does not configure the Python process.",
+    "Alternative valid solutions: Configure the application to listen on port 80 and keep the Service as-is. Use a named port on the Pod and reference that name from the Service after making the listener and declaration agree.",
+    "Inefficient approaches to avoid: Changing only spec.containers[].ports[].containerPort and assuming the process listener changes. Restarting the Pod without changing its application configuration."
+  ],
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Services and Networking"
+  },
+  "reproductionSteps": [
+    "Create an isolated namespace: kubectl create namespace kl-question-lab",
+    "Save each setup manifest shown below into one file named scenario.yaml, separated by a line containing --- .",
+    "Apply the broken scenario: kubectl apply --namespace kl-question-lab --filename scenario.yaml",
+    "Wait for workloads: kubectl --namespace kl-question-lab get pods --watch",
+    "Run the verification commands below to confirm the stated failure before changing resources."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Confirm selector and EndpointSlice are correct.\nCheck process logs and test listener ports inside the Pod.\nPatch Service targetPort to 8081 and verify requests.",
+    "optimizedWhy": "Aligning targetPort with the real listener removes refusals.",
+    "unoptimized": "Changing only spec.containers[].ports[].containerPort and assuming the process listener changes.\nRestarting the Pod without changing its application configuration.",
+    "unoptimizedWhy": "Restarting does not change a wrong mapping."
+  },
+  "deepDive": [
+    "A Service with endpoints can still refuse connections if the application listens on a different port or interface than `targetPort`. The EndpointSlice shows the port the Service forwards to; the app's real listener is visible in logs or with `netstat`/`ss`.",
+    "Check bind address too: an app bound to `127.0.0.1` is not reachable through the Pod IP. Fix targetPort or the app configuration (listen on 0.0.0.0:PORT).",
+    "Validate by requesting through the Service from another Pod."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "App listens on 5678; Service forwards to 8080.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=hashicorp/http-echo:1.0 -- /http-echo -text=WEB -listen=:5678",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab expose deployment web --port=80 --target-port=8080",
+        "kubectl -n kl-lab run c --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/c --timeout=60s"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab exec c -- wget -qO- -T 3 http://web; echo rc=$?"
+      ],
+      "expect": "Connection refused."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{.items[0].ports}{\"\\n\"}'",
+        "kubectl -n kl-lab logs deploy/web"
+      ],
+      "expect": "Slice port 8080; log `Server is listening on :5678`."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab patch svc web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":5678}]'"
+      ],
+      "expect": "targetPort matches the listener."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab exec c -- wget -qO- -T 3 http://web"
+      ],
+      "expect": "`WEB`."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "Ready endpoints do not prove the port is right. I compare the EndpointSlice port with the app's real listener from logs or netstat and its bind address, fix targetPort (or make the app listen on all interfaces), and verify through the Service from another Pod.",
+  "commonMistakes": [
+    "Trusting containerPort.",
+    "App on localhost.",
+    "Testing from the node only."
+  ],
+  "followUps": [
+    "Named ports?",
+    "Probes on the right port?",
+    "Ephemeral debug containers?"
+  ]
+}

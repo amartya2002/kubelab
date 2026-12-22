@@ -1,0 +1,159 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-limitrange-default-causes-oom",
+  "version": "1.1.0",
+  "title": "OOMKilled although no memory limit was ever set (LimitRange default)",
+  "type": "troubleshooting",
+  "difficulty": "advanced",
+  "description": "A team never configured limits, yet their Pod is OOMKilled at 20Mi. A namespace LimitRange silently injected a default limit.",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "kubernetes",
+    "limitrange",
+    "oom"
+  ],
+  "estimatedMinutes": 20,
+  "points": 150,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"LimitRange\",\"metadata\":{\"name\":\"defaults\"},\"spec\":{\"limits\":[{\"type\":\"Container\",\"default\":{\"memory\":\"20Mi\"},\"defaultRequest\":{\"memory\":\"10Mi\"}}]}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"svc\",\"labels\":{\"app\":\"svc\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"svc\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"svc\"}},\"spec\":{\"containers\":[{\"name\":\"svc\",\"image\":\"busybox:1.36\",\"command\":[\"sh\",\"-c\",\"a=$(head -c 80000000 /dev/zero | tr '\\\\0' x); echo allocated; sleep 3600\"]}],\"terminationGracePeriodSeconds\":1}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "OOMKilled / exit 137 though the Deployment YAML has no resources section.",
+    "kubectl get pod -o yaml shows a limit that is not in the Deployment."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~25s, then confirm the broken state: `kubectl get pod -l app=svc -o jsonpath='{.items[0].status.containerStatuses[0].lastState.terminated.reason}'`"
+  ],
+  "setupCommands": [
+    "kubectl get pod -l app=svc -o jsonpath='{.items[0].status.containerStatuses[0].lastState.terminated.reason}'",
+    "kubectl get deploy svc -o jsonpath='{.spec.template.spec.containers[0].resources}'",
+    "kubectl get pod -l app=svc -o jsonpath='{.items[0].spec.containers[0].resources}'",
+    "kubectl get limitrange defaults -o yaml",
+    "kubectl set resources deployment/svc --requests=memory=128Mi --limits=memory=256Mi"
+  ],
+  "walkthrough": [
+    {
+      "title": "Confirm OOM",
+      "why": "Same evidence as any OOMKill.",
+      "commands": [
+        "kubectl get pod -l app=svc -o jsonpath='{.items[0].status.containerStatuses[0].lastState.terminated.reason}'"
+      ],
+      "expect": "OOMKilled"
+    },
+    {
+      "title": "Compare Deployment and Pod",
+      "why": "The Pod has a limit the Deployment does not: something mutated it.",
+      "commands": [
+        "kubectl get deploy svc -o jsonpath='{.spec.template.spec.containers[0].resources}'",
+        "kubectl get pod -l app=svc -o jsonpath='{.items[0].spec.containers[0].resources}'"
+      ],
+      "expect": "{} vs limits.memory 20Mi"
+    },
+    {
+      "title": "Look for admission defaults",
+      "why": "LimitRange and ResourceQuota admission fill missing requests/limits at Pod creation.",
+      "commands": [
+        "kubectl get limitrange defaults -o yaml"
+      ],
+      "expect": "default: memory: 20Mi"
+    },
+    {
+      "title": "Fix explicitly",
+      "why": "Set resources in the workload so it no longer depends on the namespace default.",
+      "commands": [
+        "kubectl set resources deployment/svc --requests=memory=128Mi --limits=memory=256Mi"
+      ],
+      "expect": "deployment.apps/svc resource requirements updated"
+    }
+  ],
+  "hints": [
+    "Compare the Pod's resources to the Deployment's."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Diff Pod vs Deployment resources, check LimitRange/ResourceQuota in the namespace, and declare explicit resources."
+    ],
+    "inefficientApproaches": [
+      "Delete the LimitRange without asking the platform team."
+    ],
+    "rootCause": "A LimitRange default limit of 20Mi is applied to containers that do not declare a limit; the process needs ~80MB."
+  },
+  "solutionAnalysis": {
+    "optimized": "Diff Pod vs Deployment resources, check LimitRange/ResourceQuota in the namespace, and declare explicit resources.",
+    "optimizedWhy": "Explicit values make behaviour independent of namespace policy.",
+    "unoptimized": "Delete the LimitRange without asking the platform team.",
+    "unoptimizedWhy": "It is a guardrail set for the whole namespace."
+  },
+  "solutions": [
+    "Root cause: A LimitRange default limit of 20Mi is applied to containers that do not declare a limit; the process needs ~80MB.",
+    "Correct approach: Diff Pod vs Deployment resources, check LimitRange/ResourceQuota in the namespace, and declare explicit resources."
+  ],
+  "fixCommands": [
+    "kubectl set resources deployment/svc --requests=memory=128Mi --limits=memory=256Mi"
+  ],
+  "verifyCommands": [
+    "kubectl rollout status deployment/svc",
+    "kubectl logs deploy/svc   # allocated"
+  ],
+  "interviewAnswer": "LimitRange admission injects default requests/limits into Pods that omit them. When a Pod has limits you never wrote, check LimitRange (and ResourceQuota, which can force requests/limits to be present).",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl logs deploy/svc   # expect: allocated"
+  ],
+  "brokenStateVerification": [
+    "kubectl get pod -l app=svc -o jsonpath='{.items[0].status.containerStatuses[0].lastState.terminated.reason}'   # expect: OOMKilled"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl logs deploy/svc"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 25,
+    "broken": {
+      "command": "kubectl get pod -l app=svc -o jsonpath='{.items[0].status.containerStatuses[0].lastState.terminated.reason}'",
+      "contains": "OOMKilled"
+    },
+    "fixed": {
+      "command": "kubectl logs deploy/svc",
+      "contains": "allocated"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Environment, Configuration and Security"
+  }
+}

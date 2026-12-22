@@ -1,0 +1,139 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-taints-tolerations-affinity",
+  "version": "1.0.0",
+  "title": "Explain the difference between taints, tolerations, node selectors, and affinity.",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Taints repel Pods from nodes unless a matching toleration permits scheduling or execution there. A toleration does not attract a Pod to that node. Node selectors and node affinity constrain or prefer placement based on node labels. Pod affinity and anti-affinity express co-location or separation relative to other Pods. Diagnose Pending Pods by inspecting all constraints and node events together.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "A toleration only permits; it does not attract. Use a selector or affinity to direct Pods to nodes.",
+    "Read the FailedScheduling event: it counts nodes excluded per reason (taint, selector, affinity, resources).",
+    "Dedicated pools need both a taint (repel others) and affinity or selector (attract the intended Pods).",
+    "`NoExecute` taints also evict running Pods unless they tolerate them."
+  ],
+  "solutions": [
+    "Use taints to reserve or protect nodes, and selectors or affinity to express workload placement intent. Verify feasible nodes exist."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling"
+  },
+  "solutionAnalysis": {
+    "optimized": "Use taints to reserve or protect nodes, and selectors or affinity to express workload placement intent. Verify feasible nodes exist.",
+    "optimizedWhy": "Using taints to reserve nodes and selectors or affinity to express placement intent, then verifying feasible nodes exist, makes scheduling predictable.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Mixing the tools up (tolerating without attracting, or attracting without tolerating) leaves Pods on the wrong nodes or Pending."
+  },
+  "deepDive": [
+    "Four related but different scheduling tools. A taint on a node (`key=value:effect`) repels Pods: `NoSchedule` blocks new Pods, `PreferNoSchedule` is a soft version and `NoExecute` also evicts running Pods (optionally after `tolerationSeconds`). A toleration on a Pod only permits scheduling onto matching tainted nodes; it never attracts the Pod to them. `nodeSelector` is the simplest hard requirement on node labels. `nodeAffinity` expresses richer rules with operators (`In`, `NotIn`, `Exists`, `Gt`, `Lt`) as `requiredDuringSchedulingIgnoredDuringExecution` (hard) or `preferredDuringScheduling...` (weighted soft). `podAffinity` and `podAntiAffinity` relate placement to other Pods through `topologyKey` (node, zone), for co-location or spreading.",
+    "To dedicate nodes (GPU, batch, system), combine both: taint the nodes so general workloads stay off, add a toleration to the intended Pods so they are allowed, and add `nodeAffinity` or `nodeSelector` so those Pods actually go there. A toleration alone lets Pods use the nodes but they can still land elsewhere; a selector alone attracts Pods but the taint rejects them without a toleration. Both are needed for a dedicated pool. The control-plane taint `node-role.kubernetes.io/control-plane:NoSchedule` and condition taints (`not-ready`, `unreachable`, `disk-pressure`) are applied automatically.",
+    "All constraints are ANDed: the Pod must satisfy resources, nodeSelector, required nodeAffinity, tolerations, inter-pod rules and topology spread simultaneously on some node. A Pending Pod's event message lists counts per reason, for example `0/5 nodes are available: 2 node(s) had untolerated taint {dedicated: gpu}, 3 node(s) didn't match Pod's node affinity/selector`. Reading these counts tells you which constraint eliminated how many nodes.",
+    "Operational notes: `IgnoredDuringExecution` means affinity is not re-evaluated after scheduling (use the descheduler to correct), required anti-affinity across zones can make scale-out impossible if replicas exceed zones, and `NoExecute` taints on a node evict workloads immediately unless tolerated."
+  ],
+  "walkthrough": [
+    {
+      "title": "Taint a node and watch a normal Pod avoid it",
+      "why": "Pick a worker node. On a single-node cluster use the control-plane node and expect Pending.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "NODE=$(kubectl get nodes -o jsonpath='{.items[-1:].metadata.name}')",
+        "kubectl taint node $NODE dedicated=batch:NoSchedule",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine --replicas=4",
+        "sleep 10",
+        "kubectl -n kl-lab get pods -o wide"
+      ],
+      "expect": "No Pods are placed on the tainted node."
+    },
+    {
+      "title": "Read the scheduler's reasoning when nothing fits",
+      "why": "Reasons are counted per node.",
+      "commands": [
+        "kubectl -n kl-lab run only-here --image=busybox:1.36 --restart=Never --overrides=\"{\\\"spec\\\":{\\\"nodeSelector\\\":{\\\"kubernetes.io/hostname\\\":\\\"$NODE\\\"},\\\"containers\\\":[{\\\"name\\\":\\\"c\\\",\\\"image\\\":\\\"busybox:1.36\\\",\\\"command\\\":[\\\"sleep\\\",\\\"3600\\\"]}]}}\"",
+        "sleep 5",
+        "kubectl -n kl-lab describe pod only-here | grep -A2 FailedScheduling"
+      ],
+      "expect": "`node(s) had untolerated taint {dedicated: batch}`: the selector attracts, the taint rejects."
+    },
+    {
+      "title": "Add a toleration only",
+      "why": "A toleration permits but does not attract.",
+      "commands": [
+        "kubectl -n kl-lab patch deployment web --type=merge -p '{\"spec\":{\"template\":{\"spec\":{\"tolerations\":[{\"key\":\"dedicated\",\"operator\":\"Equal\",\"value\":\"batch\",\"effect\":\"NoSchedule\"}]}}}}'",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab get pods -o wide"
+      ],
+      "expect": "Pods may now run on the tainted node but are still spread across all nodes."
+    },
+    {
+      "title": "Make the Pod require the dedicated node with nodeAffinity",
+      "why": "Selector and toleration together create a dedicated pool.",
+      "commands": [
+        "kubectl label node $NODE pool=batch --overwrite",
+        "kubectl -n kl-lab patch deployment web --type=merge -p '{\"spec\":{\"template\":{\"spec\":{\"affinity\":{\"nodeAffinity\":{\"requiredDuringSchedulingIgnoredDuringExecution\":{\"nodeSelectorTerms\":[{\"matchExpressions\":[{\"key\":\"pool\",\"operator\":\"In\",\"values\":[\"batch\"]}]}]}}}}}}}'",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=120s",
+        "kubectl -n kl-lab get pods -o wide"
+      ],
+      "expect": "All Pods run on the tainted, labeled node."
+    },
+    {
+      "title": "Demonstrate pod anti-affinity to spread replicas",
+      "why": "Hard anti-affinity per node allows at most one replica per node.",
+      "commands": [
+        "kubectl -n kl-lab patch deployment web --type=json -p '[{\"op\":\"remove\",\"path\":\"/spec/template/spec/affinity/nodeAffinity\"},{\"op\":\"add\",\"path\":\"/spec/template/spec/affinity/podAntiAffinity\",\"value\":{\"requiredDuringSchedulingIgnoredDuringExecution\":[{\"labelSelector\":{\"matchLabels\":{\"app\":\"web\"}},\"topologyKey\":\"kubernetes.io/hostname\"}]}}]'",
+        "sleep 20",
+        "kubectl -n kl-lab get pods -o wide",
+        "kubectl -n kl-lab describe pod -l app=web | grep -i -A1 'anti-affinity' | head -4"
+      ],
+      "expect": "One Pod per node; replicas beyond the node count stay Pending with `didn't match pod anti-affinity rules`."
+    },
+    {
+      "title": "Remove the taint and label and clean up",
+      "why": "Node-level changes outlive the namespace.",
+      "commands": [
+        "kubectl taint node $NODE dedicated=batch:NoSchedule-",
+        "kubectl label node $NODE pool-",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Node restored; lab removed."
+    }
+  ],
+  "interviewAnswer": "Taints repel Pods from nodes unless a matching toleration permits them, and a toleration never attracts a Pod. nodeSelector and nodeAffinity attract or constrain Pods based on node labels, with required and preferred forms. Pod affinity and anti-affinity place Pods relative to other Pods using a topologyKey. For a dedicated node pool I need both: a taint to keep others out and a nodeSelector or affinity to bring the intended Pods in. All constraints must hold at once, so for a Pending Pod I read the FailedScheduling event, which counts nodes eliminated by each reason, and check that feasible nodes exist.",
+  "commonMistakes": [
+    "Adding a toleration and expecting the Pod to move to the tainted nodes.",
+    "Adding a nodeSelector for a tainted pool without the toleration.",
+    "Hard anti-affinity with more replicas than topology domains, leaving Pods Pending.",
+    "Misspelled label keys in affinity that match no nodes.",
+    "Forgetting that affinity is not re-evaluated after scheduling."
+  ],
+  "followUps": [
+    "What are the effects NoSchedule, PreferNoSchedule and NoExecute and which taints are added automatically?",
+    "When would you prefer topology spread constraints over pod anti-affinity?",
+    "How does the descheduler correct placements that no longer satisfy preferences?",
+    "How do `matchLabelKeys` and `namespaceSelector` extend pod affinity?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

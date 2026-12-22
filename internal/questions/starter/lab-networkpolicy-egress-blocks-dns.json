@@ -1,0 +1,168 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-networkpolicy-egress-blocks-dns",
+  "version": "1.1.0",
+  "title": "Default-deny egress breaks everything: the DNS lookup is blocked",
+  "type": "troubleshooting",
+  "difficulty": "advanced",
+  "description": "After adding an egress policy to lock the client down, it can no longer resolve any name. Allow DNS and only the backend.",
+  "collections": [
+    "cka",
+    "ckad",
+    "cks",
+    "interview",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "dns",
+    "egress",
+    "kubernetes",
+    "networkpolicy"
+  ],
+  "estimatedMinutes": 20,
+  "points": 150,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"web\",\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"main\",\"image\":\"nginx:1.27-alpine\"}],\"terminationGracePeriodSeconds\":1}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"selector\":{\"app\":\"web\"},\"ports\":[{\"port\":80,\"targetPort\":80}]}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"client\",\"labels\":{\"app\":\"client\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"client\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"client\"}},\"spec\":{\"containers\":[{\"name\":\"client\",\"image\":\"busybox:1.36\",\"command\":[\"sh\",\"-c\",\"while true; do wget -q -O /dev/null -T 2 http://web && echo REACHED || echo UNREACHABLE; sleep 2; done\"]}],\"terminationGracePeriodSeconds\":1}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"NetworkPolicy\",\"metadata\":{\"name\":\"client-egress\"},\"spec\":{\"podSelector\":{\"matchLabels\":{\"app\":\"client\"}},\"policyTypes\":[\"Egress\"],\"egress\":[]}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "Client logs: wget: bad address 'web'.",
+    "The Service and DNS are healthy for other Pods."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~10s, then confirm the broken state: `kubectl logs deploy/client --tail=3`"
+  ],
+  "setupCommands": [
+    "kubectl logs deploy/client --tail=3",
+    "kubectl get networkpolicy client-egress -o yaml | sed -n '/spec:/,$p'",
+    "kubectl apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: client-egress\nspec:\n  podSelector:\n    matchLabels:\n      app: client\n  policyTypes: [Egress]\n  egress:\n  - to:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: kube-system\n      podSelector:\n        matchLabels:\n          k8s-app: kube-dns\n    ports:\n    - {protocol: UDP, port: 53}\n    - {protocol: TCP, port: 53}\n  - to:\n    - podSelector:\n        matchLabels:\n          app: web\n    ports:\n    - port: 80\nEOF",
+    "kubectl logs deploy/client --tail=2"
+  ],
+  "walkthrough": [
+    {
+      "title": "Read the client logs",
+      "why": "bad address means name resolution failed, not that the backend is down.",
+      "commands": [
+        "kubectl logs deploy/client --tail=3"
+      ],
+      "expect": "wget: bad address 'web'"
+    },
+    {
+      "title": "Inspect the policy",
+      "why": "Egress policyType with no egress rules allows no outbound traffic, including UDP/TCP 53 to CoreDNS.",
+      "commands": [
+        "kubectl get networkpolicy client-egress -o yaml | sed -n '/spec:/,$p'"
+      ],
+      "expect": "egress: []"
+    },
+    {
+      "title": "Allow DNS and the backend only",
+      "why": "DNS runs in kube-system with label k8s-app=kube-dns. Select the namespace by the automatic label kubernetes.io/metadata.name.",
+      "commands": [
+        "kubectl apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: client-egress\nspec:\n  podSelector:\n    matchLabels:\n      app: client\n  policyTypes: [Egress]\n  egress:\n  - to:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: kube-system\n      podSelector:\n        matchLabels:\n          k8s-app: kube-dns\n    ports:\n    - {protocol: UDP, port: 53}\n    - {protocol: TCP, port: 53}\n  - to:\n    - podSelector:\n        matchLabels:\n          app: web\n    ports:\n    - port: 80\nEOF"
+      ],
+      "expect": "networkpolicy.networking.k8s.io/client-egress configured"
+    },
+    {
+      "title": "Verify",
+      "why": "Client reaches web; other destinations stay blocked.",
+      "commands": [
+        "kubectl logs deploy/client --tail=2"
+      ],
+      "expect": "REACHED"
+    }
+  ],
+  "hints": [
+    "bad address = DNS failure.",
+    "In one `to` element, namespaceSelector and podSelector together are an AND."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Always include a DNS egress rule when you restrict egress, plus the specific destinations; select kube-dns by namespace AND Pod label."
+    ],
+    "inefficientApproaches": [
+      "Remove the egress policy.",
+      "Allow egress to 0.0.0.0/0."
+    ],
+    "rootCause": "An egress-isolated Pod has no allowed outbound rule for DNS (port 53 to CoreDNS), so every name lookup fails before any connection is attempted."
+  },
+  "solutionAnalysis": {
+    "optimized": "Always include a DNS egress rule when you restrict egress, plus the specific destinations; select kube-dns by namespace AND Pod label.",
+    "optimizedWhy": "Least privilege without breaking name resolution.",
+    "unoptimized": "Remove the egress policy.\nAllow egress to 0.0.0.0/0.",
+    "unoptimizedWhy": "Loses the data-exfiltration protection that egress control provides."
+  },
+  "solutions": [
+    "Root cause: An egress-isolated Pod has no allowed outbound rule for DNS (port 53 to CoreDNS), so every name lookup fails before any connection is attempted.",
+    "Correct approach: Always include a DNS egress rule when you restrict egress, plus the specific destinations; select kube-dns by namespace AND Pod label."
+  ],
+  "fixCommands": [
+    "kubectl apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: client-egress\nspec:\n  podSelector:\n    matchLabels:\n      app: client\n  policyTypes: [Egress]\n  egress:\n  - to:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: kube-system\n      podSelector:\n        matchLabels:\n          k8s-app: kube-dns\n    ports:\n    - {protocol: UDP, port: 53}\n    - {protocol: TCP, port: 53}\n  - to:\n    - podSelector:\n        matchLabels:\n          app: web\n    ports:\n    - port: 80\nEOF"
+  ],
+  "verifyCommands": [
+    "kubectl logs deploy/client --tail=2   # REACHED"
+  ],
+  "interviewAnswer": "Restricting egress also blocks DNS unless I allow UDP/TCP 53 to CoreDNS. I select kube-dns with namespaceSelector and podSelector in the same `to` entry (AND) and then add only the required destinations.",
+  "commonMistakes": [
+    "Writing namespaceSelector and podSelector as two separate list items, which makes it OR and far too permissive."
+  ],
+  "healthyStateChecks": [
+    "kubectl logs deploy/client --tail=2   # expect: REACHED"
+  ],
+  "brokenStateVerification": [
+    "kubectl logs deploy/client --tail=3   # expect: bad address"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl logs deploy/client --tail=2"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 10,
+    "broken": {
+      "command": "kubectl logs deploy/client --tail=3",
+      "contains": "bad address"
+    },
+    "fixed": {
+      "command": "kubectl logs deploy/client --tail=2",
+      "contains": "REACHED"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "cks": "Cluster Setup",
+    "cka": "Services & Networking"
+  }
+}

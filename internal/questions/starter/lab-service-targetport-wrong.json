@@ -1,0 +1,159 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-service-targetport-wrong",
+  "version": "1.1.0",
+  "title": "Connection refused through a Service: wrong targetPort",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "The Service has endpoints, the Pod is Ready, yet connections through the Service fail while direct Pod access works.",
+  "collections": [
+    "cka",
+    "ckad",
+    "http-errors-502-503-504",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "kubernetes",
+    "ports",
+    "services"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\",\"labels\":{\"app\":\"web\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"containerPort\":80}]}],\"terminationGracePeriodSeconds\":1}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"selector\":{\"app\":\"web\"},\"ports\":[{\"port\":80,\"targetPort\":8080}]}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "wget http://web fails with Connection refused.",
+    "Endpoints show IP:8080 but nginx listens on 80."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~8s, then confirm the broken state: `kubectl run t --rm -i --restart=Never --image=busybox:1.36 -- wget -qO- -T 3 http://web`"
+  ],
+  "setupCommands": [
+    "kubectl get endpoints web",
+    "kubectl run t --rm -i --restart=Never --image=busybox:1.36 -- wget -qO- -T 3 http://web",
+    "POD_IP=$(kubectl get pod -l app=web -o jsonpath='{.items[0].status.podIP}')",
+    "kubectl run t2 --rm -i --restart=Never --image=busybox:1.36 -- wget -qO- -T 3 http://$POD_IP:80 | head -3",
+    "kubectl patch service web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":80}]'"
+  ],
+  "walkthrough": [
+    {
+      "title": "Endpoints exist",
+      "why": "So selector and readiness are fine; look at ports.",
+      "commands": [
+        "kubectl get endpoints web"
+      ],
+      "expect": "IP:8080"
+    },
+    {
+      "title": "Test through the Service",
+      "why": "Reproduce from inside the cluster.",
+      "commands": [
+        "kubectl run t --rm -i --restart=Never --image=busybox:1.36 -- wget -qO- -T 3 http://web"
+      ],
+      "expect": "wget: can't connect ... Connection refused"
+    },
+    {
+      "title": "Test the Pod port directly",
+      "why": "Shows the app is fine on 80.",
+      "commands": [
+        "POD_IP=$(kubectl get pod -l app=web -o jsonpath='{.items[0].status.podIP}')",
+        "kubectl run t2 --rm -i --restart=Never --image=busybox:1.36 -- wget -qO- -T 3 http://$POD_IP:80 | head -3"
+      ],
+      "expect": "Welcome to nginx!"
+    },
+    {
+      "title": "Fix targetPort",
+      "why": "targetPort must be the port the container listens on.",
+      "commands": [
+        "kubectl patch service web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":80}]'"
+      ],
+      "expect": "service/web patched"
+    }
+  ],
+  "hints": [
+    "port is what clients use; targetPort is the Pod's port."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Verify endpoints, test Pod direct vs via Service, then correct targetPort."
+    ],
+    "inefficientApproaches": [
+      "Change the container to listen on 8080 blindly.",
+      "Switch to NodePort."
+    ],
+    "rootCause": "Service targetPort is 8080 but the container listens on 80, so traffic is forwarded to a closed port."
+  },
+  "solutionAnalysis": {
+    "optimized": "Verify endpoints, test Pod direct vs via Service, then correct targetPort.",
+    "optimizedWhy": "Comparing direct and Service paths isolates the Service port mapping.",
+    "unoptimized": "Change the container to listen on 8080 blindly.\nSwitch to NodePort.",
+    "unoptimizedWhy": "Changes the working side; Service type does not alter the port mapping."
+  },
+  "solutions": [
+    "Root cause: Service targetPort is 8080 but the container listens on 80, so traffic is forwarded to a closed port.",
+    "Correct approach: Verify endpoints, test Pod direct vs via Service, then correct targetPort."
+  ],
+  "fixCommands": [
+    "kubectl patch service web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":80}]'"
+  ],
+  "verifyCommands": [
+    "kubectl run t --rm -i --restart=Never --image=busybox:1.36 -- wget -qO- -T 3 http://web | head -3"
+  ],
+  "interviewAnswer": "port is what the Service exposes, targetPort is where the container listens. With healthy endpoints but refused connections I compare direct-to-Pod and via-Service tests and fix targetPort.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl run t --rm -i --restart=Never --image=busybox:1.36 -- wget -qO- -T 3 http://web   # expect: Welcome to nginx"
+  ],
+  "brokenStateVerification": [
+    "kubectl run t --rm -i --restart=Never --image=busybox:1.36 -- wget -qO- -T 3 http://web   # expect: Connection refused"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl run t --rm -i --restart=Never --image=busybox:1.36 -- wget -qO- -T 3 http://web"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 8,
+    "broken": {
+      "command": "kubectl run t --rm -i --restart=Never --image=busybox:1.36 -- wget -qO- -T 3 http://web",
+      "contains": "Connection refused"
+    },
+    "fixed": {
+      "command": "kubectl run t --rm -i --restart=Never --image=busybox:1.36 -- wget -qO- -T 3 http://web",
+      "contains": "Welcome to nginx"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "cka": "Services & Networking",
+    "ckad": "Services and Networking"
+  }
+}

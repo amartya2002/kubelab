@@ -1,0 +1,139 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-storageclass-binding",
+  "version": "1.0.0",
+  "title": "What is the effect of `volumeBindingMode: WaitForFirstConsumer`?",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "With WaitForFirstConsumer, dynamic volume provisioning or binding is delayed until a Pod using the claim is scheduled. This lets the scheduler consider the Pod’s resource and topology constraints before choosing storage topology. A Pending PVC can therefore be expected before a consumer is schedulable. If both remain Pending, inspect Pod events, StorageClass, provisioner, and topology.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Check `volumeBindingMode` on the StorageClass before treating a Pending PVC as an error.",
+    "With WaitForFirstConsumer, read the Pod's scheduling events first; the PVC waits for the Pod.",
+    "`volume node affinity conflict` means the volume's zone and the Pod's allowed nodes do not intersect.",
+    "If scheduling succeeds but provisioning fails, read PVC events and the CSI controller logs."
+  ],
+  "solutions": [
+    "Resolve consumer scheduling constraints and verify the provisioner can satisfy the chosen topology."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Storage"
+  },
+  "solutionAnalysis": {
+    "optimized": "Resolve consumer scheduling constraints and verify the provisioner can satisfy the chosen topology.",
+    "optimizedWhy": "Resolving the consumer's scheduling constraints and verifying the provisioner can satisfy the chosen topology lets binding complete in the right zone.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Treating the Pending PVC as the fault, or forcing Immediate binding, can create volumes in zones where no suitable node can run the Pod."
+  },
+  "deepDive": [
+    "A StorageClass has `volumeBindingMode`. `Immediate` (the default) provisions and binds the volume as soon as the PVC is created. For zonal storage (EBS, GCE PD, Azure Disk) this picks a zone with no knowledge of where the Pod will run, so the Pod may later be unschedulable because its volume is in a zone without suitable nodes. `WaitForFirstConsumer` delays provisioning and binding until a Pod using the PVC is scheduled; the scheduler first picks a node considering the Pod's constraints (resources, affinity, taints, topology), then the provisioner creates the volume in that node's zone (the PVC gets annotation `volume.kubernetes.io/selected-node`).",
+    "Consequences: with `WaitForFirstConsumer` a PVC in `Pending` is normal until a Pod references it (`waiting for first consumer to be created before binding` is an event, not an error). If both PVC and Pod stay Pending, look at the Pod's scheduling events and constraints first, then the provisioner: the Pod might be unschedulable for an unrelated reason (resources, taints) so provisioning never starts; or the chosen node's zone lacks capacity or the CSI driver cannot create the volume (permissions, quota), producing `ProvisioningFailed` events on the PVC. Pre-bound PVs with `nodeAffinity` (local volumes) are checked during scheduling too.",
+    "Design choices: use `WaitForFirstConsumer` for topology-constrained storage (zonal disks, local PVs); keep Immediate only for storage available from anywhere (NFS, network file systems, some distributed storage). Avoid mixing a Deployment with multiple replicas sharing a RWO volume across zones; and for StatefulSets, volumeClaimTemplates with WaitForFirstConsumer place each Pod and its volume together. `allowedTopologies` in a StorageClass restricts zones.",
+    "Debug path: `kubectl describe pvc` (events), `kubectl describe pod` (scheduling events, `volume node affinity conflict`), `kubectl get storageclass -o yaml` (mode, provisioner, allowedTopologies), the CSI controller logs, and node topology labels (`topology.kubernetes.io/zone`)."
+  ],
+  "walkthrough": [
+    {
+      "title": "Check the binding mode of the available classes",
+      "why": "Know which behavior you will get.",
+      "commands": [
+        "kubectl get storageclass -o custom-columns=NAME:.metadata.name,PROVISIONER:.provisioner,BINDING:.volumeBindingMode,RECLAIM:.reclaimPolicy"
+      ],
+      "expect": "For example `standard rancher.io/local-path WaitForFirstConsumer Delete` on kind."
+    },
+    {
+      "title": "Create a PVC with no consumer",
+      "why": "With WaitForFirstConsumer it remains Pending, and that is correct.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data}\nspec:\n  accessModes: [ReadWriteOnce]\n  resources: {requests: {storage: 100Mi}}\nEOF",
+        "sleep 5",
+        "kubectl -n kl-lab get pvc data",
+        "kubectl -n kl-lab describe pvc data | sed -n '/Events:/,$p'"
+      ],
+      "expect": "STATUS Pending and the event `waiting for first consumer to be created before binding`."
+    },
+    {
+      "title": "Create a consumer Pod and watch the PVC bind",
+      "why": "The scheduler picks a node, then the volume is created for that node.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: user}\nspec:\n  terminationGracePeriodSeconds: 1\n  volumes: [{name: d, persistentVolumeClaim: {claimName: data}}]\n  containers:\n  - name: c\n    image: busybox:1.36\n    command: [sleep, '3600']\n    volumeMounts: [{name: d, mountPath: /data}]\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/user --timeout=120s",
+        "kubectl -n kl-lab get pvc data -o jsonpath='{.status.phase} node={.metadata.annotations.volume\\.kubernetes\\.io/selected-node}{\"\\n\"}'",
+        "kubectl -n kl-lab get pod user -o jsonpath='{.spec.nodeName}{\"\\n\"}'"
+      ],
+      "expect": "PVC Bound, and the selected-node annotation equals the Pod's node."
+    },
+    {
+      "title": "Make the consumer unschedulable and see both stay Pending",
+      "why": "Binding waits for scheduling, so a scheduling problem looks like a storage problem.",
+      "commands": [
+        "kubectl -n kl-lab delete pod user --wait=true",
+        "kubectl -n kl-lab delete pvc data --wait=true",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data2}\nspec:\n  accessModes: [ReadWriteOnce]\n  resources: {requests: {storage: 100Mi}}\n---\napiVersion: v1\nkind: Pod\nmetadata: {name: stuck}\nspec:\n  nodeSelector: {disk: nvme}\n  terminationGracePeriodSeconds: 1\n  volumes: [{name: d, persistentVolumeClaim: {claimName: data2}}]\n  containers: [{name: c, image: 'busybox:1.36', command: [sleep, '3600'], volumeMounts: [{name: d, mountPath: /data}]}]\nEOF",
+        "sleep 8",
+        "kubectl -n kl-lab get pod,pvc",
+        "kubectl -n kl-lab describe pod stuck | grep -A2 FailedScheduling"
+      ],
+      "expect": "Pod Pending with `didn't match Pod's node affinity/selector` and PVC Pending: fix the Pod constraint, not the storage."
+    },
+    {
+      "title": "Fix the scheduling constraint and see binding follow",
+      "why": "Provisioning starts only after the Pod can be placed.",
+      "commands": [
+        "kubectl -n kl-lab delete pod stuck --wait=true",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: stuck}\nspec:\n  terminationGracePeriodSeconds: 1\n  volumes: [{name: d, persistentVolumeClaim: {claimName: data2}}]\n  containers: [{name: c, image: 'busybox:1.36', command: [sleep, '3600'], volumeMounts: [{name: d, mountPath: /data}]}]\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/stuck --timeout=120s",
+        "kubectl -n kl-lab get pvc data2"
+      ],
+      "expect": "Pod Running and PVC Bound."
+    },
+    {
+      "title": "Know the cloud case and clean up",
+      "why": "On zonal disks, mismatched zones are the classic failure.",
+      "commands": [
+        "# cloud symptom: \"1 node(s) had volume node affinity conflict\" means the PV is in a zone the Pod cannot use",
+        "# prevention: use WaitForFirstConsumer and allowedTopologies; spread replicas with topologySpreadConstraints",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "With volumeBindingMode WaitForFirstConsumer, the PVC is not provisioned or bound until a Pod using it is scheduled, so the scheduler can choose a node considering resources, affinity and topology first, and the volume is then created in that node's zone. A Pending PVC before a consumer exists is therefore expected, and if both stay Pending I check the Pod's scheduling events first, then the provisioner and the chosen zone's capacity. I use it for zonal or local storage to avoid volume node affinity conflicts and keep Immediate only for storage reachable from anywhere.",
+  "commonMistakes": [
+    "Debugging the provisioner when the Pod is unschedulable for an unrelated reason.",
+    "Using Immediate binding with zonal disks and then constraining Pods to other zones.",
+    "Deleting and recreating the PVC repeatedly while the Pod's constraints are unsatisfiable.",
+    "Ignoring `allowedTopologies` and zone capacity limits.",
+    "Assuming every Pending PVC is broken."
+  ],
+  "followUps": [
+    "How do local persistent volumes use node affinity and WaitForFirstConsumer?",
+    "How do topology spread constraints interact with zonal volumes?",
+    "What is `volume.kubernetes.io/selected-node`?",
+    "How would you migrate a PVC to another zone?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

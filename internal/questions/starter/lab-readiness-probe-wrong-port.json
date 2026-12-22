@@ -1,0 +1,172 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-readiness-probe-wrong-port",
+  "version": "1.1.0",
+  "title": "Pod Running but 0/1 Ready: readiness probe hits the wrong port",
+  "type": "troubleshooting",
+  "difficulty": "beginner",
+  "description": "A web Deployment is Running but never Ready, the Service has no endpoints and clients get 503s.",
+  "collections": [
+    "cka",
+    "ckad",
+    "http-errors-502-503-504",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "kubernetes",
+    "probes",
+    "services"
+  ],
+  "estimatedMinutes": 20,
+  "points": 50,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\",\"labels\":{\"app\":\"web\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"readinessProbe\":{\"httpGet\":{\"path\":\"/\",\"port\":8081},\"periodSeconds\":3},\"ports\":[{\"containerPort\":80}]}],\"terminationGracePeriodSeconds\":1}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"selector\":{\"app\":\"web\"},\"ports\":[{\"port\":80,\"targetPort\":80}]}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "READY shows 0/1 while STATUS is Running.",
+    "Events: Readiness probe failed: connection refused.",
+    "kubectl get endpoints shows <none>."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~10s, then confirm the broken state: `kubectl get endpoints web`"
+  ],
+  "setupCommands": [
+    "kubectl get pods -l app=web",
+    "kubectl get endpoints web",
+    "kubectl describe pod -l app=web | grep -i -A2 'readiness'",
+    "kubectl get events --field-selector reason=Unhealthy",
+    "kubectl exec deploy/web -- netstat -tln 2>/dev/null || kubectl get deploy web -o jsonpath='{.spec.template.spec.containers[0].ports}'",
+    "kubectl patch deployment web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/readinessProbe/httpGet/port\",\"value\":80}]'"
+  ],
+  "walkthrough": [
+    {
+      "title": "Compare Running and Ready",
+      "why": "Running means the container started; Ready means it should receive traffic.",
+      "commands": [
+        "kubectl get pods -l app=web"
+      ],
+      "expect": "0/1 Running"
+    },
+    {
+      "title": "Check endpoints",
+      "why": "Only Ready Pods appear in Service endpoints.",
+      "commands": [
+        "kubectl get endpoints web"
+      ],
+      "expect": "ENDPOINTS <none>"
+    },
+    {
+      "title": "Read probe failures",
+      "why": "Unhealthy events show probe type, target and error.",
+      "commands": [
+        "kubectl describe pod -l app=web | grep -i -A2 'readiness'",
+        "kubectl get events --field-selector reason=Unhealthy"
+      ],
+      "expect": "Readiness probe failed: ... :8081 ... connection refused"
+    },
+    {
+      "title": "Verify the real port",
+      "why": "nginx listens on 80.",
+      "commands": [
+        "kubectl exec deploy/web -- netstat -tln 2>/dev/null || kubectl get deploy web -o jsonpath='{.spec.template.spec.containers[0].ports}'"
+      ],
+      "expect": "Listening on 80"
+    },
+    {
+      "title": "Fix the probe",
+      "why": "Correct the port in the template and let the Deployment roll.",
+      "commands": [
+        "kubectl patch deployment web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/readinessProbe/httpGet/port\",\"value\":80}]'"
+      ],
+      "expect": "Pod becomes 1/1 Ready; endpoints populate."
+    }
+  ],
+  "hints": [
+    "READY column and endpoints show the effect.",
+    "A failing liveness would restart the Pod; a failing readiness does not."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Check endpoints, read Unhealthy events, correct the probe port in the Deployment."
+    ],
+    "inefficientApproaches": [
+      "Remove the readiness probe.",
+      "Restart the Pod.",
+      "Change the Service port."
+    ],
+    "rootCause": "The readiness probe targets port 8081, but nginx listens on 80, so the kubelet never marks the Pod Ready and the Service has no endpoints."
+  },
+  "solutionAnalysis": {
+    "optimized": "Check endpoints, read Unhealthy events, correct the probe port in the Deployment.",
+    "optimizedWhy": "Readiness controls Service membership, so it is the right lever and the Deployment rolls out the fix safely.",
+    "unoptimized": "Remove the readiness probe.\nRestart the Pod.\nChange the Service port.",
+    "unoptimizedWhy": "No probe sends traffic to unready Pods; restarts keep the wrong port; the Service port is not the problem."
+  },
+  "solutions": [
+    "Root cause: The readiness probe targets port 8081, but nginx listens on 80, so the kubelet never marks the Pod Ready and the Service has no endpoints.",
+    "Correct approach: Check endpoints, read Unhealthy events, correct the probe port in the Deployment."
+  ],
+  "fixCommands": [
+    "kubectl patch deployment web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/readinessProbe/httpGet/port\",\"value\":80}]'"
+  ],
+  "verifyCommands": [
+    "kubectl rollout status deployment/web",
+    "kubectl get endpoints web   # shows an IP:80"
+  ],
+  "interviewAnswer": "Readiness decides whether a Pod receives Service traffic, liveness decides whether it is restarted. A Running but 0/1 Pod with empty endpoints points at a failing readiness probe, so I read the Unhealthy event and fix the probe target.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl get endpoints web   # expect: :80"
+  ],
+  "brokenStateVerification": [
+    "kubectl get endpoints web   # expect: <none>"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get endpoints web"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 10,
+    "broken": {
+      "command": "kubectl get endpoints web",
+      "contains": "<none>"
+    },
+    "fixed": {
+      "command": "kubectl get endpoints web",
+      "contains": ":80"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Observability and Maintenance"
+  }
+}

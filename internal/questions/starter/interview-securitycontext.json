@@ -1,0 +1,136 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-securitycontext",
+  "version": "1.0.0",
+  "title": "What controls can a Pod securityContext provide, and what are its limits?",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "Security context settings can configure user and group IDs, privilege escalation, Linux capabilities, seccomp profile, read-only root filesystem, and related process controls. Pod-level and container-level settings have different scope. Admission policy and runtime support also matter. These settings reduce privilege but do not by themselves isolate a hostile workload from kernel or node vulnerabilities.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "ckad"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Remember the two levels: Pod `securityContext` defaults and container `securityContext` overrides plus container-only fields.",
+    "The admission error from Pod Security lists exact fields to change.",
+    "Check `/proc/1/status` (CapEff, NoNewPrivs, Seccomp) and `id` inside the container to verify effective settings.",
+    "Enforce with Pod Security Admission, Kyverno or ValidatingAdmissionPolicy so workloads cannot opt out."
+  ],
+  "solutions": [
+    "Run as non-root where possible, drop unnecessary capabilities, avoid privileged mode and host namespaces, and use admission controls and defense in depth."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "ckad": "Application Environment, Configuration and Security"
+  },
+  "solutionAnalysis": {
+    "optimized": "Run as non-root where possible, drop unnecessary capabilities, avoid privileged mode and host namespaces, and use admission controls and defense in depth.",
+    "optimizedWhy": "Non-root, no escalation, dropped capabilities and a read-only root, enforced by admission policy, minimize what a compromised workload can do and make the safe path the default.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Privileged mode or leaving defaults gives an attacker host-level capabilities, and unenforced settings depend on every team remembering to apply them."
+  },
+  "deepDive": [
+    "`securityContext` exists at two levels. Pod level (`spec.securityContext`) sets defaults for all containers and volume-related settings: `runAsUser`, `runAsGroup`, `runAsNonRoot`, `fsGroup` (group ownership of supported volumes), `supplementalGroups`, `seccompProfile`, `sysctls`, `seLinuxOptions`. Container level (`containers[].securityContext`) overrides and adds container-only fields: `allowPrivilegeEscalation`, `capabilities` (add/drop), `privileged`, `readOnlyRootFilesystem`, `procMount`. Container settings win over Pod settings where both exist.",
+    "What each control does. `runAsNonRoot: true` makes the kubelet refuse to start a container whose image would run as UID 0. `allowPrivilegeEscalation: false` sets the `no_new_privs` flag so setuid binaries cannot gain privileges. `capabilities.drop: [ALL]` removes Linux capabilities (the baseline hardening, adding back only what is needed such as `NET_BIND_SERVICE`). `seccompProfile: RuntimeDefault` applies the runtime's syscall filter. `readOnlyRootFilesystem` blocks writes to the image. `privileged: true` disables nearly all isolation and should be reserved for node-level system components. `fsGroup` fixes volume permissions for non-root users.",
+    "These settings reduce what a compromised process can do, but they are not a sandbox: all containers still share the host kernel, so kernel vulnerabilities can break out. For stronger isolation use sandboxed runtimes (gVisor, Kata) or separate nodes/clusters. Enforcement is a cluster concern: Pod Security Admission (namespace labels `pod-security.kubernetes.io/enforce: restricted|baseline|privileged`), Kyverno, OPA Gatekeeper or ValidatingAdmissionPolicy make sure workloads actually use safe settings, otherwise they are optional hints.",
+    "Common operational failures: `container has runAsNonRoot and image will run as root` (the image needs a numeric USER), permission denied writing a volume (fix with `fsGroup` or an init step), a process needing to bind port 80 (use a port above 1024 or add `NET_BIND_SERVICE`), and PSA rejecting Pods with `violates PodSecurity \"restricted:latest\"` and a list of fields to change. The error text enumerates the exact required changes."
+  ],
+  "walkthrough": [
+    {
+      "title": "Run a container as root with default settings and inspect it",
+      "why": "A baseline to compare against.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab run rootpod --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/rootpod --timeout=60s",
+        "kubectl -n kl-lab exec rootpod -- sh -c 'id; grep -E \"Cap(Eff|Bnd)|NoNewPrivs|Seccomp\" /proc/1/status'"
+      ],
+      "expect": "uid=0(root), a non-empty CapEff mask, NoNewPrivs 0 and Seccomp 2 or 0 depending on defaults."
+    },
+    {
+      "title": "Apply a hardened security context",
+      "why": "Non-root, no privilege escalation, drop all capabilities, RuntimeDefault seccomp, read-only root.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: hardened}\nspec:\n  terminationGracePeriodSeconds: 1\n  securityContext:\n    runAsNonRoot: true\n    runAsUser: 10001\n    runAsGroup: 10001\n    fsGroup: 10001\n    seccompProfile: {type: RuntimeDefault}\n  volumes: [{name: tmp, emptyDir: {}}]\n  containers:\n  - name: c\n    image: busybox:1.36\n    command: [sleep, '3600']\n    securityContext:\n      allowPrivilegeEscalation: false\n      readOnlyRootFilesystem: true\n      capabilities: {drop: [ALL]}\n    volumeMounts: [{name: tmp, mountPath: /tmp}]\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/hardened --timeout=60s",
+        "kubectl -n kl-lab exec hardened -- sh -c 'id; grep -E \"CapEff|NoNewPrivs|Seccomp\" /proc/1/status; touch /etc/x; echo root-write-rc=$?; touch /tmp/x; echo tmp-write-rc=$?'"
+      ],
+      "expect": "uid=10001, CapEff all zeros, NoNewPrivs 1, Seccomp 2; writing /etc fails (rc=1) and /tmp works (rc=0)."
+    },
+    {
+      "title": "See runAsNonRoot refusing a root image",
+      "why": "The kubelet blocks images that would run as UID 0 when no numeric user is set.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: refuse}\nspec:\n  terminationGracePeriodSeconds: 1\n  containers:\n  - name: c\n    image: busybox:1.36\n    command: [sleep, '3600']\n    securityContext: {runAsNonRoot: true}\nEOF",
+        "sleep 8",
+        "kubectl -n kl-lab get pod refuse",
+        "kubectl -n kl-lab describe pod refuse | grep -i 'non-root'"
+      ],
+      "expect": "`CreateContainerConfigError` with `container has runAsNonRoot and image will run as root`."
+    },
+    {
+      "title": "Enforce it cluster-side with Pod Security Admission",
+      "why": "Namespace labels make unsafe Pods get rejected before creation.",
+      "commands": [
+        "kubectl label namespace kl-lab pod-security.kubernetes.io/enforce=restricted --overwrite",
+        "kubectl -n kl-lab run denied --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab apply -f - --dry-run=server <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: ok}\nspec:\n  securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}\n  containers:\n  - name: c\n    image: busybox:1.36\n    command: [sleep, '3600']\n    securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}\nEOF"
+      ],
+      "expect": "The unsafe Pod is rejected with `violates PodSecurity \"restricted:latest\": allowPrivilegeEscalation != false ...` listing every field; the hardened Pod is accepted by the server dry-run."
+    },
+    {
+      "title": "Demonstrate a privileged container's difference and why it is dangerous (read-only check)",
+      "why": "Do this only on a throwaway cluster. A privileged Pod can see host devices.",
+      "commands": [
+        "kubectl label namespace kl-lab pod-security.kubernetes.io/enforce=privileged --overwrite",
+        "kubectl -n kl-lab run priv --image=busybox:1.36 --restart=Never --overrides='{\"spec\":{\"terminationGracePeriodSeconds\":1,\"containers\":[{\"name\":\"c\",\"image\":\"busybox:1.36\",\"command\":[\"sleep\",\"3600\"],\"securityContext\":{\"privileged\":true}}]}}'",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/priv --timeout=60s",
+        "kubectl -n kl-lab exec priv -- sh -c 'ls /dev | wc -l; grep CapEff /proc/1/status'",
+        "kubectl -n kl-lab exec rootpod -- sh -c 'ls /dev | wc -l'"
+      ],
+      "expect": "Far more devices and a full capability mask in the privileged container. KubeLab's lab safety rejects privileged manifests; this uses kubectl directly on your own throwaway cluster."
+    },
+    {
+      "title": "Clean up",
+      "why": "Namespace deletion removes everything.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "A securityContext sets process-level privilege controls at Pod and container level: user and group IDs, runAsNonRoot, allowPrivilegeEscalation, Linux capabilities, seccomp profile, read-only root filesystem, fsGroup and related fields. The standard hardening is non-root, no privilege escalation, drop all capabilities, RuntimeDefault seccomp and read-only root with small writable volumes, enforced cluster-wide by Pod Security Admission or policy engines because settings alone are optional. These controls reduce what a compromised process can do but share the host kernel, so they are not strong isolation; for hostile workloads I add sandboxed runtimes, node separation and network policy.",
+  "commonMistakes": [
+    "Using `privileged: true` to solve a permission problem that needs one capability or a volume ownership fix.",
+    "Setting `runAsNonRoot` without a numeric user in images that declare a named or root USER.",
+    "Believing these settings isolate hostile code from kernel vulnerabilities.",
+    "Not dropping capabilities and relying on the default set.",
+    "Defining securityContext in manifests but never enforcing it, so teams can omit it."
+  ],
+  "followUps": [
+    "What are the Pod Security Standards (privileged, baseline, restricted) and how are they enforced?",
+    "How do user namespaces change the meaning of root in a container?",
+    "When would you use gVisor or Kata Containers instead?",
+    "How does `fsGroup` interact with large volumes and mount time?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

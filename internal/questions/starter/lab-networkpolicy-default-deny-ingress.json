@@ -1,0 +1,176 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-networkpolicy-default-deny-ingress",
+  "version": "1.1.0",
+  "title": "NetworkPolicy default-deny blocks the frontend: allow only the right clients",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A default-deny ingress policy was applied to the namespace. The frontend can no longer reach the web backend. Write the narrowest allow rule.",
+  "collections": [
+    "cka",
+    "ckad",
+    "cks",
+    "interview",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "kubernetes",
+    "networkpolicy",
+    "security"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"web\",\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"main\",\"image\":\"nginx:1.27-alpine\"}],\"terminationGracePeriodSeconds\":1}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"selector\":{\"app\":\"web\"},\"ports\":[{\"port\":80,\"targetPort\":80}]}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"NetworkPolicy\",\"metadata\":{\"name\":\"deny-all\"},\"spec\":{\"podSelector\":{},\"policyTypes\":[\"Ingress\"]}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "wget http://web times out from a client Pod.",
+    "Pods and Service look healthy; endpoints exist."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~6s, then confirm the broken state: `kubectl run t --rm -i --restart=Never --image=busybox:1.36 --labels=app=client -- wget -qO- -T3 http://web`"
+  ],
+  "setupCommands": [
+    "kubectl get endpoints web",
+    "kubectl run t --rm -i --restart=Never --image=busybox:1.36 --labels=app=client -- wget -qO- -T3 http://web",
+    "kubectl get networkpolicy",
+    "kubectl describe networkpolicy deny-all",
+    "kubectl apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: allow-client-to-web\nspec:\n  podSelector:\n    matchLabels:\n      app: web\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - podSelector:\n        matchLabels:\n          app: client\n    ports:\n    - port: 80\nEOF",
+    "kubectl run t --rm -i --restart=Never --image=busybox:1.36 --labels=app=client -- wget -qO- -T3 http://web",
+    "kubectl run t2 --rm -i --restart=Never --image=busybox:1.36 -- wget -qO- -T3 http://web"
+  ],
+  "walkthrough": [
+    {
+      "title": "Confirm the symptom is network, not the app",
+      "why": "Endpoints exist and the Pod is Ready, yet requests hang.",
+      "commands": [
+        "kubectl get endpoints web",
+        "kubectl run t --rm -i --restart=Never --image=busybox:1.36 --labels=app=client -- wget -qO- -T3 http://web"
+      ],
+      "expect": "wget: download timed out"
+    },
+    {
+      "title": "List NetworkPolicies",
+      "why": "A policy with an empty podSelector selects every Pod; with no ingress rules it allows nothing.",
+      "commands": [
+        "kubectl get networkpolicy",
+        "kubectl describe networkpolicy deny-all"
+      ],
+      "expect": "PodSelector: <none> (all Pods), Allowing ingress traffic: <none>"
+    },
+    {
+      "title": "Remember the semantics",
+      "why": "Policies are allow-lists and additive. Once a Pod is selected for Ingress, only traffic matched by some policy is allowed.",
+      "commands": [],
+      "expect": ""
+    },
+    {
+      "title": "Add a narrow allow",
+      "why": "Allow only Pods labeled app=client to reach app=web on TCP 80.",
+      "commands": [
+        "kubectl apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: allow-client-to-web\nspec:\n  podSelector:\n    matchLabels:\n      app: web\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - podSelector:\n        matchLabels:\n          app: client\n    ports:\n    - port: 80\nEOF"
+      ],
+      "expect": "networkpolicy.networking.k8s.io/allow-client-to-web created"
+    },
+    {
+      "title": "Verify allowed and denied",
+      "why": "A labeled client succeeds; an unlabeled one is still blocked.",
+      "commands": [
+        "kubectl run t --rm -i --restart=Never --image=busybox:1.36 --labels=app=client -- wget -qO- -T3 http://web",
+        "kubectl run t2 --rm -i --restart=Never --image=busybox:1.36 -- wget -qO- -T3 http://web"
+      ],
+      "expect": "Welcome to nginx! for app=client, timeout for the unlabeled Pod"
+    }
+  ],
+  "hints": [
+    "kubectl describe networkpolicy shows which Pods are selected.",
+    "Policies need a CNI that enforces them (kindnet does)."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Keep default deny and add a specific allow (podSelector/namespaceSelector + port); test positive and negative."
+    ],
+    "inefficientApproaches": [
+      "Delete the default-deny policy.",
+      "Allow from 0.0.0.0/0 or all namespaces."
+    ],
+    "rootCause": "The namespace default-deny policy isolates every Pod for ingress and no policy allows the client's traffic."
+  },
+  "solutionAnalysis": {
+    "optimized": "Keep default deny and add a specific allow (podSelector/namespaceSelector + port); test positive and negative.",
+    "optimizedWhy": "Preserves zero-trust while enabling only the needed flow.",
+    "unoptimized": "Delete the default-deny policy.\nAllow from 0.0.0.0/0 or all namespaces.",
+    "unoptimizedWhy": "Removes isolation for every workload in the namespace."
+  },
+  "solutions": [
+    "Root cause: The namespace default-deny policy isolates every Pod for ingress and no policy allows the client's traffic.",
+    "Correct approach: Keep default deny and add a specific allow (podSelector/namespaceSelector + port); test positive and negative."
+  ],
+  "fixCommands": [
+    "kubectl apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: allow-client-to-web\nspec:\n  podSelector:\n    matchLabels:\n      app: web\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - podSelector:\n        matchLabels:\n          app: client\n    ports:\n    - port: 80\nEOF"
+  ],
+  "verifyCommands": [
+    "kubectl run t --rm -i --restart=Never --image=busybox:1.36 --labels=app=client -- wget -qO- -T3 http://web | head -3",
+    "kubectl run t2 --rm -i --restart=Never --image=busybox:1.36 -- wget -qO- -T3 http://web   # still blocked"
+  ],
+  "interviewAnswer": "NetworkPolicies are additive allow-lists. A Pod selected by any policy for a direction is denied everything for that direction except what some policy allows. I keep the default deny and add a narrow allow by labels and port, then test both allowed and denied clients.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl run t --rm -i --restart=Never --image=busybox:1.36 --labels=app=client -- wget -qO- -T3 http://web   # expect: Welcome to nginx"
+  ],
+  "brokenStateVerification": [
+    "kubectl run t --rm -i --restart=Never --image=busybox:1.36 --labels=app=client -- wget -qO- -T3 http://web   # expect: timed out"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl run t --rm -i --restart=Never --image=busybox:1.36 --labels=app=client -- wget -qO- -T3 http://web"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 6,
+    "broken": {
+      "command": "kubectl run t --rm -i --restart=Never --image=busybox:1.36 --labels=app=client -- wget -qO- -T3 http://web",
+      "contains": "timed out"
+    },
+    "fixed": {
+      "command": "kubectl run t --rm -i --restart=Never --image=busybox:1.36 --labels=app=client -- wget -qO- -T3 http://web",
+      "contains": "Welcome to nginx"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "cka": "Services & Networking",
+    "cks": "Cluster Setup",
+    "ckad": "Services and Networking"
+  }
+}

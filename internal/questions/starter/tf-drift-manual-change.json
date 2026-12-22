@@ -1,0 +1,150 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "tf-drift-manual-change",
+  "version": "1.0.0",
+  "title": "Someone changed infrastructure in the console",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "A security group was edited manually in the AWS console. The next terraform plan wants to revert it, which may break production. What do you do?",
+  "collections": [
+    "devops-terraform",
+    "interview"
+  ],
+  "tags": [
+    "drift",
+    "iac",
+    "terraform"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "plan shows ~ update in-place reverting a rule."
+  ],
+  "reproductionSteps": [
+    "terraform apply",
+    "aws ec2 authorize-security-group-ingress --group-id SG --protocol tcp --port 8443 --cidr 10.0.0.0/8",
+    "terraform plan"
+  ],
+  "setupCommands": [
+    "terraform plan -refresh-only",
+    "terraform state show aws_security_group.app"
+  ],
+  "hints": [
+    "refresh-only.",
+    "Who changed it?",
+    "Codify or revert."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Find out why the change was made. If it's needed, codify it in HCL and plan to zero diff; otherwise let Terraform revert it. Prevent with read-only console IAM, drift detection in CI (scheduled plan -detailed-exitcode)."
+    ],
+    "inefficientApproaches": [
+      "Run apply blindly.",
+      "Add lifecycle ignore_changes to everything."
+    ],
+    "rootCause": "Real infrastructure diverged from state/config outside Terraform."
+  },
+  "solutionAnalysis": {
+    "optimized": "Find out why the change was made. If it's needed, codify it in HCL and plan to zero diff; otherwise let Terraform revert it. Prevent with read-only console IAM, drift detection in CI (scheduled plan -detailed-exitcode).",
+    "optimizedWhy": "A deliberate keep-or-revert decision avoids breaking access and keeps code authoritative.",
+    "unoptimized": "Run apply blindly.\nAdd lifecycle ignore_changes to everything.",
+    "unoptimizedWhy": "Blind apply may cut off a legitimate emergency fix."
+  },
+  "solutions": [
+    "Root cause: Real infrastructure diverged from state/config outside Terraform.",
+    "Correct approach: Find out why the change was made. If it's needed, codify it in HCL and plan to zero diff; otherwise let Terraform revert it. Prevent with read-only console IAM, drift detection in CI (scheduled plan -detailed-exitcode)."
+  ],
+  "fixCommands": [
+    "# add the ingress rule to the aws_security_group resource",
+    "terraform plan   # No changes"
+  ],
+  "verifyCommands": [
+    "terraform plan -detailed-exitcode; echo $?   # 0"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Drift is a difference between real infrastructure and Terraform state/config, usually from manual console changes. `terraform plan` refreshes state and shows the diff, proposing to revert the manual change. Before applying, decide which side is right: was the change an emergency fix that should become code, or an unauthorized change that should be reverted?",
+    "Investigate with `terraform plan -refresh-only` (shows only drift, no config changes), `terraform state show`, and cloud audit logs (CloudTrail) for who changed what and why. If the manual change should stay, update the configuration to match and apply (or run `terraform apply -refresh-only` to accept the real values into state, then fix config so the plan is clean). If it should be reverted, apply, understanding the impact (a security group revert may cut access that someone relied on).",
+    "Prevent drift: restrict console write access, require changes through pipelines, run scheduled drift detection (plan in CI with alerts), use `ignore_changes` only for fields intentionally managed elsewhere, and keep state locked and remote."
+  ],
+  "walkthrough": [
+    {
+      "title": "See the drift only",
+      "why": "No config changes considered.",
+      "commands": [
+        "terraform plan -refresh-only"
+      ],
+      "expect": "A list of attributes changed outside Terraform."
+    },
+    {
+      "title": "Inspect state vs reality",
+      "why": "Know exactly what differs.",
+      "commands": [
+        "terraform state show aws_security_group.app",
+        "aws ec2 describe-security-groups --group-ids <sg-id> --query 'SecurityGroups[].IpPermissions'"
+      ],
+      "expect": "An ingress rule present in AWS but not in state."
+    },
+    {
+      "title": "Find out who and why",
+      "why": "Audit trail.",
+      "commands": [
+        "aws cloudtrail lookup-events --lookup-attributes AttributeKey=ResourceName,AttributeValue=<sg-id> --max-results 5 --query 'Events[].{t:EventTime,u:Username,n:EventName}'"
+      ],
+      "expect": "The user and time of the change."
+    },
+    {
+      "title": "Decide: keep or revert",
+      "why": "Business decision, not a Terraform one.",
+      "commands": [
+        "# emergency fix to keep: add the rule to the configuration (a reviewed PR)",
+        "# unauthorized or temporary: revert via apply"
+      ],
+      "expect": "A documented decision."
+    },
+    {
+      "title": "Apply the chosen path",
+      "why": "Keep: accept and codify. Revert: apply.",
+      "commands": [
+        "terraform plan   # after updating config, expect no changes if keeping",
+        "terraform apply   # for reverting; verify dependent access first"
+      ],
+      "expect": "Clean plan afterward."
+    },
+    {
+      "title": "Prevent and detect drift",
+      "why": "Controls.",
+      "commands": [
+        "# restrict console write access; changes via CI only",
+        "# scheduled CI: terraform plan -detailed-exitcode (exit 2 = drift) -> alert",
+        "# state: remote backend with locking"
+      ],
+      "expect": "Drift is found early."
+    }
+  ],
+  "interviewAnswer": "I run terraform plan -refresh-only to see the drift in isolation, inspect the state and the real resource, and use audit logs to learn who changed it and why. Then I decide whether the change should be codified or reverted: if kept, I update the configuration so the plan is clean; if reverted, I check the impact on whoever relied on it before applying. I prevent recurrence with restricted console access, pipeline-only changes and scheduled drift detection.",
+  "commonMistakes": [
+    "Applying blindly.",
+    "Ignoring the audit trail.",
+    "Overusing ignore_changes."
+  ],
+  "followUps": [
+    "detailed-exitcode?",
+    "Import blocks?",
+    "Policy as code?"
+  ]
+}

@@ -1,0 +1,157 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "linux-high-load-iowait",
+  "version": "1.0.0",
+  "title": "Load average 40 but CPU mostly idle",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "A server shows load average 40 on 8 cores, yet top shows ~10% user CPU. What is going on and how do you find the culprit?",
+  "collections": [
+    "devops-linux",
+    "interview"
+  ],
+  "tags": [
+    "io",
+    "linux",
+    "performance"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "High load, low CPU%.",
+    "High %wa in top."
+  ],
+  "reproductionSteps": [
+    "# simulate: sudo apt-get install -y stress-ng && stress-ng --io 8 --hdd 4 --timeout 120s &",
+    "uptime"
+  ],
+  "setupCommands": [
+    "top   # look at %wa",
+    "vmstat 1 5   # b column = blocked procs",
+    "iostat -xz 1 3",
+    "sudo iotop -oPa",
+    "ps -eo state,pid,cmd | awk '$1==\"D\"'"
+  ],
+  "hints": [
+    "Load counts D-state tasks.",
+    "iostat await and %util.",
+    "Check swapping."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Load counts runnable AND uninterruptible (D state) tasks. High iowait means processes wait on disk/NFS. Use iostat/iotop to find device and process, then fix (slow disk, saturated EBS IOPS, NFS hang, swap)."
+    ],
+    "inefficientApproaches": [
+      "Add more CPUs.",
+      "Reboot."
+    ],
+    "rootCause": "Linux load average includes processes in uninterruptible sleep waiting on I/O."
+  },
+  "solutionAnalysis": {
+    "optimized": "Load counts runnable AND uninterruptible (D state) tasks. High iowait means processes wait on disk/NFS. Use iostat/iotop to find device and process, then fix (slow disk, saturated EBS IOPS, NFS hang, swap).",
+    "optimizedWhy": "Locating the saturated device and the responsible processes allows a targeted fix.",
+    "unoptimized": "Add more CPUs.\nReboot.",
+    "unoptimizedWhy": "Treating it as CPU shortage wastes effort."
+  },
+  "solutions": [
+    "Root cause: Linux load average includes processes in uninterruptible sleep waiting on I/O.",
+    "Correct approach: Load counts runnable AND uninterruptible (D state) tasks. High iowait means processes wait on disk/NFS. Use iostat/iotop to find device and process, then fix (slow disk, saturated EBS IOPS, NFS hang, swap)."
+  ],
+  "fixCommands": [
+    "# e.g. raise EBS volume IOPS / move workload to faster disk / fix stuck NFS mount (umount -l)"
+  ],
+  "verifyCommands": [
+    "iostat -xz 1 3   # %util and await normalize"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Linux load average counts runnable tasks plus tasks in uninterruptible sleep (usually waiting for disk or NFS), so load 40 on 8 cores with 10% user CPU means many tasks are blocked on I/O, not computing. `top` shows high `%wa`, and `vmstat` has a large `b` (blocked) column.",
+    "Locate the bottleneck: `iostat -xz 1` (device utilization `%util`, `await`, queue size `aqu-sz`), `iotop -oPa` or `pidstat -d 1` for the processes causing I/O, `ps -eo state,pid,cmd | grep '^D'` for D-state tasks and `cat /proc/<pid>/stack` or `lsof -p` to see what they wait on. Check also network filesystems, failing disks (`dmesg`, SMART), swapping (`vmstat si/so`) and cloud volume throttling (IOPS/throughput credits).",
+    "Fixes depend on the cause: stop or throttle the offender (ionice, cgroup io.max), add caching, tune the application (batching, fsync), move to faster/provisioned IOPS storage, fix a bad mount/NFS server, or add memory to reduce swap."
+  ],
+  "walkthrough": [
+    {
+      "title": "Confirm it is I/O wait, not CPU",
+      "why": "Compare load with CPU states.",
+      "commands": [
+        "uptime",
+        "top -bn1 | head -5",
+        "vmstat 1 5"
+      ],
+      "expect": "High `wa` and a non-zero `b` column with low `us`/`sy`."
+    },
+    {
+      "title": "Find the device and its saturation",
+      "why": "Utilization and latency.",
+      "commands": [
+        "iostat -xz 1 3",
+        "df -h; lsblk"
+      ],
+      "expect": "A device near 100% `%util` with high `await`."
+    },
+    {
+      "title": "Find the processes",
+      "why": "Who is generating or waiting for I/O.",
+      "commands": [
+        "sudo iotop -oPa -b -n 3 | head -15",
+        "pidstat -d 1 3",
+        "ps -eo state,pid,ppid,cmd | awk '$1==\"D\"' | head"
+      ],
+      "expect": "Top I/O processes and D-state tasks."
+    },
+    {
+      "title": "See what a D-state process waits on",
+      "why": "Kernel stack and open files.",
+      "commands": [
+        "sudo cat /proc/<pid>/stack",
+        "sudo lsof -p <pid> | head",
+        "dmesg -T | tail -20"
+      ],
+      "expect": "Waiting on a specific mount, device or NFS server; any I/O errors."
+    },
+    {
+      "title": "Check swapping and memory pressure",
+      "why": "Swap thrash looks like I/O wait.",
+      "commands": [
+        "free -m",
+        "vmstat 1 5 | awk '{print $7,$8}'"
+      ],
+      "expect": "Non-zero si/so indicates swapping."
+    },
+    {
+      "title": "Mitigate and fix",
+      "why": "Least-invasive first.",
+      "commands": [
+        "sudo ionice -c3 -p <pid>",
+        "sudo renice 10 -p <pid>",
+        "# long-term: add IOPS/throughput, fix the NFS server, tune the app (batch writes), add RAM, separate noisy workloads"
+      ],
+      "expect": "Load drops as I/O pressure eases."
+    }
+  ],
+  "interviewAnswer": "Load average includes tasks in uninterruptible I/O wait, so high load with idle CPU means processes are blocked on storage or network filesystems. I confirm with top and vmstat (wa and blocked processes), find the saturated device with iostat -x, identify the processes with iotop or pidstat and D-state tasks, check swap, kernel messages and cloud volume limits, then mitigate with ionice, throttling or stopping the offender and fix the cause with faster storage, application tuning or a repaired mount.",
+  "commonMistakes": [
+    "Adding CPUs.",
+    "Ignoring NFS.",
+    "Missing cloud volume throttling."
+  ],
+  "followUps": [
+    "PSI metrics?",
+    "cgroup io.max?",
+    "Burst credits on gp2?"
+  ]
+}

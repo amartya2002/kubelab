@@ -1,0 +1,134 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-node-notready",
+  "version": "1.0.0",
+  "title": "A node becomes NotReady. What evidence do you gather before replacing it?",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "Inspect Node conditions and events, kubelet and container-runtime health, network reachability, disk and memory pressure, cloud or VM health when relevant, and recent maintenance. Pods may be evicted or remain terminating depending on taints, tolerations, and grace periods. Preserve workload data and check control-plane visibility before destructive repair.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes control-plane or workload behavior.",
+    "Name the evidence that distinguishes likely causes.",
+    "Choose a safe, scoped remediation and describe how to verify it."
+  ],
+  "hints": [
+    "Distinguish `Ready=False` with a reason (kubelet alive) from `Ready=Unknown` (no heartbeat).",
+    "Check the node Lease renewTime, taints and recent Node events.",
+    "On the node read `journalctl -u kubelet`, `journalctl -u containerd`, `df -h`, `df -i`, `free -m`, `dmesg`.",
+    "Do not drain an unreachable node or force-delete stateful Pods before the node is fenced."
+  ],
+  "solutions": [
+    "Restore the failed host dependency or cordon and drain only when the node is reachable and workload disruption/storage implications are understood."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Cluster Architecture, Installation & Configuration"
+  },
+  "solutionAnalysis": {
+    "optimized": "Restore the failed host dependency or cordon and drain only when the node is reachable and workload disruption/storage implications are understood.",
+    "optimizedWhy": "Evidence-first diagnosis identifies whether the failing layer is the host, runtime, kubelet, network or certificates, so repair or replacement targets the real cause and workload impact is controlled.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Replacing or rebooting immediately destroys logs and disk evidence, may lose local data, and often reproduces the same fault on the replacement node."
+  },
+  "deepDive": [
+    "The kubelet reports node health by updating the Node's `status.conditions` (Ready, MemoryPressure, DiskPressure, PIDPressure, NetworkUnavailable) and renewing a Lease in `kube-node-lease` roughly every 10 seconds. If the control plane receives no heartbeat for `node-monitor-grace-period` (default 40s), the node lifecycle controller sets `Ready=Unknown` (kubectl shows NotReady) and adds the taints `node.kubernetes.io/unreachable` and `node.kubernetes.io/not-ready` with effect `NoExecute`. Pods without a matching toleration are evicted after `tolerationSeconds` (default 300s).",
+    "NotReady has two very different families of causes. Either the kubelet is alive but reports Ready=False (runtime not running, CNI not initialized, disk/memory/PID pressure, kernel or cgroup problems, cert expiry), or the kubelet cannot report at all (node down, network partition, kubelet crashed, API server unreachable from the node, expired kubelet client certificate). `kubectl describe node` distinguishes them: `Ready False` with a reason such as `KubeletNotReady: container runtime network not ready` is a live kubelet; `Ready Unknown ... Kubelet stopped posting node status` means silence.",
+    "Gather evidence before replacing hardware: Node conditions, events and taints; kubelet and runtime logs (`journalctl -u kubelet -u containerd --since -30m`); resource state on the node (`df -h`, `free -m`, `top`, inode usage `df -i`, `dmesg | grep -i -E 'oom|i/o error'`); network (`ping`, `curl -k https://<apiserver>:6443/healthz` from the node, DNS, MTU); certificates (`openssl x509 -in /var/lib/kubelet/pki/kubelet-client-current.pem -noout -dates`); and the infrastructure layer (cloud instance status checks, hypervisor events, recent patching or autoscaler actions).",
+    "Workload impact: stateless Pods are recreated elsewhere after the eviction timer, while StatefulSet Pods and volumes can be stuck because the cluster cannot confirm the old Pod stopped (safe by design). Do not drain a node that you cannot reach (drain waits forever), and do not delete the Node object while the machine may still be running workloads with attached volumes. Preserve logs and disks first, then repair or replace."
+  ],
+  "walkthrough": [
+    {
+      "title": "Get the node's state and who reports it",
+      "why": "Start with what the API says: condition, reason and the time of the last heartbeat.",
+      "commands": [
+        "kubectl get nodes -o wide",
+        "kubectl describe node <node> | sed -n '/Taints:/p;/Conditions:/,/Addresses:/p'",
+        "kubectl -n kube-node-lease get lease <node> -o jsonpath='{.spec.renewTime}{\"\\n\"}'"
+      ],
+      "expect": "Ready False/Unknown with a message, taints `node.kubernetes.io/not-ready` or `unreachable`, and a stale renewTime if silent."
+    },
+    {
+      "title": "Read recent events and what is running on it",
+      "why": "Events show kubelet and node controller actions; Pods show the impact.",
+      "commands": [
+        "kubectl get events -A --field-selector involvedObject.kind=Node --sort-by=.lastTimestamp | tail -10",
+        "kubectl get pods -A -o wide --field-selector spec.nodeName=<node>"
+      ],
+      "expect": "NodeNotReady events and the list of Pods affected."
+    },
+    {
+      "title": "Check reachability both ways",
+      "why": "The node must reach the API server and the control plane must reach the kubelet (port 10250).",
+      "commands": [
+        "ping -c 3 <node-ip>",
+        "nc -zv <node-ip> 10250",
+        "# on the node: curl -sk https://<apiserver>:6443/healthz; echo"
+      ],
+      "expect": "Open port 10250 and `ok` from the API server; failures show network, firewall or process problems."
+    },
+    {
+      "title": "Inspect kubelet and runtime on the node",
+      "why": "Logs name the failing subsystem more precisely than the Node condition.",
+      "commands": [
+        "# on the node: systemctl status kubelet containerd --no-pager",
+        "# on the node: journalctl -u kubelet --since '30 min ago' --no-pager | grep -i -E 'error|fail|pleg|cert' | tail -20",
+        "# on the node: crictl ps -a | head"
+      ],
+      "expect": "Active (running) services. Typical findings: `PLEG is not healthy`, `container runtime is down`, `x509: certificate has expired`, `no space left on device`."
+    },
+    {
+      "title": "Check node resources and kernel messages",
+      "why": "Pressure conditions are caused by something concrete.",
+      "commands": [
+        "# on the node: df -h /var/lib/containerd /var/lib/kubelet; df -i /",
+        "# on the node: free -m; dmesg -T | grep -i -E 'oom|i/o error|blocked for more than' | tail",
+        "kubectl top node <node>"
+      ],
+      "expect": "A full disk or inodes, memory exhaustion or I/O errors point to the actual repair."
+    },
+    {
+      "title": "Decide repair versus replace, and protect state",
+      "why": "Cordon and drain only if reachable; otherwise decide by workload type.",
+      "commands": [
+        "kubectl cordon <node>   # safe even if unhealthy",
+        "# reachable: kubectl drain <node> --ignore-daemonsets --delete-emptydir-data --timeout=300s",
+        "# unreachable and stateless: let eviction timers run or replace the machine, then `kubectl delete node <node>`",
+        "# stateful/volumes: confirm the old instance is stopped (fenced) before forcing Pod deletion"
+      ],
+      "expect": "Workloads recover elsewhere; the node is repaired and uncordoned or replaced."
+    }
+  ],
+  "interviewAnswer": "First I determine whether the kubelet is silent or reporting a failure: `kubectl describe node` shows Ready False with a reason, versus Unknown with 'Kubelet stopped posting node status', plus taints and the Lease heartbeat. Then I gather evidence before replacing anything: events, kubelet and runtime logs, disk, memory and inodes, kernel messages, certificate expiry, network reachability in both directions, and the cloud or VM health. I consider workload impact: stateless Pods are rescheduled after the eviction timer, StatefulSets and volumes need the old node confirmed stopped. I cordon and drain only if the node is reachable, and replace it only after capturing logs and understanding the cause, so I do not repeat the failure on the new node.",
+  "commonMistakes": [
+    "Rebooting or replacing the node before collecting logs and disk state, which destroys the evidence.",
+    "Running `kubectl drain` on an unreachable node and waiting forever.",
+    "Deleting the Node object while the VM still runs Pods with attached volumes.",
+    "Ignoring expired kubelet certificates or NTP clock skew.",
+    "Assuming it is a network issue without checking disk or inode exhaustion."
+  ],
+  "followUps": [
+    "How do `node-monitor-grace-period` and `tolerationSeconds` combine in time to eviction?",
+    "What causes `PLEG is not healthy` and how do you debug it?",
+    "How does the node problem detector or auto-repair on managed clouds work?",
+    "How do you safely recover StatefulSet Pods stuck on a dead node?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

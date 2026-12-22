@@ -1,0 +1,156 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "obs-incident-response-502-spike",
+  "version": "1.0.0",
+  "title": "Production 502 spike: first 15 minutes",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "You're paged: 30% 502s on checkout. Walk through your first 15 minutes.",
+  "collections": [
+    "devops-observability",
+    "http-errors-502-503-504",
+    "interview",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "incident",
+    "kubernetes",
+    "sre"
+  ],
+  "estimatedMinutes": 15,
+  "points": 150,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "5xx rate jumped at 14:02."
+  ],
+  "reproductionSteps": [
+    "kubectl get events -A --sort-by=.lastTimestamp | tail -30",
+    "kubectl rollout history deploy/checkout"
+  ],
+  "setupCommands": [
+    "kubectl get pods -l app=checkout",
+    "kubectl logs -l app=checkout --since=15m | grep -i error | tail",
+    "kubectl -n ingress-nginx logs deploy/ingress-nginx-controller --since=15m | grep ' 502 '"
+  ],
+  "hints": [
+    "Recent change.",
+    "Mitigate before root cause.",
+    "Communicate."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Acknowledge and declare roles (IC, comms). Check what changed (deploys, config, infra) around 14:02. Mitigate first: rollback the recent change. Then diagnose root cause with logs/metrics/traces. Communicate status regularly. Blameless postmortem."
+    ],
+    "inefficientApproaches": [
+      "Start debugging code in prod immediately.",
+      "Restart everything."
+    ],
+    "rootCause": "Most incidents are caused by recent changes."
+  },
+  "solutionAnalysis": {
+    "optimized": "Acknowledge and declare roles (IC, comms). Check what changed (deploys, config, infra) around 14:02. Mitigate first: rollback the recent change. Then diagnose root cause with logs/metrics/traces. Communicate status regularly. Blameless postmortem.",
+    "optimizedWhy": "Fast reversible mitigation limits impact while evidence is preserved.",
+    "unoptimized": "Start debugging code in prod immediately.\nRestart everything.",
+    "unoptimizedWhy": "Deep debugging first prolongs the outage."
+  },
+  "solutions": [
+    "Root cause: Most incidents are caused by recent changes.",
+    "Correct approach: Acknowledge and declare roles (IC, comms). Check what changed (deploys, config, infra) around 14:02. Mitigate first: rollback the recent change. Then diagnose root cause with logs/metrics/traces. Communicate status regularly. Blameless postmortem."
+  ],
+  "fixCommands": [
+    "kubectl rollout undo deploy/checkout"
+  ],
+  "verifyCommands": [
+    "Error rate returns to baseline on dashboards."
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "First 15 minutes: stabilize and communicate before deep diagnosis. Acknowledge the page, declare an incident and roles (incident commander, communications, investigators), open a channel, and post a status update. Check the blast radius (all or one route/region/version, since when) and the most recent change: deploys, config, feature flags, infra and dependency changes. If a release correlates, roll back first and investigate later.",
+    "Triage by layers using the golden signals: load balancer/ingress metrics (502s from which upstream, target health), Pod state (restarts, readiness, OOMKilled), recent rollout (`kubectl rollout history`), error logs, dependency health (database, cache, downstream APIs), saturation (CPU throttling, connection pools, queues) and network. 502s typically mean upstream closed or refused the connection: crashing/restarting Pods, readiness gaps, port mismatch, or overload.",
+    "Mitigate (rollback, scale out, shed load, disable a feature, fail over), confirm recovery with the SLI, keep timestamps, then write a blameless postmortem with root cause and actions."
+  ],
+  "walkthrough": [
+    {
+      "title": "Acknowledge, declare and scope",
+      "why": "Minute 0-3.",
+      "commands": [
+        "# ack the page; open an incident channel; assign commander and comms",
+        "kubectl get pods -l app=checkout",
+        "kubectl rollout history deployment/checkout | tail -3"
+      ],
+      "expect": "Who is on it; which version runs; recent change identified."
+    },
+    {
+      "title": "Check the last change",
+      "why": "Most incidents follow a change.",
+      "commands": [
+        "kubectl -n prod get events --sort-by=.lastTimestamp | tail -15",
+        "kubectl rollout status deployment/checkout",
+        "# CI/CD: last deploys; feature flag changes; infra changes"
+      ],
+      "expect": "A deploy or config change near the start of the spike."
+    },
+    {
+      "title": "Look at Pod health",
+      "why": "Crashes and readiness explain 502s.",
+      "commands": [
+        "kubectl get pods -l app=checkout -o wide",
+        "kubectl describe pod -l app=checkout | grep -E 'Restart Count|Last State|Reason|Readiness' | head",
+        "kubectl logs -l app=checkout --since=15m | grep -i -E 'error|panic|timeout' | tail"
+      ],
+      "expect": "Restarts, OOMKilled, failing readiness or error patterns."
+    },
+    {
+      "title": "Check the dependency and the edge",
+      "why": "Where do the 502s originate?",
+      "commands": [
+        "kubectl -n ingress-nginx logs deploy/ingress-nginx-controller --since=15m | grep ' 502 ' | tail -5",
+        "kubectl get endpointslices -l kubernetes.io/service-name=checkout",
+        "# dashboards: DB latency/connections, downstream error rate, CPU throttling"
+      ],
+      "expect": "Upstream errors named in the ingress log; endpoints count; saturated dependency."
+    },
+    {
+      "title": "Mitigate",
+      "why": "Prefer fast, reversible actions.",
+      "commands": [
+        "kubectl rollout undo deployment/checkout",
+        "# or: kubectl scale deployment/checkout --replicas=<more>; disable the feature flag; fail over the dependency"
+      ],
+      "expect": "Error rate falls."
+    },
+    {
+      "title": "Confirm and follow up",
+      "why": "Verify with the SLI, then learn.",
+      "commands": [
+        "# SLI back to normal for 15+ minutes; update the status page",
+        "# postmortem: timeline, root cause, contributing factors, actions with owners"
+      ],
+      "expect": "Resolved incident and tracked actions."
+    }
+  ],
+  "interviewAnswer": "I acknowledge, declare an incident with roles and a channel, and scope the blast radius, checking recent changes first. Then I triage by layers (ingress 502 sources, Pod restarts and readiness, logs, dependency and saturation) and mitigate quickly with the least risky reversible action, usually rollback if a release correlates, scale out or a feature flag off. I confirm recovery against the SLI, communicate throughout and write a blameless postmortem with owned actions.",
+  "commonMistakes": [
+    "Debugging while users suffer.",
+    "No roles.",
+    "No timeline."
+  ],
+  "followUps": [
+    "Severity levels?",
+    "Runbooks?",
+    "Blameless postmortems?"
+  ]
+}

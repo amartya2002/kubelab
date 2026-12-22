@@ -1,0 +1,143 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "ckad-practice-ckad-ingress-host-routing",
+  "version": "1.0.0",
+  "title": "Route a host to the correct Service",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "Requests for shop.example.test reach the wrong backend through an Ingress.",
+  "collections": [
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "ckad",
+    "practice",
+    "services-and-networking"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl describe ingress shop -n app; kubectl get svc -n app"
+  ],
+  "hints": [
+    "Ingress is only configuration: confirm an Ingress controller and the right `ingressClassName`.",
+    "`kubectl describe ingress` shows the host, path and resolved backend endpoints.",
+    "Test without DNS using `curl -H 'Host: shop.example.test' http://<controller>/`.",
+    "Look for duplicate hosts or paths in other Ingresses and check `pathType`."
+  ],
+  "solutions": [
+    "Check IngressClass/controller, host and path rules, backend Service name/port, then verify controller events and endpoint readiness."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Check IngressClass/controller, host and path rules, backend Service name/port, then verify controller events and endpoint readiness.",
+    "optimizedWhy": "Reading the controller's view of the Ingress and testing with explicit Host headers pinpoints host, path or backend errors exactly.",
+    "unoptimized": "Editing DNS before confirming the controller and backend rule cannot repair an incorrect Ingress route.",
+    "unoptimizedWhy": "Changing Services or Pods without examining the Ingress rules and controller view leaves the real routing mistake untouched."
+  },
+  "certificationDomains": {
+    "ckad": "Services and Networking"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "An Ingress maps HTTP(S) requests, by host and path, to Services. The Ingress resource is only configuration: an Ingress controller (ingress-nginx, Traefik, HAProxy, cloud controllers) watches it and programs a proxy. Matching is done by the controller: the `Host` header is compared to `rules[].host`, then paths are matched by `pathType` (`Exact`, `Prefix`, `ImplementationSpecific`); the most specific match wins. A request that matches no rule goes to the default backend. `ingressClassName` must select the controller that should handle the Ingress.",
+    "'Requests for shop.example.test reach the wrong backend' usually means one of: the Ingress host is misspelled or has no host (wildcard), another Ingress claims the same host/path with a more specific match, `backend.service.name` or `port` points to the wrong Service, the Service selector selects the wrong Pods, or the request was made without the right Host header (testing by IP). Diagnose with `kubectl describe ingress` (shows rules and backends with endpoint IPs), `kubectl get ingress -A`, the Service's endpoints, and the controller logs. Use `curl -H 'Host: shop.example.test' http://<controller-ip>/` to test without DNS.",
+    "Fix at the right layer: correct the host/path/backend in the Ingress, correct the Service selector or port, resolve duplicates (the controller picks one; annotations like rewrite can interact), and verify end to end. For TLS, `tls[].hosts` and the Secret must match the host, otherwise the default certificate is served. Note that `pathType: Prefix` for `/` catches everything not matched by longer paths."
+  ],
+  "walkthrough": [
+    {
+      "title": "Check for an ingress controller",
+      "why": "Ingress objects do nothing without one. On kind you need to install ingress-nginx (skip the rest if you cannot).",
+      "commands": [
+        "kubectl get ingressclass",
+        "kubectl get pods -A | grep -i -E 'ingress|traefik|haproxy' | head"
+      ],
+      "expect": "An IngressClass such as `nginx` and a running controller. If none exists, read the steps and apply them where you have one."
+    },
+    {
+      "title": "Create two backends and an Ingress with the wrong backend",
+      "why": "shop and blog Services with different content; the Ingress sends shop to blog.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment shop --image=hashicorp/http-echo:1.0 -- /http-echo -text=SHOP -listen=:5678",
+        "kubectl -n kl-lab create deployment blog --image=hashicorp/http-echo:1.0 -- /http-echo -text=BLOG -listen=:5678",
+        "kubectl -n kl-lab expose deployment shop --port=80 --target-port=5678",
+        "kubectl -n kl-lab expose deployment blog --port=80 --target-port=5678",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: shop}\nspec:\n  ingressClassName: nginx\n  rules:\n  - host: shop.example.test\n    http:\n      paths:\n      - {path: /, pathType: Prefix, backend: {service: {name: blog, port: {number: 80}}}}\nEOF",
+        "kubectl -n kl-lab rollout status deploy/shop --timeout=90s; kubectl -n kl-lab rollout status deploy/blog --timeout=90s"
+      ],
+      "expect": "Both deployments ready; the Ingress is created pointing to blog by mistake."
+    },
+    {
+      "title": "Read the Ingress as the controller sees it",
+      "why": "describe shows rules and the resolved backends.",
+      "commands": [
+        "kubectl -n kl-lab describe ingress shop",
+        "kubectl -n kl-lab get svc,endpointslices",
+        "kubectl -n kl-lab get ingress shop -o wide"
+      ],
+      "expect": "`shop.example.test / blog:80 (<pod-ip>:5678)`: the backend named is blog."
+    },
+    {
+      "title": "Reproduce the symptom with a Host header",
+      "why": "No DNS is needed.",
+      "commands": [
+        "CIP=$(kubectl -n ingress-nginx get svc ingress-nginx-controller -o jsonpath='{.spec.clusterIP}' 2>/dev/null)",
+        "kubectl -n kl-lab run curl --image=curlimages/curl:8.10.1 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/curl --timeout=90s",
+        "kubectl -n kl-lab exec curl -- curl -s -H 'Host: shop.example.test' http://$CIP/"
+      ],
+      "expect": "`BLOG`: wrong backend. (If the controller Service has another name or namespace, adjust CIP.)"
+    },
+    {
+      "title": "Fix the Ingress backend",
+      "why": "Patch the backend service name.",
+      "commands": [
+        "kubectl -n kl-lab patch ingress shop --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/rules/0/http/paths/0/backend/service/name\",\"value\":\"shop\"}]'",
+        "sleep 5",
+        "kubectl -n kl-lab exec curl -- curl -s -H 'Host: shop.example.test' http://$CIP/",
+        "kubectl -n kl-lab exec curl -- curl -s -o /dev/null -w '%{http_code}\\n' -H 'Host: other.example.test' http://$CIP/"
+      ],
+      "expect": "`SHOP` for the right host; `404` from the default backend for other hosts."
+    },
+    {
+      "title": "Check for conflicting Ingresses and clean up",
+      "why": "Duplicate host/path rules across Ingresses cause surprising winners.",
+      "commands": [
+        "kubectl get ingress -A -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,HOSTS:.spec.rules[*].host,CLASS:.spec.ingressClassName",
+        "kubectl -n ingress-nginx logs deploy/ingress-nginx-controller --tail=10 2>/dev/null | grep -i -E 'error|warn' | head",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "One Ingress per host/path. Lab removed."
+    }
+  ],
+  "interviewAnswer": "I describe the Ingress to see how the controller resolved each rule, host, path and backend with endpoint IPs, then check the Services and their selectors, the IngressClass, and the controller logs for errors or conflicting Ingresses. I reproduce with curl using the Host header against the controller. Typical fixes are correcting the host or backend service name and port in the Ingress, fixing the Service selector, or removing duplicate rules, and then I re-test the correct host and an unknown host to confirm routing and default backend behavior.",
+  "commonMistakes": [
+    "Testing by IP without a Host header and concluding routing is broken.",
+    "Pointing the Ingress at the wrong Service name or port.",
+    "Duplicate host/path rules in several Ingresses.",
+    "Missing or wrong `ingressClassName`, so no controller handles it.",
+    "Mismatched TLS hosts and Secret, leading to the default certificate."
+  ],
+  "followUps": [
+    "How do `Exact`, `Prefix` and `ImplementationSpecific` path types differ?",
+    "How does the Gateway API improve on Ingress?",
+    "How do you configure TLS with cert-manager?",
+    "What do rewrite annotations in ingress-nginx do and when do they break routing?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

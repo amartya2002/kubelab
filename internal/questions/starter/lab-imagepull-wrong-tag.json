@@ -1,0 +1,168 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-imagepull-wrong-tag",
+  "version": "1.1.0",
+  "title": "ErrImagePull: image tag does not exist",
+  "type": "troubleshooting",
+  "difficulty": "beginner",
+  "description": "A release changed the image tag and the new Pods never start. Diagnose with events and roll back or fix forward safely.",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "deployments",
+    "images",
+    "kubernetes"
+  ],
+  "estimatedMinutes": 20,
+  "points": 50,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\",\"labels\":{\"app\":\"web\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.99.99-does-not-exist\",\"ports\":[{\"containerPort\":80}]}],\"terminationGracePeriodSeconds\":1}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "Pod status ErrImagePull then ImagePullBackOff.",
+    "Event: manifest for nginx:1.99.99 not found."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~15s, then confirm the broken state: `kubectl get pods -l app=web`"
+  ],
+  "setupCommands": [
+    "kubectl get pods -l app=web",
+    "kubectl describe pod -l app=web | sed -n '/Events/,$p'",
+    "kubectl get deploy web -o jsonpath='{.spec.template.spec.containers[0].image}'",
+    "kubectl set image deployment/web web=nginx:1.27-alpine",
+    "kubectl rollout history deployment/web",
+    "kubectl rollout undo deployment/web"
+  ],
+  "walkthrough": [
+    {
+      "title": "Observe status",
+      "why": "ErrImagePull is the first failed pull; ImagePullBackOff is the back-off wait before retrying.",
+      "commands": [
+        "kubectl get pods -l app=web"
+      ],
+      "expect": "ErrImagePull / ImagePullBackOff"
+    },
+    {
+      "title": "Read the event",
+      "why": "The message distinguishes 'not found' (typo/tag) from 'unauthorized' (credentials).",
+      "commands": [
+        "kubectl describe pod -l app=web | sed -n '/Events/,$p'"
+      ],
+      "expect": "Failed to pull image ... not found"
+    },
+    {
+      "title": "Check the image reference",
+      "why": "Compare the Deployment's image with what exists in the registry.",
+      "commands": [
+        "kubectl get deploy web -o jsonpath='{.spec.template.spec.containers[0].image}'"
+      ],
+      "expect": "nginx:1.99.99-does-not-exist"
+    },
+    {
+      "title": "Fix forward with a valid tag",
+      "why": "Changing the template starts a new rollout; the broken ReplicaSet is replaced.",
+      "commands": [
+        "kubectl set image deployment/web web=nginx:1.27-alpine"
+      ],
+      "expect": "deployment.apps/web image updated"
+    },
+    {
+      "title": "Alternative: roll back",
+      "why": "If a previous revision was healthy, rollout undo is the fastest recovery in an incident.",
+      "commands": [
+        "kubectl rollout history deployment/web",
+        "kubectl rollout undo deployment/web"
+      ],
+      "expect": "Only useful when an earlier good revision exists."
+    }
+  ],
+  "hints": [
+    "Events at the bottom of kubectl describe pod show the pull error.",
+    "Container name is `web`."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Read the pull event, then set a valid tag (or rollout undo when a good revision exists) and watch the rollout."
+    ],
+    "inefficientApproaches": [
+      "Delete Pods repeatedly.",
+      "Scale the Deployment up.",
+      "Use :latest to dodge the tag problem."
+    ],
+    "rootCause": "The tag nginx:1.99.99-does-not-exist is not in the registry, so the kubelet cannot pull it."
+  },
+  "solutionAnalysis": {
+    "optimized": "Read the pull event, then set a valid tag (or rollout undo when a good revision exists) and watch the rollout.",
+    "optimizedWhy": "The event message pins the failure to the image reference so only one field changes.",
+    "unoptimized": "Delete Pods repeatedly.\nScale the Deployment up.\nUse :latest to dodge the tag problem.",
+    "unoptimizedWhy": "Recreated Pods use the same bad image; more replicas only add failing Pods; :latest makes deployments unreproducible."
+  },
+  "solutions": [
+    "Root cause: The tag nginx:1.99.99-does-not-exist is not in the registry, so the kubelet cannot pull it.",
+    "Correct approach: Read the pull event, then set a valid tag (or rollout undo when a good revision exists) and watch the rollout."
+  ],
+  "fixCommands": [
+    "kubectl set image deployment/web web=nginx:1.27-alpine"
+  ],
+  "verifyCommands": [
+    "kubectl rollout status deployment/web",
+    "kubectl get pods -l app=web"
+  ],
+  "interviewAnswer": "ErrImagePull means the kubelet could not pull the image. I read the event: 'not found' means a wrong name or tag, 'unauthorized' means missing imagePullSecrets. I fix the Deployment template or roll back.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl rollout status deployment/web --timeout=90s   # expect: successfully rolled out"
+  ],
+  "brokenStateVerification": [
+    "kubectl get pods -l app=web   # expect: ImagePull"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl rollout status deployment/web --timeout=90s"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 15,
+    "broken": {
+      "command": "kubectl get pods -l app=web",
+      "contains": "ImagePull"
+    },
+    "fixed": {
+      "command": "kubectl rollout status deployment/web --timeout=90s",
+      "contains": "successfully rolled out"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Deployment"
+  }
+}

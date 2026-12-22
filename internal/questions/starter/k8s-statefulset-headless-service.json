@@ -1,0 +1,169 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "k8s-statefulset-headless-service",
+  "version": "1.0.0",
+  "title": "StatefulSet Pods cannot resolve each other's stable names",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A 3-node database StatefulSet needs peers to reach db-0.db, db-1.db... but lookups fail. The Service exists.",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview"
+  ],
+  "tags": [
+    "dns",
+    "kubernetes",
+    "statefulset"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"db\"},\"spec\":{\"selector\":{\"app\":\"db\"},\"ports\":[{\"port\":80,\"targetPort\":80}]}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"StatefulSet\",\"metadata\":{\"name\":\"db\"},\"spec\":{\"serviceName\":\"db\",\"replicas\":2,\"selector\":{\"matchLabels\":{\"app\":\"db\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"db\"}},\"spec\":{\"terminationGracePeriodSeconds\":1,\"containers\":[{\"name\":\"db\",\"image\":\"busybox:1.36\",\"command\":[\"sleep\",\"3600\"]}]}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "nslookup db-0.db fails.",
+    "Service has a ClusterIP."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab && kubectl config set-context --current --namespace kl-lab",
+    "kubectl apply -f scenario.yaml",
+    "kubectl exec db-0 -- nslookup db-1.db"
+  ],
+  "setupCommands": [
+    "kubectl get svc db -o jsonpath='{.spec.clusterIP}'",
+    "kubectl get sts db -o jsonpath='{.spec.serviceName}'"
+  ],
+  "hints": [
+    "clusterIP must be None.",
+    "serviceName must match.",
+    "clusterIP is immutable."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Per-Pod DNS records exist only for a headless Service (clusterIP: None) named in spec.serviceName. clusterIP is immutable: delete and recreate the Service as headless."
+    ],
+    "inefficientApproaches": [
+      "Use Pod IPs in config.",
+      "Switch to a Deployment."
+    ],
+    "rootCause": "The governing Service is a normal ClusterIP Service, so CoreDNS publishes no per-Pod A records."
+  },
+  "solutionAnalysis": {
+    "optimized": "Per-Pod DNS records exist only for a headless Service (clusterIP: None) named in spec.serviceName. clusterIP is immutable: delete and recreate the Service as headless.",
+    "optimizedWhy": "A headless governing Service yields stable per-Pod names.",
+    "unoptimized": "Use Pod IPs in config.\nSwitch to a Deployment.",
+    "unoptimizedWhy": "A ClusterIP Service never creates per-Pod records."
+  },
+  "solutions": [
+    "Root cause: The governing Service is a normal ClusterIP Service, so CoreDNS publishes no per-Pod A records.",
+    "Correct approach: Per-Pod DNS records exist only for a headless Service (clusterIP: None) named in spec.serviceName. clusterIP is immutable: delete and recreate the Service as headless."
+  ],
+  "fixCommands": [
+    "kubectl delete svc db",
+    "kubectl create service clusterip db --clusterip=None --tcp=80:80"
+  ],
+  "verifyCommands": [
+    "kubectl exec db-0 -- nslookup db-1.db"
+  ],
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling",
+    "ckad": "Application Design and Build"
+  },
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Peer DNS names like `db-0.db` need the Service named in `spec.serviceName` to be headless (`clusterIP: None`). With a normal ClusterIP Service, the name `db` resolves to the virtual IP and per-Pod records `db-0.db` are not created, even though the Service exists.",
+    "Headless Services publish an A record per ready Pod (and per not-ready Pod with `publishNotReadyAddresses: true`, useful for cluster bootstrap). `clusterIP` is immutable, so delete and recreate the Service.",
+    "Verify with nslookup from another Pod."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Governing Service exists but has a ClusterIP.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Service\nmetadata: {name: db}\nspec:\n  selector: {app: db}\n  ports: [{port: 80, name: web}]\n---\napiVersion: apps/v1\nkind: StatefulSet\nmetadata: {name: db}\nspec:\n  serviceName: db\n  replicas: 2\n  selector: {matchLabels: {app: db}}\n  template:\n    metadata: {labels: {app: db}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      containers: [{name: c, image: 'nginx:1.27-alpine'}]\nEOF",
+        "kubectl -n kl-lab rollout status statefulset/db --timeout=120s",
+        "kubectl -n kl-lab run client --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/client --timeout=60s"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab exec client -- nslookup db-0.db.kl-lab.svc.cluster.local; echo rc=$?"
+      ],
+      "expect": "NXDOMAIN."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get svc db -o jsonpath='{.spec.clusterIP}{\"\\n\"}'",
+        "kubectl -n kl-lab get sts db -o jsonpath='{.spec.serviceName}{\"\\n\"}'"
+      ],
+      "expect": "A real ClusterIP; serviceName `db`."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab delete svc db",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Service\nmetadata: {name: db}\nspec:\n  clusterIP: None\n  selector: {app: db}\n  ports: [{port: 80, name: web}]\nEOF",
+        "sleep 5"
+      ],
+      "expect": "Headless Service (clusterIP is immutable, so recreated)."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab exec client -- nslookup db-0.db.kl-lab.svc.cluster.local",
+        "kubectl -n kl-lab exec client -- nslookup db"
+      ],
+      "expect": "Per-Pod A record and one record per Pod for the service name."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "Per-Pod DNS requires the governing Service to be headless. I compare spec.serviceName with the Service's clusterIP, recreate the Service with clusterIP None since the field is immutable, and verify per-Pod records, considering publishNotReadyAddresses for bootstrap.",
+  "commonMistakes": [
+    "Patching clusterIP.",
+    "Wrong service name.",
+    "Wrong namespace in names."
+  ],
+  "followUps": [
+    "publishNotReadyAddresses?",
+    "Peer discovery?",
+    "Why StatefulSet identity?"
+  ]
+}

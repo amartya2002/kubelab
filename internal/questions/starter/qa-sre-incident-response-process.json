@@ -1,0 +1,61 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-sre-incident-response-process",
+  "version": "1.1.0",
+  "title": "Run an incident: roles, communication, mitigation first, blameless postmortem",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "You are the incident commander for a production outage. Describe the process from detection to postmortem.",
+  "collections": [
+    "devops-observability",
+    "interview"
+  ],
+  "tags": [
+    "incident-response",
+    "postmortem",
+    "sre"
+  ],
+  "estimatedMinutes": 10,
+  "points": 100,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Separates mitigation from root cause analysis.",
+      "Defines roles and comms.",
+      "Describes blameless postmortem with action items."
+    ],
+    "inefficientApproaches": [
+      "Everyone debugging in DMs.",
+      "Hunting root cause while users are down."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Separates mitigation from root cause analysis.\nDefines roles and comms.\nDescribes blameless postmortem with action items.",
+    "optimizedWhy": "Declare the incident and set severity; assign roles (incident commander coordinates, ops lead investigates, communications lead updates stakeholders, scribe keeps a timeline). Mitigate before root-causing: roll back the last change, fail over, shed load, disable a feature flag. Keep a single channel and regular status updates. After recovery, verify with SLIs, then write a blameless postmortem within days: timeline, impact (users, duration, error budget), contributing factors (not a single root cause), what went well/badly, action items with owners and dates, and detection/prevention improvements. Track follow-through.",
+    "unoptimized": "Everyone debugging in DMs.\nHunting root cause while users are down.",
+    "unoptimizedWhy": "Uncoordinated effort slows recovery and duplicates work."
+  },
+  "solutions": [
+    "Declare the incident and set severity; assign roles (incident commander coordinates, ops lead investigates, communications lead updates stakeholders, scribe keeps a timeline). Mitigate before root-causing: roll back the last change, fail over, shed load, disable a feature flag. Keep a single channel and regular status updates. After recovery, verify with SLIs, then write a blameless postmortem within days: timeline, impact (users, duration, error budget), contributing factors (not a single root cause), what went well/badly, action items with owners and dates, and detection/prevention improvements. Track follow-through."
+  ],
+  "interviewAnswer": "Declare the incident and set severity; assign roles (incident commander coordinates, ops lead investigates, communications lead updates stakeholders, scribe keeps a timeline). Mitigate before root-causing: roll back the last change, fail over, shed load, disable a feature flag. Keep a single channel and regular status updates. After recovery, verify with SLIs, then write a blameless postmortem within days: timeline, impact (users, duration, error budget), contributing factors (not a single root cause), what went well/badly, action items with owners and dates, and detection/prevention improvements. Track follow-through.",
+  "deepDive": [
+    "Most outages follow a change: 'what changed?' (deploys, config, flags, infra, traffic) is the first question; keep a change log and deploy markers on dashboards.",
+    "Blameless does not mean accountability-free: it focuses on systems and incentives, asking how the system allowed a reasonable person to make that error.",
+    "Metrics: MTTD, MTTA, MTTR, incident frequency, error budget consumption. Practise with game days and chaos experiments."
+  ],
+  "followUps": [
+    "How do you decide severity?",
+    "How do you prevent alert fatigue?",
+    "What makes an action item good?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual"
+}

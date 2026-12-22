@@ -1,0 +1,139 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "cka-practice-job-failed-investigation",
+  "version": "1.0.0",
+  "title": "Diagnose a repeatedly failing Job",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "A batch Job has failed Pods and no useful completion; identify the container failure before retrying.",
+  "collections": [
+    "cka"
+  ],
+  "tags": [
+    "kubernetes",
+    "cka",
+    "practice",
+    "troubleshooting"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl describe job JOB -n NS; kubectl get pods -n NS -l job-name=JOB; kubectl logs POD -n NS --previous"
+  ],
+  "hints": [
+    "Read the Job conditions (`BackoffLimitExceeded` or `DeadlineExceeded`) and Pods Statuses counts first.",
+    "List Pods with `-l job-name=<job>` and read logs of a failed attempt; use `--previous` with `OnFailure`.",
+    "Check `terminated.exitCode` and `reason` (Error, OOMKilled) and Pod events for image or config errors.",
+    "Fix the cause and create a new Job; do not just increase `backoffLimit`."
+  ],
+  "solutions": [
+    "Inspect Job conditions, Pod events, exit code and previous logs; fix the image, command, permissions, or dependency, then create a controlled retry."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Inspect Job conditions, Pod events, exit code and previous logs; fix the image, command, permissions, or dependency, then create a controlled retry.",
+    "optimizedWhy": "Using the Job's conditions, the Pod's exit code and logs and fixing the identified cause in a new Job gives a controlled retry that actually succeeds.",
+    "unoptimized": "Deleting failed Pods before collecting events/logs removes useful evidence and may trigger more attempts.",
+    "unoptimizedWhy": "Blindly retrying or raising limits repeats the same deterministic failure and may duplicate side effects."
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A Job runs Pods to completion and retries failed Pods up to `backoffLimit` (default 6) with exponential back-off (10s, 20s, 40s ... capped at 6 minutes). When retries are exhausted, the Job gets condition `Failed` with reason `BackoffLimitExceeded`; if `activeDeadlineSeconds` elapses first, reason `DeadlineExceeded`. Failed Pods are kept (up to the history of the Job) so you can read their logs, unless a TTL controller removed them.",
+    "Investigation order: `kubectl describe job` for conditions, counts (Succeeded, Failed, Active) and events (`SuccessfulCreate`, `BackoffLimitExceeded`); `kubectl get pods -l job-name=<job>` to see all attempts and statuses (`Error`, `ImagePullBackOff`, `CreateContainerConfigError`, `Pending`); then for a failed Pod `kubectl logs <pod>` and `--previous` if restartPolicy is `OnFailure`, plus `kubectl describe pod` for exit code, reason (`OOMKilled`, `Error`) and events (probe failures are rare for Jobs, scheduling and image errors are common). Exit code 1/2 means the program failed (read logs), 127 command not found, 126 permission denied, 137 killed (OOM or deadline), 143 SIGTERM.",
+    "Choose the fix by cause: wrong image tag or credentials, bad command or arguments, missing ConfigMap/Secret key, insufficient memory (raise the limit after confirming OOMKilled), permissions (runAsUser, volume ownership), an unreachable dependency (add retry logic rather than a long sleep), or non-idempotent work. A Job's Pod template is immutable, so a retry is a new Job (delete the failed one or create a new name); `kubectl create job --from=cronjob/...` for CronJob runs. Do not just raise `backoffLimit` to hide a deterministic failure."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a failing Job with a deterministic cause",
+      "why": "A missing environment variable makes the program exit 1.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: batch/v1\nkind: Job\nmetadata: {name: report}\nspec:\n  backoffLimit: 2\n  template:\n    spec:\n      restartPolicy: Never\n      terminationGracePeriodSeconds: 1\n      containers:\n      - name: run\n        image: busybox:1.36\n        command: [sh, -c, 'echo starting report; test -n \"$DB_HOST\" || { echo \"FATAL: DB_HOST is not set\" >&2; exit 1; }; echo done']\nEOF",
+        "sleep 45",
+        "kubectl -n kl-lab get job report"
+      ],
+      "expect": "COMPLETIONS 0/1 and after the retries the Job fails."
+    },
+    {
+      "title": "Read Job conditions and events",
+      "why": "The Job tells you why it stopped.",
+      "commands": [
+        "kubectl -n kl-lab describe job report | sed -n '/Pods Statuses/,$p'",
+        "kubectl -n kl-lab get job report -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{\"\\n\"}{end}'"
+      ],
+      "expect": "`Failed=True BackoffLimitExceeded: Job has reached the specified backoff limit` and Pods Statuses 0 Active / 0 Succeeded / 3 Failed."
+    },
+    {
+      "title": "List the attempts and read their logs",
+      "why": "Each attempt is its own Pod with restartPolicy Never.",
+      "commands": [
+        "kubectl -n kl-lab get pods -l job-name=report",
+        "kubectl -n kl-lab logs -l job-name=report --tail=5 --prefix"
+      ],
+      "expect": "Three Error Pods; each log shows `starting report` and `FATAL: DB_HOST is not set`."
+    },
+    {
+      "title": "Confirm exit code and reason on a Pod",
+      "why": "Exit codes classify the failure.",
+      "commands": [
+        "POD=$(kubectl -n kl-lab get pods -l job-name=report -o jsonpath='{.items[0].metadata.name}')",
+        "kubectl -n kl-lab get pod $POD -o jsonpath='{.status.containerStatuses[0].state.terminated}{\"\\n\"}'",
+        "kubectl -n kl-lab describe pod $POD | sed -n '/Events:/,$p'"
+      ],
+      "expect": "`exitCode: 1`, reason `Error`; events show normal Scheduled, Pulled, Created and Started: the container ran and the program failed."
+    },
+    {
+      "title": "Fix the cause and run a controlled retry",
+      "why": "The Pod template is immutable, so create a new Job with the correction.",
+      "commands": [
+        "kubectl -n kl-lab delete job report",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: batch/v1\nkind: Job\nmetadata: {name: report}\nspec:\n  backoffLimit: 2\n  ttlSecondsAfterFinished: 300\n  template:\n    spec:\n      restartPolicy: Never\n      terminationGracePeriodSeconds: 1\n      containers:\n      - name: run\n        image: busybox:1.36\n        env: [{name: DB_HOST, value: db.example.internal}]\n        command: [sh, -c, 'echo starting report; test -n \"$DB_HOST\" || { echo FATAL >&2; exit 1; }; echo done']\nEOF",
+        "kubectl -n kl-lab wait --for=condition=complete job/report --timeout=90s",
+        "kubectl -n kl-lab logs job/report"
+      ],
+      "expect": "`condition met` and logs `starting report` / `done`."
+    },
+    {
+      "title": "Practice other classic causes and clean up",
+      "why": "Recognize the signatures quickly.",
+      "commands": [
+        "# ImagePullBackOff: image typo -> kubectl describe pod shows manifest unknown",
+        "# OOMKilled/137: kubectl get pod -o jsonpath='{...terminated.reason}' -> raise memory limit after measuring",
+        "# DeadlineExceeded: activeDeadlineSeconds shorter than the real runtime",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "I start with kubectl describe job for conditions and counts, which tell me whether it hit BackoffLimitExceeded or DeadlineExceeded, then list the Job's Pods and read each failed Pod's logs, using --previous when restartPolicy is OnFailure. I check the container's exit code and reason and the Pod events to separate application errors from image, configuration, permission, scheduling or OOM problems. I fix the actual cause and create a controlled retry as a new Job since the template is immutable, rather than just raising backoffLimit, and I make sure the work is idempotent.",
+  "commonMistakes": [
+    "Raising `backoffLimit` to mask a deterministic failure.",
+    "Deleting the failed Job before capturing logs and exit codes.",
+    "Trying to edit the Pod template of an existing Job.",
+    "Using `restartPolicy: OnFailure` and then losing the logs of earlier attempts.",
+    "Retrying non-idempotent work without checking side effects."
+  ],
+  "followUps": [
+    "What does `ttlSecondsAfterFinished` do and why use it?",
+    "How do `podFailurePolicy` rules let a Job fail fast on specific exit codes?",
+    "How does an Indexed Job report which index failed?",
+    "How do you debug a CronJob whose Jobs never start (suspend, startingDeadlineSeconds)?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

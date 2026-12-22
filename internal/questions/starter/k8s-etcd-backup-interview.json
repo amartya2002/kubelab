@@ -1,0 +1,157 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "k8s-etcd-backup-interview",
+  "version": "1.0.0",
+  "title": "How do you back up and restore etcd?",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "Walk through backing up etcd on a kubeadm cluster and restoring it. What are the common mistakes?",
+  "collections": [
+    "cka",
+    "interview"
+  ],
+  "tags": [
+    "backup",
+    "control-plane",
+    "etcd",
+    "kubernetes"
+  ],
+  "estimatedMinutes": 20,
+  "points": 150,
+  "source": "certification",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "reproductionSteps": [
+    "# on a control-plane node of a disposable kubeadm cluster",
+    "sudo ls /etc/kubernetes/pki/etcd"
+  ],
+  "setupCommands": [
+    "sudo cat /etc/kubernetes/manifests/etcd.yaml | grep -E 'cert|key|data-dir|listen-client'"
+  ],
+  "hints": [
+    "TLS flags are required.",
+    "Verify the snapshot.",
+    "Restore to a new directory and update the manifest."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Snapshot with etcdctl using endpoints + CA/cert/key from the etcd static Pod manifest; verify with etcdutl snapshot status.",
+      "Restore to a NEW data dir with etcdutl snapshot restore, then point the etcd manifest hostPath at it; kubelet restarts etcd."
+    ],
+    "inefficientApproaches": [
+      "Copy /var/lib/etcd while etcd is running.",
+      "Restore over the existing data dir."
+    ],
+    "rootCause": "etcd is the only stateful control-plane component; all cluster state lives there."
+  },
+  "solutionAnalysis": {
+    "optimized": "Snapshot with etcdctl using endpoints + CA/cert/key from the etcd static Pod manifest; verify with etcdutl snapshot status.\nRestore to a NEW data dir with etcdutl snapshot restore, then point the etcd manifest hostPath at it; kubelet restarts etcd.",
+    "optimizedWhy": "Verified, offsite, tested snapshots meet recovery objectives.",
+    "unoptimized": "Copy /var/lib/etcd while etcd is running.\nRestore over the existing data dir.",
+    "unoptimizedWhy": "Untested or on-node copies fail exactly when needed."
+  },
+  "solutions": [
+    "Root cause: etcd is the only stateful control-plane component; all cluster state lives there.",
+    "Correct approach: Snapshot with etcdctl using endpoints + CA/cert/key from the etcd static Pod manifest; verify with etcdutl snapshot status. Restore to a NEW data dir with etcdutl snapshot restore, then point the etcd manifest hostPath at it; kubelet restarts etcd."
+  ],
+  "fixCommands": [
+    "ETCDCTL_API=3 etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key snapshot save /opt/etcd-backup.db",
+    "etcdutl snapshot restore /opt/etcd-backup.db --data-dir /var/lib/etcd-restore",
+    "sudo sed -i 's#/var/lib/etcd#/var/lib/etcd-restore#' /etc/kubernetes/manifests/etcd.yaml"
+  ],
+  "verifyCommands": [
+    "etcdutl snapshot status /opt/etcd-backup.db -w table",
+    "kubectl get pods -A"
+  ],
+  "certificationDomains": {
+    "cka": "Cluster Architecture, Installation & Configuration"
+  },
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "etcd stores all cluster state; backing it up means a consistent snapshot via `etcdctl snapshot save` over TLS (endpoint, CA, client cert and key from the etcd manifest). Verify with `etcdutl snapshot status`. Store snapshots off the node, encrypted and access-controlled because they contain every Secret.",
+    "Restore: stop writers (API server) and etcd, `etcdutl snapshot restore <file> --data-dir <new-dir>`, point the etcd static Pod's data volume to the new directory, start components, verify cluster state. Objects created after the snapshot are lost. For multi-member clusters each member restores from the same snapshot with its own name and peer URLs, and the whole cluster is restored together.",
+    "Common mistakes: no TLS flags, copying the data directory instead of a snapshot, restoring into the live directory, forgetting to update the manifest, never testing restores, backups on the same disk, and no schedule or monitoring of backup age."
+  ],
+  "walkthrough": [
+    {
+      "title": "Locate the TLS and endpoint settings",
+      "why": "Read them from the etcd static Pod manifest.",
+      "commands": [
+        "sudo grep -E 'listen-client-urls|--cert-file|--key-file|--trusted-ca-file|--data-dir' /etc/kubernetes/manifests/etcd.yaml"
+      ],
+      "expect": "Endpoint `https://127.0.0.1:2379`, certificate paths under /etc/kubernetes/pki/etcd, data dir /var/lib/etcd."
+    },
+    {
+      "title": "Take and verify a snapshot",
+      "why": "Save with TLS, then inspect.",
+      "commands": [
+        "sudo ETCDCTL_API=3 etcdctl snapshot save /var/backups/etcd.db --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key",
+        "sudo etcdutl snapshot status /var/backups/etcd.db -w table",
+        "sudo chmod 600 /var/backups/etcd.db"
+      ],
+      "expect": "`Snapshot saved`; table with revision and total keys."
+    },
+    {
+      "title": "Copy it off the node and schedule it",
+      "why": "A backup on the same disk is not a backup.",
+      "commands": [
+        "# copy to object storage or another host, encrypted",
+        "# schedule with a systemd timer or a CronJob using hostNetwork/hostPath on control-plane nodes",
+        "# alert when the newest backup is older than the target RPO"
+      ],
+      "expect": "Offsite, scheduled, monitored backups."
+    },
+    {
+      "title": "Create a marker object after the snapshot",
+      "why": "It should disappear after the restore.",
+      "commands": [
+        "kubectl create namespace after-backup"
+      ],
+      "expect": "The namespace exists."
+    },
+    {
+      "title": "Restore into a new data dir and repoint etcd",
+      "why": "Stop the API server and etcd first.",
+      "commands": [
+        "cd /etc/kubernetes/manifests && sudo mkdir -p /root/stopped && sudo mv kube-apiserver.yaml etcd.yaml /root/stopped/",
+        "sudo etcdutl snapshot restore /var/backups/etcd.db --data-dir /var/lib/etcd-restored",
+        "sudo sed -i 's|path: /var/lib/etcd$|path: /var/lib/etcd-restored|' /root/stopped/etcd.yaml",
+        "sudo mv /root/stopped/*.yaml /etc/kubernetes/manifests/"
+      ],
+      "expect": "etcd starts on the restored data."
+    },
+    {
+      "title": "Verify",
+      "why": "State matches the snapshot time.",
+      "commands": [
+        "sleep 60",
+        "kubectl get nodes",
+        "kubectl get namespace after-backup"
+      ],
+      "expect": "Cluster healthy; the marker namespace is NotFound."
+    }
+  ],
+  "interviewAnswer": "I read the endpoint and certificate paths from the etcd manifest, take a snapshot with etcdctl over TLS, verify it with etcdutl snapshot status, and store it encrypted off-node on a schedule with age monitoring. To restore I stop the API server and etcd, restore into a new data directory, point the etcd manifest at it, restart and verify, knowing that later changes are lost. The common mistakes are missing TLS flags, copying the data dir, restoring over the live dir, same-disk backups and never testing restores.",
+  "commonMistakes": [
+    "Copying the data directory.",
+    "Backups on the same disk.",
+    "Never testing a restore.",
+    "Forgetting Secrets are inside."
+  ],
+  "followUps": [
+    "Multi-member restore?",
+    "RPO/RTO targets?",
+    "Velero vs etcd backups?"
+  ]
+}

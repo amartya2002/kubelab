@@ -1,0 +1,139 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-probe-semantics",
+  "version": "1.0.0",
+  "title": "Explain startup, readiness, and liveness probes. When should each be used?",
+  "type": "interview",
+  "difficulty": "beginner",
+  "description": "A startup probe protects slow-starting containers by suppressing liveness and readiness checks until startup succeeds. Readiness controls whether a Pod should receive normal Service traffic. Liveness detects a process that should be restarted. Use each for a distinct failure condition; a liveness check that depends on a transient downstream can cause restart cascades.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "ckad"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes control-plane or workload behavior.",
+    "Name the evidence that distinguishes likely causes.",
+    "Choose a safe, scoped remediation and describe how to verify it."
+  ],
+  "hints": [
+    "Match each probe to a consequence: startup delays others, readiness removes endpoints, liveness restarts.",
+    "Read `Unhealthy` events for the exact probe error and compare with the READY and RESTARTS columns.",
+    "Test the probe endpoint from inside the container and from another Pod to separate app failures from wiring.",
+    "Size `timeoutSeconds` and thresholds for real latency under load."
+  ],
+  "solutions": [
+    "A probe should test the application condition it is meant to represent, with thresholds and timeouts sized for normal behavior."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "ckad": "Application Observability and Maintenance"
+  },
+  "solutionAnalysis": {
+    "optimized": "A probe should test the application condition it is meant to represent, with thresholds and timeouts sized for normal behavior.",
+    "optimizedWhy": "A probe tests the exact condition it represents, with thresholds sized for normal behavior, so restarts and traffic removal happen only when they actually help.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Probes that test the wrong thing or have tight timeouts restart healthy Pods under load or keep unready Pods in rotation, which turns slowness into outages."
+  },
+  "deepDive": [
+    "Kubernetes has three probes, each with its own consequence. `startupProbe` runs first; until it succeeds, liveness and readiness are disabled, so slow-starting apps (JVM, large caches) are not killed during boot. If it keeps failing past `failureThreshold * periodSeconds`, the kubelet restarts the container. `readinessProbe` decides whether the Pod's endpoint is Ready: a failing probe removes the Pod from Service endpoints but does not restart it, and it keeps running after startup. `livenessProbe` decides whether the container should be restarted; a failure past `failureThreshold` kills the container, which then restarts per `restartPolicy`.",
+    "Probe mechanisms are `httpGet` (2xx/3xx is success), `tcpSocket` (port accepts connections), `exec` (command exit 0) and `grpc`. Timing fields: `initialDelaySeconds`, `periodSeconds` (default 10), `timeoutSeconds` (default 1, often too small for loaded apps), `successThreshold` (1 for liveness/startup), `failureThreshold` (3). Time to detect failure is about `periodSeconds * failureThreshold`.",
+    "Design rules. Liveness should check only that the process itself can make progress, and avoid external dependencies (see the liveness-dependency question). Readiness should answer 'can I serve a request right now?' and may include critical dependencies, warm-up and draining (fail readiness on shutdown). Startup should be generous, for example `failureThreshold: 30, periodSeconds: 10` gives 5 minutes. A probe that is too aggressive restarts healthy but slow Pods under load, which amplifies incidents.",
+    "Diagnostics: events `Unhealthy` with the probe error (`connection refused`, `HTTP probe failed with statuscode: 503`, `context deadline exceeded`), the Pod's `READY` column (0/1 means readiness failing), `RESTARTS` growth (liveness or crash), and `kubectl describe pod` showing probe configuration. Test the same endpoint from inside the container and from another Pod to separate app failures from probe wiring (wrong port or path)."
+  ],
+  "walkthrough": [
+    {
+      "title": "Deploy an app with all three probes",
+      "why": "A small shell server lets us flip health by touching files.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: probes}\nspec:\n  replicas: 1\n  selector: {matchLabels: {app: probes}}\n  template:\n    metadata: {labels: {app: probes}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      containers:\n      - name: c\n        image: busybox:1.36\n        command: [sh, -c, 'sleep 15; touch /tmp/started /tmp/ready /tmp/alive; sleep 3600']\n        startupProbe: {exec: {command: [test, -f, /tmp/started]}, periodSeconds: 2, failureThreshold: 15}\n        readinessProbe: {exec: {command: [test, -f, /tmp/ready]}, periodSeconds: 2}\n        livenessProbe: {exec: {command: [test, -f, /tmp/alive]}, periodSeconds: 2, failureThreshold: 2}\nEOF",
+        "sleep 8",
+        "kubectl -n kl-lab get pods -l app=probes"
+      ],
+      "expect": "READY 0/1 and RESTARTS 0 while the startup probe waits: liveness is not killing the slow starter."
+    },
+    {
+      "title": "Wait for startup and readiness",
+      "why": "After startup succeeds, readiness and liveness begin.",
+      "commands": [
+        "kubectl -n kl-lab rollout status deployment/probes --timeout=90s",
+        "kubectl -n kl-lab get pods -l app=probes"
+      ],
+      "expect": "READY 1/1."
+    },
+    {
+      "title": "Fail readiness only",
+      "why": "The Pod stays alive but leaves the Service endpoints.",
+      "commands": [
+        "POD=$(kubectl -n kl-lab get pod -l app=probes -o jsonpath='{.items[0].metadata.name}')",
+        "kubectl -n kl-lab expose deployment probes --port=80 --target-port=80",
+        "kubectl -n kl-lab exec $POD -- rm /tmp/ready",
+        "sleep 6",
+        "kubectl -n kl-lab get pods -l app=probes",
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=probes -o jsonpath='{.items[0].endpoints[0].conditions}{\"\\n\"}'"
+      ],
+      "expect": "READY 0/1, RESTARTS unchanged, and the endpoint ready=false."
+    },
+    {
+      "title": "Restore readiness, then fail liveness",
+      "why": "A liveness failure restarts the container.",
+      "commands": [
+        "kubectl -n kl-lab exec $POD -- touch /tmp/ready",
+        "kubectl -n kl-lab exec $POD -- rm /tmp/alive",
+        "sleep 10",
+        "kubectl -n kl-lab get pods -l app=probes",
+        "kubectl -n kl-lab get events --sort-by=.lastTimestamp | grep -i -E 'Unhealthy|Killing' | tail -5"
+      ],
+      "expect": "RESTARTS becomes 1 and events show `Liveness probe failed` then `Container c failed liveness probe, will be restarted`."
+    },
+    {
+      "title": "Show a too-aggressive probe killing a slow app",
+      "why": "timeoutSeconds 1 on a slow endpoint causes restarts under load.",
+      "commands": [
+        "kubectl -n kl-lab patch deployment probes --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/livenessProbe\",\"value\":{\"exec\":{\"command\":[\"sh\",\"-c\",\"sleep 3\"]},\"periodSeconds\":2,\"timeoutSeconds\":1,\"failureThreshold\":1}}]'",
+        "sleep 40",
+        "kubectl -n kl-lab get pods -l app=probes",
+        "kubectl -n kl-lab describe pod -l app=probes | grep -i -E 'timed out|Unhealthy' | head -3"
+      ],
+      "expect": "RESTARTS climbing: the probe command takes 3 seconds but the timeout is 1."
+    },
+    {
+      "title": "Fix the tuning and clean up",
+      "why": "Size timeout and thresholds to normal behavior, not best case.",
+      "commands": [
+        "kubectl -n kl-lab patch deployment probes --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/livenessProbe\",\"value\":{\"exec\":{\"command\":[\"sh\",\"-c\",\"sleep 1\"]},\"periodSeconds\":10,\"timeoutSeconds\":5,\"failureThreshold\":3}}]'",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Stable Pod; lab removed."
+    }
+  ],
+  "interviewAnswer": "Startup probes protect slow starters by disabling liveness and readiness until the app has started. Readiness decides whether a Pod is in Service endpoints and does not restart it, so it can include warm-up and critical dependencies and should fail during shutdown. Liveness restarts a container that cannot recover itself, so it should test only local process health. I choose the probe type for the failure it detects, size periodSeconds, timeoutSeconds and failureThreshold to normal and peak behavior, and diagnose with Unhealthy events, the READY and RESTARTS columns and direct requests from inside the container.",
+  "commonMistakes": [
+    "Using the same endpoint and thresholds for readiness and liveness.",
+    "Default `timeoutSeconds: 1` on endpoints that sometimes take longer under load.",
+    "Using a long `initialDelaySeconds` on liveness instead of a startup probe.",
+    "Probe port or path not matching what the app serves, causing endless restarts or never Ready.",
+    "Heavy exec probes that consume CPU and cause the failures they try to detect."
+  ],
+  "followUps": [
+    "How long until a failing liveness probe restarts a container, given the timing fields?",
+    "What are readiness gates and how does the AWS Load Balancer Controller use them?",
+    "Why does Kubernetes not restart a Pod just because readiness fails?",
+    "How do gRPC and exec probes differ from HTTP probes in cost and reliability?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

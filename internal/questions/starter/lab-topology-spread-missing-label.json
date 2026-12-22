@@ -1,0 +1,148 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-topology-spread-missing-label",
+  "version": "1.1.0",
+  "title": "Pods Pending: topologySpreadConstraints uses a label no node has",
+  "type": "troubleshooting",
+  "difficulty": "advanced",
+  "description": "Spreading replicas across zones with DoNotSchedule leaves Pods Pending on clusters whose nodes have no zone label.",
+  "collections": [
+    "cka",
+    "interview",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "kubernetes",
+    "scheduling",
+    "topology-spread"
+  ],
+  "estimatedMinutes": 20,
+  "points": 150,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\",\"labels\":{\"app\":\"web\"}},\"spec\":{\"replicas\":2,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\"}],\"terminationGracePeriodSeconds\":1,\"topologySpreadConstraints\":[{\"maxSkew\":1,\"topologyKey\":\"topology.kubernetes.io/zone\",\"whenUnsatisfiable\":\"DoNotSchedule\",\"labelSelector\":{\"matchLabels\":{\"app\":\"web\"}}}]}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "Pods Pending.",
+    "Event: node(s) didn't match pod topology spread constraints (missing required label)."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~10s, then confirm the broken state: `kubectl describe pod -l app=web`"
+  ],
+  "setupCommands": [
+    "kubectl describe pod -l app=web | grep -i -A2 topology",
+    "kubectl get nodes -L topology.kubernetes.io/zone,kubernetes.io/hostname",
+    "kubectl patch deployment web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/topologySpreadConstraints/0/topologyKey\",\"value\":\"kubernetes.io/hostname\"}]'"
+  ],
+  "walkthrough": [
+    {
+      "title": "Read the scheduler event",
+      "why": "It names the topology constraint and the missing label.",
+      "commands": [
+        "kubectl describe pod -l app=web | grep -i -A2 topology"
+      ],
+      "expect": "missing required label"
+    },
+    {
+      "title": "Check node labels",
+      "why": "kind nodes have no topology.kubernetes.io/zone label; cloud nodes do.",
+      "commands": [
+        "kubectl get nodes -L topology.kubernetes.io/zone,kubernetes.io/hostname"
+      ],
+      "expect": "ZONE column empty"
+    },
+    {
+      "title": "Choose a topology key that exists",
+      "why": "kubernetes.io/hostname exists everywhere. With DoNotSchedule and a single node, skew stays 0, so all Pods fit.",
+      "commands": [
+        "kubectl patch deployment web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/topologySpreadConstraints/0/topologyKey\",\"value\":\"kubernetes.io/hostname\"}]'"
+      ],
+      "expect": "deployment.apps/web patched"
+    },
+    {
+      "title": "Know the trade-off",
+      "why": "DoNotSchedule is a hard guarantee (Pods stay Pending if impossible); ScheduleAnyway is best-effort spreading.",
+      "commands": [],
+      "expect": ""
+    }
+  ],
+  "hints": [
+    "kubectl get nodes --show-labels"
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Use an existing topology key (hostname/zone where nodes are labeled) and choose DoNotSchedule only when you accept Pending Pods."
+    ],
+    "inefficientApproaches": [
+      "Label nodes with fake zones."
+    ],
+    "rootCause": "Nodes lack the label named by topologyKey, so under DoNotSchedule no node is a valid domain."
+  },
+  "solutionAnalysis": {
+    "optimized": "Use an existing topology key (hostname/zone where nodes are labeled) and choose DoNotSchedule only when you accept Pending Pods.",
+    "optimizedWhy": "Matches the infrastructure the cluster really has.",
+    "unoptimized": "Label nodes with fake zones.",
+    "unoptimizedWhy": "Misleading topology breaks real resilience assumptions."
+  },
+  "solutions": [
+    "Root cause: Nodes lack the label named by topologyKey, so under DoNotSchedule no node is a valid domain.",
+    "Correct approach: Use an existing topology key (hostname/zone where nodes are labeled) and choose DoNotSchedule only when you accept Pending Pods."
+  ],
+  "fixCommands": [
+    "kubectl patch deployment web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/topologySpreadConstraints/0/topologyKey\",\"value\":\"kubernetes.io/hostname\"}]'"
+  ],
+  "verifyCommands": [
+    "kubectl get deploy web   # 2/2"
+  ],
+  "interviewAnswer": "topologySpreadConstraints balance Pods across domains defined by a node label. If nodes lack that label, DoNotSchedule makes Pods unschedulable, so I confirm the topology key exists and choose whenUnsatisfiable deliberately.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl get deploy web   # expect: 2/2"
+  ],
+  "brokenStateVerification": [
+    "kubectl describe pod -l app=web   # expect: topology spread constraints"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get deploy web"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 10,
+    "broken": {
+      "command": "kubectl describe pod -l app=web",
+      "contains": "topology spread constraints"
+    },
+    "fixed": {
+      "command": "kubectl get deploy web",
+      "contains": "2/2"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling"
+  }
+}

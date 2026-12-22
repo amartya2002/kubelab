@@ -1,0 +1,150 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "k8s-debug-distroless-ephemeral",
+  "version": "1.0.0",
+  "title": "Debug a distroless container with no shell",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "kubectl exec fails because the image has no shell. How do you inspect the running process's network and filesystem?",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview"
+  ],
+  "tags": [
+    "debugging",
+    "ephemeral-containers",
+    "kubernetes"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "exec: \"sh\": executable file not found in $PATH"
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab && kubectl config set-context --current --namespace kl-lab",
+    "kubectl run app --image=gcr.io/distroless/static:nonroot --command -- /pause 2>/dev/null || kubectl run app --image=registry.k8s.io/pause:3.10",
+    "kubectl exec -it app -- sh"
+  ],
+  "setupCommands": [
+    "kubectl debug -it app --image=busybox:1.36 --target=app -- sh",
+    "# inside: ps; ls /proc/1/root; netstat -tlnp"
+  ],
+  "hints": [
+    "Ephemeral containers share netns.",
+    "`--target` shares process namespace.",
+    "Cannot be removed from a Pod."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Use an ephemeral debug container with --target to share the process namespace; or kubectl debug --copy-to with a debug image; or kubectl debug node/NODE for host-level issues."
+    ],
+    "inefficientApproaches": [
+      "Rebuild the image with bash and redeploy."
+    ],
+    "rootCause": "Distroless images intentionally ship no shell."
+  },
+  "solutionAnalysis": {
+    "optimized": "Use an ephemeral debug container with --target to share the process namespace; or kubectl debug --copy-to with a debug image; or kubectl debug node/NODE for host-level issues.",
+    "optimizedWhy": "Ephemeral containers give tools without changing the image.",
+    "unoptimized": "Rebuild the image with bash and redeploy.",
+    "unoptimizedWhy": "Adding shells to production images enlarges the attack surface."
+  },
+  "solutions": [
+    "Root cause: Distroless images intentionally ship no shell.",
+    "Correct approach: Use an ephemeral debug container with --target to share the process namespace; or kubectl debug --copy-to with a debug image; or kubectl debug node/NODE for host-level issues."
+  ],
+  "fixCommands": [
+    "kubectl debug -it app --image=nicolaka/netshoot --target=app"
+  ],
+  "verifyCommands": [
+    "kubectl get pod app -o jsonpath='{.spec.ephemeralContainers[*].name}'"
+  ],
+  "certificationDomains": {
+    "ckad": "Application Observability and Maintenance",
+    "cka": "Troubleshooting"
+  },
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Minimal and distroless images have no shell or tools, so `kubectl exec` fails (`executable file not found`). Ephemeral containers (`kubectl debug`) add a temporary container with your tools to a running Pod, sharing its network namespace and, with `--target=<container>`, its process namespace so you can see the target's processes and filesystem via `/proc/<pid>/root`.",
+    "Ephemeral containers cannot be removed or restarted and are not part of the Pod template; deleting the Pod is how they vanish. Alternatives: `kubectl debug node/...`, `kubectl debug --copy-to=` (a copy of the Pod with changed image), and debug images (busybox, nicolaka/netshoot).",
+    "Access needs the `pods/ephemeralcontainers` permission; restrict it as a sensitive capability."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "A Pod whose image has no shell (the pause image).",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab run app --image=gcr.io/distroless/static-debian12 --restart=Never --command -- /pause 2>/dev/null || kubectl -n kl-lab run app --image=registry.k8s.io/pause:3.10 --restart=Never",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/app --timeout=90s"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab exec app -- sh 2>&1 | tail -1"
+      ],
+      "expect": "`exec: \"sh\": executable file not found in $PATH`."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get pod app -o jsonpath='{.spec.containers[0].image}{\"\\n\"}'"
+      ],
+      "expect": "A tool-less image."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab debug app --image=busybox:1.36 --target=app --profile=general -it -- sh -c 'ps; echo ---; ls /proc/1/root | head -5; echo ---; netstat -tln 2>/dev/null | head -3'"
+      ],
+      "expect": "An ephemeral container shows the target's processes (PID 1 is the app) and the Pod network."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get pod app -o jsonpath='{.spec.ephemeralContainers[*].name}{\"\\n\"}'"
+      ],
+      "expect": "The ephemeral container name is recorded on the Pod."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "exec fails because the image has no shell. I use kubectl debug to attach an ephemeral container with my tools and --target to share the process namespace, inspecting processes, /proc/<pid>/root files and network, or debug --copy-to for a modified copy, and I control the pods/ephemeralcontainers permission.",
+  "commonMistakes": [
+    "Rebuilding images with a shell.",
+    "Debugging in production without access control.",
+    "Expecting the debug container to persist."
+  ],
+  "followUps": [
+    "debug node?",
+    "--copy-to?",
+    "Which RBAC permission is needed?"
+  ]
+}

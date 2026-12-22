@@ -1,0 +1,169 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "k8s-selector-label-mismatch-no-endpoints",
+  "version": "1.0.0",
+  "title": "Service has no endpoints after a label refactor",
+  "type": "troubleshooting",
+  "difficulty": "beginner",
+  "description": "Ingress returns 503 for a service. Pods are Running and Ready. Find out why the Service routes nowhere.",
+  "collections": [
+    "cka",
+    "ckad",
+    "http-errors-502-503-504"
+  ],
+  "tags": [
+    "503",
+    "kubernetes",
+    "labels",
+    "services"
+  ],
+  "estimatedMinutes": 15,
+  "points": 50,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"shop\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app.kubernetes.io/name\":\"shop\"}},\"template\":{\"metadata\":{\"labels\":{\"app.kubernetes.io/name\":\"shop\"}},\"spec\":{\"containers\":[{\"name\":\"shop\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"containerPort\":80}]}],\"terminationGracePeriodSeconds\":1}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"shop\"},\"spec\":{\"selector\":{\"app\":\"shop\"},\"ports\":[{\"port\":80,\"targetPort\":80}]}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "kubectl get endpoints shows <none>.",
+    "Ingress controller logs: no endpoints for service."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab && kubectl config set-context --current --namespace kl-lab",
+    "kubectl apply -f scenario.yaml",
+    "kubectl get endpoints shop"
+  ],
+  "setupCommands": [
+    "kubectl get svc shop -o jsonpath='{.spec.selector}'",
+    "kubectl get pods --show-labels",
+    "kubectl get endpointslices -l kubernetes.io/service-name=shop"
+  ],
+  "hints": [
+    "Compare selector and labels.",
+    "Deployment selector is immutable.",
+    "Transition with both labels."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Compare Service selector with Pod labels.",
+      "Change the Service selector (cheap, no Pod restart) to match the Pods' labels."
+    ],
+    "inefficientApproaches": [
+      "Restart the ingress controller.",
+      "Recreate the Deployment."
+    ],
+    "rootCause": "The Service selects app=shop but Pods were relabeled to app.kubernetes.io/name=shop."
+  },
+  "solutionAnalysis": {
+    "optimized": "Compare Service selector with Pod labels.\nChange the Service selector (cheap, no Pod restart) to match the Pods' labels.",
+    "optimizedWhy": "Patching the Service restores routing immediately.",
+    "unoptimized": "Restart the ingress controller.\nRecreate the Deployment.",
+    "unoptimizedWhy": "Restarting Pods does not change selectors."
+  },
+  "solutions": [
+    "Root cause: The Service selects app=shop but Pods were relabeled to app.kubernetes.io/name=shop.",
+    "Correct approach: Compare Service selector with Pod labels. Change the Service selector (cheap, no Pod restart) to match the Pods' labels."
+  ],
+  "fixCommands": [
+    "kubectl patch svc shop --type merge -p '{\"spec\":{\"selector\":{\"app\":null,\"app.kubernetes.io/name\":\"shop\"}}}'"
+  ],
+  "verifyCommands": [
+    "kubectl get endpoints shop   # shows Pod IP:80"
+  ],
+  "certificationDomains": {
+    "cka": "Services & Networking",
+    "ckad": "Services and Networking"
+  },
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "After a label refactor (for example `app` to `app.kubernetes.io/name`) the Service selector can stop matching Pods that are Running and Ready, so the Service has no endpoints and ingress returns 503. The Deployment selector is immutable, so fixes usually go on the Service or on additional template labels.",
+    "Compare `svc.spec.selector` with `get pods --show-labels`, then fix the Service. Add both old and new labels during transitions.",
+    "Check EndpointSlices after the change."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Service selects a label (`tier=shop`) that no Pod has.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment shop --image=nginx:1.27-alpine --replicas=2",
+        "kubectl -n kl-lab rollout status deployment/shop --timeout=90s",
+        "kubectl -n kl-lab patch deployment shop --type=merge -p '{\"spec\":{\"template\":{\"metadata\":{\"labels\":{\"app.kubernetes.io/name\":\"shop\"}}}}}'",
+        "kubectl -n kl-lab rollout status deployment/shop --timeout=90s",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Service\nmetadata: {name: shop}\nspec:\n  selector: {tier: shop}\n  ports: [{port: 80}]\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=shop",
+        "kubectl -n kl-lab get pods --show-labels"
+      ],
+      "expect": "No endpoints; Pods carry app and app.kubernetes.io/name."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get svc shop -o jsonpath='{.spec.selector}{\"\\n\"}'"
+      ],
+      "expect": "`tier: shop`."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab patch svc shop -p '{\"spec\":{\"selector\":{\"app.kubernetes.io/name\":\"shop\"}}}'"
+      ],
+      "expect": "Selector uses the real label."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=shop -o jsonpath='{range .items[0].endpoints[*]}{.addresses[0]}{\"\\n\"}{end}'"
+      ],
+      "expect": "Two addresses."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "The Service selector no longer matches the Pod labels after a refactor. I compare selector and labels, patch the Service to the current labels (keeping old and new labels during transitions), and verify the EndpointSlice and traffic.",
+  "commonMistakes": [
+    "Changing the Deployment selector.",
+    "Relabeling Pods by hand.",
+    "Not checking endpoints after refactors."
+  ],
+  "followUps": [
+    "Recommended labels?",
+    "Label migration strategy?",
+    "Alerting on empty endpoints?"
+  ]
+}

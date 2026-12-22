@@ -1,0 +1,169 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-service-endpoints-readiness",
+  "version": "1.0.0",
+  "title": "Service has no ready endpoints because the readiness probe fails",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "The Service selector matches the Deployment Pod, but readinessProbe checks a path nginx does not serve. The Pod is excluded from ready endpoints. Correct the probe and verify traffic readiness.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "readiness",
+    "services"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the stated failure from the supplied manifests or reproduction steps.",
+    "Use Kubernetes status and Events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and kubectl access.",
+    "NetworkPolicy cases need an enforcing CNI; Ingress cases need a compatible controller."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"name\":\"http\",\"containerPort\":80}],\"readinessProbe\":{\"httpGet\":{\"path\":\"/healthz\",\"port\":\"http\"},\"periodSeconds\":3,\"failureThreshold\":1}}]}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"selector\":{\"app\":\"web\"},\"ports\":[{\"port\":80,\"targetPort\":\"http\"}]}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl describe pod -n kl-question-lab -l app=web",
+    "kubectl get endpointslices -n kl-question-lab -l kubernetes.io/service-name=web -o yaml"
+  ],
+  "expectedSymptoms": [
+    "Pod is Running but Ready=False, and EndpointSlice has no ready backend address."
+  ],
+  "reproductionSteps": [
+    "Create namespace: kubectl create namespace kl-question-lab",
+    "Download the YAML and apply it: kubectl apply --namespace kl-question-lab --filename trouble-service-endpoints-readiness.yaml",
+    "Inspect the Pod readiness condition and EndpointSlice.",
+    "Change the readiness path to / and verify Ready=True plus an EndpointSlice address.",
+    "Clean up: kubectl delete namespace kl-question-lab"
+  ],
+  "hints": [
+    "Check READY in get pods.",
+    "Events show probe failures.",
+    "Fix the probe, not the Service."
+  ],
+  "solutions": [
+    "Patch the Deployment readiness probe path from /healthz to /; verify the Pod becomes Ready and its address is added to the Service EndpointSlice."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Patch the Deployment readiness probe path from /healthz to /; verify the Pod becomes Ready and its address is added to the Service EndpointSlice.",
+    "optimizedWhy": "Correcting the probe restores endpoints while keeping readiness gating.",
+    "unoptimized": "Assume Secret environment variables hot-reload or expose values in logs.",
+    "unoptimizedWhy": "Changing the Service cannot make an unready Pod ready."
+  },
+  "healthyStateChecks": [
+    "The relevant workload condition or request path recovers.",
+    "The scenario-specific unhealthy status is cleared."
+  ],
+  "brokenStateVerification": [
+    "Pod is Running but Ready=False, and EndpointSlice has no ready backend address."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl describe pod -n kl-question-lab -l app=web",
+      "kubectl get endpointslices -n kl-question-lab -l kubernetes.io/service-name=web -o yaml"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the disposable namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Observability and Maintenance"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "The selector can be perfect and endpoints still empty when the matching Pod is not Ready. A readiness probe that checks a missing path fails continuously, so the Pod is excluded from ready endpoints (the slice may list it with `ready=false`).",
+    "Read the Pod's events for `Readiness probe failed`, test the path inside the Pod, and correct the probe path (or the app).",
+    "Readiness never restarts the container; the Pod just receives no traffic."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Readiness checks /ready, which nginx does not serve.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  replicas: 1\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      containers:\n      - name: c\n        image: nginx:1.27-alpine\n        readinessProbe: {httpGet: {path: /ready, port: 80}, periodSeconds: 2}\nEOF",
+        "kubectl -n kl-lab expose deployment web --port=80"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 12",
+        "kubectl -n kl-lab get pods",
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{.items[0].endpoints}{\"\\n\"}'"
+      ],
+      "expect": "0/1 Ready; no ready endpoints."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab describe pod -l app=web | grep 'Readiness probe failed' | head -2",
+        "kubectl -n kl-lab exec deploy/web -- wget -S -qO- http://127.0.0.1/ready 2>&1 | head -1"
+      ],
+      "expect": "`statuscode: 404`."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab patch deployment web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/readinessProbe/httpGet/path\",\"value\":\"/\"}]'",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s"
+      ],
+      "expect": "Pod becomes Ready."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{range .items[0].endpoints[*]}{.addresses[0]} ready={.conditions.ready}{\"\\n\"}{end}'"
+      ],
+      "expect": "One ready endpoint."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "The selector is fine but the Pod is not Ready because its readiness probe path returns 404. I confirm via events and a direct request, fix the probe path, and verify that the EndpointSlice lists a ready endpoint.",
+  "commonMistakes": [
+    "Editing the Service.",
+    "Removing readiness.",
+    "Using liveness to fix readiness."
+  ],
+  "followUps": [
+    "publishNotReadyAddresses?",
+    "Probe design?",
+    "Readiness during rollouts?"
+  ]
+}

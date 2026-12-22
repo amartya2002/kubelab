@@ -1,0 +1,152 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "obs-prometheus-high-cardinality",
+  "version": "1.0.0",
+  "title": "Prometheus OOMs after a new metric",
+  "type": "troubleshooting",
+  "difficulty": "advanced",
+  "description": "After a release, Prometheus memory doubles and it gets OOMKilled. A new metric has a user_id label.",
+  "collections": [
+    "devops-observability",
+    "interview"
+  ],
+  "tags": [
+    "cardinality",
+    "observability",
+    "prometheus"
+  ],
+  "estimatedMinutes": 15,
+  "points": 150,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "Prometheus restarts.",
+    "prometheus_tsdb_head_series spikes."
+  ],
+  "reproductionSteps": [
+    "# app exports http_requests_total{user_id=...}"
+  ],
+  "setupCommands": [
+    "topk(10, count by (__name__)({__name__=~\".+\"}))",
+    "count(count by (user_id)(http_requests_total))",
+    "# TSDB status page: /tsdb-status"
+  ],
+  "hints": [
+    "Series count per metric.",
+    "Bounded labels only.",
+    "Relabel to drop."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Remove unbounded labels (user_id, request_id, raw path). Use metric_relabel_configs to drop them immediately; put per-user data in logs/traces."
+    ],
+    "inefficientApproaches": [
+      "Give Prometheus more RAM.",
+      "Reduce retention."
+    ],
+    "rootCause": "Unbounded label values create millions of series in the TSDB head."
+  },
+  "solutionAnalysis": {
+    "optimized": "Remove unbounded labels (user_id, request_id, raw path). Use metric_relabel_configs to drop them immediately; put per-user data in logs/traces.",
+    "optimizedWhy": "Removing unbounded labels fixes cost and stability at the source.",
+    "unoptimized": "Give Prometheus more RAM.\nReduce retention.",
+    "unoptimizedWhy": "More memory only delays the next explosion."
+  },
+  "solutions": [
+    "Root cause: Unbounded label values create millions of series in the TSDB head.",
+    "Correct approach: Remove unbounded labels (user_id, request_id, raw path). Use metric_relabel_configs to drop them immediately; put per-user data in logs/traces."
+  ],
+  "fixCommands": [
+    "# scrape_config: metric_relabel_configs: [{action: labeldrop, regex: user_id}]"
+  ],
+  "verifyCommands": [
+    "prometheus_tsdb_head_series   # back to baseline"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Prometheus memory grows with the number of active time series (each unique label-value combination). A `user_id` label turns one metric into millions of series, exploding memory, index size and query cost, then OOM. High cardinality labels (user IDs, request IDs, emails, URLs with IDs, timestamps) do not belong in metrics; use logs or traces for per-entity detail.",
+    "Find it: `topk(10, count by (__name__)({__name__=~\".+\"}))`, `count(count by (user_id)(http_requests_total))`, the TSDB status page (`/tsdb-status`) and `prometheus_tsdb_head_series`. Fix at the source: remove the label from the instrumentation; as an emergency stop-gap use `metric_relabel_configs` to drop the label or the metric and `sample_limit`/`label_limit` on scrape configs to fail scrapes that explode. Then restart/compact to release memory (series disappear after head truncation and compaction).",
+    "Prevent: review instrumentation in code review, enforce limits, alert on `prometheus_tsdb_head_series` growth and per-target series counts, and use recording rules and aggregation (drop labels) to control query cost."
+  ],
+  "walkthrough": [
+    {
+      "title": "Find the offending metric",
+      "why": "Largest series counts.",
+      "commands": [
+        "# PromQL: topk(10, count by (__name__)({__name__=~\".+\"}))",
+        "# PromQL: count(count by (user_id)(http_requests_total))",
+        "curl -s localhost:9090/api/v1/status/tsdb | jq '.data.seriesCountByMetricName[:5]'"
+      ],
+      "expect": "`http_requests_total` with a huge series count; many distinct user_id values."
+    },
+    {
+      "title": "Confirm the label is the cause",
+      "why": "Cardinality by label.",
+      "commands": [
+        "curl -s localhost:9090/api/v1/status/tsdb | jq '.data.labelValueCountByLabelName[:5]'",
+        "# PromQL: count(count by (user_id)(http_requests_total))"
+      ],
+      "expect": "`user_id` has hundreds of thousands of values."
+    },
+    {
+      "title": "Stop the bleeding with relabeling",
+      "why": "Drop the label at scrape time.",
+      "commands": [
+        "# scrape_configs[].metric_relabel_configs:\n# - action: labeldrop\n#   regex: user_id",
+        "# also: sample_limit: 50000, label_limit: 30 on the job",
+        "kill -HUP $(pgrep prometheus)   # or POST /-/reload"
+      ],
+      "expect": "New samples no longer carry user_id."
+    },
+    {
+      "title": "Fix the instrumentation",
+      "why": "The real fix is in the code.",
+      "commands": [
+        "# remove user_id from the metric labels; use a bounded label (route, status)",
+        "# per-user data goes to logs or traces (exemplars link metrics to traces)"
+      ],
+      "expect": "Bounded cardinality going forward."
+    },
+    {
+      "title": "Recover memory",
+      "why": "Old series disappear after head truncation.",
+      "commands": [
+        "# restart Prometheus if it is OOM-looping; wait for head compaction",
+        "curl -s localhost:9090/api/v1/query?query=prometheus_tsdb_head_series | jq '.data.result[0].value'"
+      ],
+      "expect": "Head series count drops."
+    },
+    {
+      "title": "Prevent recurrence",
+      "why": "Guardrails and alerts.",
+      "commands": [
+        "# alert: rate of increase of prometheus_tsdb_head_series; per-job scrape_samples_scraped",
+        "# CI/code review checklist: no unbounded label values"
+      ],
+      "expect": "Early warning."
+    }
+  ],
+  "interviewAnswer": "Each unique label combination is a time series, so a user_id label creates millions of series and exhausts Prometheus memory. I find the metric with count by name and the TSDB status, confirm the label's cardinality, drop the label at scrape time with metric_relabel_configs plus sample and label limits as an emergency measure, fix the instrumentation to use bounded labels and push per-entity detail to logs or traces, recover memory after head compaction, and add alerts on head series growth and review practices.",
+  "commonMistakes": [
+    "Just adding RAM.",
+    "Labels from user input.",
+    "No scrape limits."
+  ],
+  "followUps": [
+    "Recording rules?",
+    "Exemplars?",
+    "Remote write cost?"
+  ]
+}

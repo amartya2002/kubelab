@@ -1,0 +1,166 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-createcontainerconfig-missing-configmap",
+  "version": "1.0.0",
+  "title": "Pod cannot start because a ConfigMap is missing",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A Deployment mounts ConfigMap `web-settings`, which does not exist in its namespace. Create the intended configuration object and verify the Pod starts.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "createcontainerconfig"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure from the included Kubernetes manifests.",
+    "Use API status, controller events, and kubectl output to find the failing dependency.",
+    "Apply a scoped repair and verify the healthy state."
+  ],
+  "prerequisites": [
+    "A disposable cluster with kubectl access and permission to create namespace-scoped workloads.",
+    "Some image-based cases require outbound registry access."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"volumeMounts\":[{\"name\":\"settings\",\"mountPath\":\"/etc/web-settings\",\"readOnly\":true}]}],\"volumes\":[{\"name\":\"settings\",\"configMap\":{\"name\":\"web-settings\"}}],\"terminationGracePeriodSeconds\":1}}}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl describe pod -n kl-question-lab -l app=web",
+    "kubectl get configmap -n kl-question-lab"
+  ],
+  "expectedSymptoms": [
+    "Pod events report that ConfigMap web-settings was not found; the container has not started."
+  ],
+  "reproductionSteps": [
+    "Create an isolated namespace: `kubectl create namespace kl-question-lab`",
+    "Download the setup YAML from this question, then apply it: `kubectl apply --namespace kl-question-lab --filename trouble-createcontainerconfig-missing-configmap.yaml`",
+    "Observe the broken state with the investigation commands shown below.",
+    "Apply the optimized repair, then check the healthy-state conditions.",
+    "Remove the scenario: `kubectl delete namespace kl-question-lab`"
+  ],
+  "hints": [
+    "Read `describe pod` events.",
+    "Check name and namespace.",
+    "No container started, so no logs."
+  ],
+  "solutions": [
+    "Create the referenced object with `kubectl create configmap web-settings -n kl-question-lab --from-literal=mode=production`; verify the Pod becomes Ready and the volume is mounted.",
+    "Root cause: A Deployment mounts ConfigMap `web-settings`, which does not exist in its namespace. Create the intended configuration object and verify the Pod starts."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Create the referenced object with `kubectl create configmap web-settings -n kl-question-lab --from-literal=mode=production`; verify the Pod becomes Ready and the volume is mounted.",
+    "optimizedWhy": "Creating the intended object lets the kubelet recover the same Pod.",
+    "unoptimized": "Delete the Deployment or repeatedly recreate its Pods before resolving the missing dependency.",
+    "unoptimizedWhy": "Optional references or recreating Pods mask the missing config."
+  },
+  "healthyStateChecks": [
+    "The owning workload reaches its intended Available/Complete state.",
+    "The resource-specific condition described in the scenario is cleared."
+  ],
+  "brokenStateVerification": [
+    "Pod events report that ConfigMap web-settings was not found; the container has not started."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl describe pod -n kl-question-lab -l app=web",
+      "kubectl get configmap -n kl-question-lab"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the disposable scenario namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Environment, Configuration and Security"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A volume or env reference to a missing ConfigMap blocks container creation: the kubelet cannot build the container config. The Pod shows `ContainerCreating` (volume) or `CreateContainerConfigError` (env), and events say `configmap \"web-settings\" not found`. No container ever runs, so there are no logs.",
+    "Fix by creating the object with the intended content in the same namespace, not by marking the reference `optional` just to start the Pod, unless the app truly works without it. The kubelet retries automatically; the Pod recovers without recreation.",
+    "Check namespace and name carefully; typos and wrong namespaces are the usual causes."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Deployment mounts a ConfigMap that does not exist.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  replicas: 1\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      volumes: [{name: cfg, configMap: {name: web-settings}}]\n      containers: [{name: c, image: 'nginx:1.27-alpine', volumeMounts: [{name: cfg, mountPath: /etc/web}]}]\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 10",
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "Pod stuck in `ContainerCreating`."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab describe pod -l app=web | sed -n '/Events:/,$p'",
+        "kubectl -n kl-lab get configmap"
+      ],
+      "expect": "`FailedMount ... configmap \"web-settings\" not found`; the list has no such ConfigMap."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab create configmap web-settings --from-literal=mode=prod",
+        "sleep 30",
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "The kubelet retries the mount and the Pod starts without recreation."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab exec deploy/web -- cat /etc/web/mode",
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "`prod`, Running 1/1."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "The kubelet cannot mount a missing ConfigMap. I read the Pod events, confirm with kubectl get configmap in the same namespace, create the ConfigMap with the intended content, and the kubelet retries until the Pod runs; I then verify the mounted file.",
+  "commonMistakes": [
+    "Making the reference optional to hide it.",
+    "Creating the ConfigMap in the wrong namespace.",
+    "Looking for logs of a container that never started."
+  ],
+  "followUps": [
+    "What does `optional: true` do?",
+    "How do you ship ConfigMaps with the Deployment (Helm/Kustomize)?",
+    "Env vs volume behavior when missing?"
+  ]
+}

@@ -1,0 +1,163 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "k8s-pdb-blocks-drain",
+  "version": "1.0.0",
+  "title": "kubectl drain hangs forever because of a PodDisruptionBudget",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "Node maintenance is blocked: drain loops with 'Cannot evict pod as it would violate the pod's disruption budget'. Resolve it safely.",
+  "collections": [
+    "cka",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "kubernetes",
+    "maintenance",
+    "pdb"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"db\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"db\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"db\"}},\"spec\":{\"containers\":[{\"name\":\"db\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"containerPort\":80}]}],\"terminationGracePeriodSeconds\":1}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"policy/v1\",\"kind\":\"PodDisruptionBudget\",\"metadata\":{\"name\":\"db\"},\"spec\":{\"minAvailable\":1,\"selector\":{\"matchLabels\":{\"app\":\"db\"}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "drain repeatedly retries eviction.",
+    "PDB ALLOWED DISRUPTIONS = 0."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab && kubectl config set-context --current --namespace kl-lab",
+    "kubectl apply -f scenario.yaml",
+    "kubectl get pdb"
+  ],
+  "setupCommands": [
+    "kubectl get pdb db -o wide",
+    "kubectl get deploy db"
+  ],
+  "hints": [
+    "Check ALLOWED DISRUPTIONS.",
+    "minAvailable equals replicas blocks.",
+    "Never force."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "A PDB with minAvailable equal to replicas (here 1 of 1) can never allow eviction. Scale the workload to 2+ replicas (spread across nodes) so one can move, or adjust the PDB to a value that tolerates one disruption."
+    ],
+    "inefficientApproaches": [
+      "kubectl drain --disable-eviction / delete the PDB / force-delete Pods."
+    ],
+    "rootCause": "minAvailable: 1 with replicas: 1 leaves zero allowed disruptions."
+  },
+  "solutionAnalysis": {
+    "optimized": "A PDB with minAvailable equal to replicas (here 1 of 1) can never allow eviction. Scale the workload to 2+ replicas (spread across nodes) so one can move, or adjust the PDB to a value that tolerates one disruption.",
+    "optimizedWhy": "Budget that allows one disruption lets maintenance proceed safely.",
+    "unoptimized": "kubectl drain --disable-eviction / delete the PDB / force-delete Pods.",
+    "unoptimizedWhy": "Forcing bypasses the protection."
+  },
+  "solutions": [
+    "Root cause: minAvailable: 1 with replicas: 1 leaves zero allowed disruptions.",
+    "Correct approach: A PDB with minAvailable equal to replicas (here 1 of 1) can never allow eviction. Scale the workload to 2+ replicas (spread across nodes) so one can move, or adjust the PDB to a value that tolerates one disruption."
+  ],
+  "fixCommands": [
+    "kubectl scale deployment db --replicas=2",
+    "kubectl get pdb db   # ALLOWED DISRUPTIONS 1"
+  ],
+  "verifyCommands": [
+    "kubectl drain NODE --ignore-daemonsets --delete-emptydir-data   # completes"
+  ],
+  "certificationDomains": {
+    "cka": "Cluster Architecture, Installation & Configuration"
+  },
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "A PDB with `minAvailable` equal to current healthy replicas leaves zero allowed disruptions, so `kubectl drain` retries forever (`Cannot evict pod as it would violate the pod's disruption budget`). Check `kubectl get pdb` ALLOWED DISRUPTIONS before maintenance.",
+    "Fix the design: more replicas, `maxUnavailable: 1`, or schedule downtime; avoid `--disable-eviction`. Unhealthy Pods can also block evictions depending on the unhealthyPodEvictionPolicy.",
+    "Re-run the drain with a timeout and confirm progress."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Two replicas with minAvailable=2.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment db --image=nginx:1.27-alpine --replicas=2",
+        "kubectl -n kl-lab rollout status deployment/db --timeout=90s",
+        "kubectl -n kl-lab create poddisruptionbudget db --selector=app=db --min-available=2"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab get pdb db -o wide"
+      ],
+      "expect": "ALLOWED DISRUPTIONS 0."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab describe pdb db",
+        "kubectl -n kl-lab get deploy db"
+      ],
+      "expect": "Min available 2, healthy 2."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab patch pdb db --type=merge -p '{\"spec\":{\"minAvailable\":null,\"maxUnavailable\":1}}'",
+        "kubectl -n kl-lab get pdb db"
+      ],
+      "expect": "One disruption allowed."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get pdb db -o jsonpath='{.status.disruptionsAllowed}{\"\\n\"}'"
+      ],
+      "expect": "`1`: a drain can evict one Pod at a time."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "Zero allowed disruptions block drains. I inspect the PDB and replicas, then fix the design with more replicas or maxUnavailable 1 (with a stated availability trade-off), avoid bypassing eviction, and verify disruptionsAllowed before draining.",
+  "commonMistakes": [
+    "--disable-eviction.",
+    "Deleting the PDB casually.",
+    "Ignoring unhealthy Pods."
+  ],
+  "followUps": [
+    "minAvailable vs maxUnavailable?",
+    "Autoscaler interplay?",
+    "Unhealthy pod eviction policy?"
+  ]
+}

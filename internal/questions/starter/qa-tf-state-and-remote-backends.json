@@ -1,0 +1,106 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-tf-state-and-remote-backends",
+  "version": "1.1.0",
+  "title": "Terraform state: what it is, why remote backends and locking matter",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "What does Terraform store in state, why must teams use a remote backend with locking, and how do you handle secrets that end up in state?",
+  "collections": [
+    "devops-terraform",
+    "interview"
+  ],
+  "tags": [
+    "backend",
+    "state",
+    "terraform"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "States what state maps.",
+      "Explains locking and encryption.",
+      "Addresses secrets-in-state.",
+      "Mentions splitting state."
+    ],
+    "inefficientApproaches": [
+      "Committing terraform.tfstate to git.",
+      "One giant state for everything."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "States what state maps.\nExplains locking and encryption.\nAddresses secrets-in-state.\nMentions splitting state.",
+    "optimizedWhy": "State maps each resource address in your configuration to a real object ID plus its attributes; Terraform diffs desired config, state and the real world (refresh) to build a plan. Local state breaks collaboration, so teams use a remote backend (S3 + DynamoDB lock or native S3 locking, GCS, Azure Blob, Terraform Cloud) with encryption, versioning and access control. Locking prevents two applies from corrupting state. State contains secrets in plain text (passwords, keys), so encrypt the backend, restrict access, avoid secrets in resources where possible (use data sources/secret managers, ephemeral resources/write-only attributes in recent versions) and never commit state to git.",
+    "unoptimized": "Committing terraform.tfstate to git.\nOne giant state for everything.",
+    "unoptimizedWhy": "Leaks secrets and makes every plan slow and risky."
+  },
+  "solutions": [
+    "State maps each resource address in your configuration to a real object ID plus its attributes; Terraform diffs desired config, state and the real world (refresh) to build a plan. Local state breaks collaboration, so teams use a remote backend (S3 + DynamoDB lock or native S3 locking, GCS, Azure Blob, Terraform Cloud) with encryption, versioning and access control. Locking prevents two applies from corrupting state. State contains secrets in plain text (passwords, keys), so encrypt the backend, restrict access, avoid secrets in resources where possible (use data sources/secret managers, ephemeral resources/write-only attributes in recent versions) and never commit state to git."
+  ],
+  "interviewAnswer": "State maps each resource address in your configuration to a real object ID plus its attributes; Terraform diffs desired config, state and the real world (refresh) to build a plan. Local state breaks collaboration, so teams use a remote backend (S3 + DynamoDB lock or native S3 locking, GCS, Azure Blob, Terraform Cloud) with encryption, versioning and access control. Locking prevents two applies from corrupting state. State contains secrets in plain text (passwords, keys), so encrypt the backend, restrict access, avoid secrets in resources where possible (use data sources/secret managers, ephemeral resources/write-only attributes in recent versions) and never commit state to git.",
+  "deepDive": [
+    "Useful state commands: terraform state list/show/mv/rm, terraform import (or import blocks), moved blocks for refactors, terraform plan -refresh-only to detect drift, force-unlock for a stuck lock after confirming no apply is running.",
+    "Split state by blast radius and lifecycle (network, data, apps per environment) to keep plans fast and limit damage; cross-state sharing via outputs/remote state data sources or a registry/parameter store.",
+    "Locks: a stale lock appears after a crashed run or CI cancel. Verify the lock ID owner, then terraform force-unlock LOCK_ID."
+  ],
+  "followUps": [
+    "What does terraform import do?",
+    "Workspaces vs separate state per environment?",
+    "How do you recover from a corrupted state?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Create a local-only config and see state",
+      "why": "No cloud account needed: terraform_data is built in.",
+      "commands": [
+        "mkdir -p /tmp/kl-tf && cd /tmp/kl-tf",
+        "printf 'resource \"terraform_data\" \"demo\" {\\n  input = \"hello\"\\n}\\n' > main.tf",
+        "terraform init -no-color >/dev/null && terraform apply -auto-approve -no-color | tail -3",
+        "terraform state list",
+        "terraform state show terraform_data.demo"
+      ],
+      "expect": "terraform_data.demo with input = hello"
+    },
+    {
+      "title": "Simulate drift-free refactor with a moved block",
+      "why": "Rename without destroy/recreate.",
+      "commands": [
+        "printf 'resource \"terraform_data\" \"renamed\" {\\n  input = \"hello\"\\n}\\nmoved {\\n  from = terraform_data.demo\\n  to   = terraform_data.renamed\\n}\\n' > main.tf",
+        "terraform plan -no-color | tail -5"
+      ],
+      "expect": "Plan shows resource moved, 0 to add/destroy"
+    }
+  ],
+  "setupCommands": [
+    "mkdir -p /tmp/kl-tf && cd /tmp/kl-tf",
+    "printf 'resource \"terraform_data\" \"demo\" {\\n  input = \"hello\"\\n}\\n' > main.tf",
+    "terraform init -no-color >/dev/null && terraform apply -auto-approve -no-color | tail -3",
+    "terraform state list",
+    "terraform state show terraform_data.demo",
+    "printf 'resource \"terraform_data\" \"renamed\" {\\n  input = \"hello\"\\n}\\nmoved {\\n  from = terraform_data.demo\\n  to   = terraform_data.renamed\\n}\\n' > main.tf",
+    "terraform plan -no-color | tail -5"
+  ],
+  "reproductionSteps": [
+    "Create a local-only config and see state: `mkdir -p /tmp/kl-tf && cd /tmp/kl-tf`",
+    "Simulate drift-free refactor with a moved block: `printf 'resource \"terraform_data\" \"renamed\" {\\n  input = \"hello\"\\n}\\nmoved {\\n  from = terraform_data.demo\\n  to   = terraform_data.renamed\\n}\\n' > main.tf`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "cd /tmp/kl-tf && terraform destroy -auto-approve -no-color",
+      "rm -rf /tmp/kl-tf"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  }
+}

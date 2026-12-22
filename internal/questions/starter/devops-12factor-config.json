@@ -1,0 +1,136 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "devops-12factor-config",
+  "version": "1.0.0",
+  "title": "Same image for dev, staging and prod?",
+  "type": "interview",
+  "difficulty": "beginner",
+  "description": "Should you build a separate Docker image per environment? Explain the right pattern.",
+  "collections": [
+    "devops-cicd",
+    "interview"
+  ],
+  "tags": [
+    "12-factor",
+    "configuration",
+    "devops"
+  ],
+  "estimatedMinutes": 15,
+  "points": 50,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "reproductionSteps": [
+    "docker build -t app:1.4.2 .",
+    "kubectl create configmap app --from-env-file=prod.env"
+  ],
+  "setupCommands": [
+    "# compare image digests across environments"
+  ],
+  "hints": [
+    "One artifact, many configs.",
+    "Compare digests.",
+    "Config outside the image."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Build once, promote the same immutable image (by digest) through environments. Inject environment-specific config via env vars/ConfigMaps/Secrets at deploy time."
+    ],
+    "inefficientApproaches": [
+      "Rebuild per environment with baked-in config."
+    ],
+    "rootCause": "Config belongs to the environment, not the artifact."
+  },
+  "solutionAnalysis": {
+    "optimized": "Build once, promote the same immutable image (by digest) through environments. Inject environment-specific config via env vars/ConfigMaps/Secrets at deploy time.",
+    "optimizedWhy": "Promoting one tested artifact removes a class of environment drift.",
+    "unoptimized": "Rebuild per environment with baked-in config.",
+    "unoptimizedWhy": "Per-environment builds ship untested artifacts."
+  },
+  "solutions": [
+    "Root cause: Config belongs to the environment, not the artifact.",
+    "Correct approach: Build once, promote the same immutable image (by digest) through environments. Inject environment-specific config via env vars/ConfigMaps/Secrets at deploy time."
+  ],
+  "fixCommands": [
+    "kubectl set image deploy/app app=registry/app@sha256:DIGEST"
+  ],
+  "verifyCommands": [
+    "kubectl get deploy app -o jsonpath='{..image}'   # same digest everywhere"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Build once, deploy many: the same immutable image (identified by digest) is promoted through dev, staging and prod; only configuration differs. Rebuilding per environment means you test a different artifact than you ship, invites drift and slows delivery.",
+    "Inject configuration at runtime: environment variables, ConfigMaps, Secrets (ideally from an external manager), feature flags, per-environment values files (Helm) or overlays (Kustomize). Keep config out of the image and out of code; keep secrets out of Git.",
+    "Verify by comparing image digests across environments; promotion should change pointers (tags/digests in GitOps), not rebuild. Sign images and use SBOMs, and test config validity at startup."
+  ],
+  "walkthrough": [
+    {
+      "title": "Build one image and record the digest",
+      "why": "The artifact identity.",
+      "commands": [
+        "docker build -t registry.example.com/app:1.4.2 .",
+        "docker push registry.example.com/app:1.4.2",
+        "docker inspect --format '{{index .RepoDigests 0}}' registry.example.com/app:1.4.2"
+      ],
+      "expect": "An immutable `sha256:` digest."
+    },
+    {
+      "title": "Run the same image with different config",
+      "why": "Environment variables per environment.",
+      "commands": [
+        "docker run --rm -e APP_ENV=dev -e DB_URL=postgres://dev-db/app registry.example.com/app@sha256:<digest>",
+        "docker run --rm -e APP_ENV=prod -e DB_URL=postgres://prod-db/app registry.example.com/app@sha256:<digest>"
+      ],
+      "expect": "Same artifact, different behavior from config only."
+    },
+    {
+      "title": "On Kubernetes use ConfigMaps and Secrets per environment",
+      "why": "Kustomize overlays or Helm values.",
+      "commands": [
+        "kubectl kustomize overlays/staging | grep -E 'image:|configMap'",
+        "kubectl kustomize overlays/prod | grep -E 'image:|configMap'"
+      ],
+      "expect": "Same image digest; different config objects."
+    },
+    {
+      "title": "Prove promotion does not rebuild",
+      "why": "Compare what runs in each environment.",
+      "commands": [
+        "kubectl --context staging get deploy app -o jsonpath='{.spec.template.spec.containers[0].image}{\"\\n\"}'",
+        "kubectl --context prod get deploy app -o jsonpath='{.spec.template.spec.containers[0].image}{\"\\n\"}'"
+      ],
+      "expect": "Identical digests."
+    },
+    {
+      "title": "Keep secrets out of images and Git",
+      "why": "Use a secret manager.",
+      "commands": [
+        "# External Secrets Operator / Vault / cloud secret manager syncs into Secrets at runtime",
+        "docker history --no-trunc registry.example.com/app:1.4.2 | grep -i -E 'password|secret' || echo clean"
+      ],
+      "expect": "No secrets in layers."
+    }
+  ],
+  "interviewAnswer": "No: build once and promote the same immutable image, identified by digest, through every environment, and inject configuration at runtime through environment variables, ConfigMaps, Secrets from a secret manager, feature flags and per-environment values or overlays. Rebuilding per environment means testing a different artifact from what ships and causes drift. I verify by comparing digests across environments, and keep secrets out of images and Git.",
+  "commonMistakes": [
+    "Per-environment Dockerfiles.",
+    "Baking secrets.",
+    "Mutable tags like latest."
+  ],
+  "followUps": [
+    "Digest pinning?",
+    "Feature flags?",
+    "Config validation at startup?"
+  ]
+}

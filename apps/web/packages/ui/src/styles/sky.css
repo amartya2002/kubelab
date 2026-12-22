@@ -1,0 +1,298 @@
+/*
+ * Sky look: the component and page layer.
+ *
+ * Pages fill the white work panel edge to edge. A page reads top to bottom as bars separated by single hairlines:
+ * a 48px topbar (small tracked eyebrow, inline subtitle, compact actions), a full-width stat strip, section bars,
+ * filter rows, then tables that run to the panel edges. Separators, not cards. Buttons are small and flat.
+ *
+ * Every rule is scoped to html[data-look="sky"], so Classic renders exactly as before. Components are not forked:
+ * they expose data-slot hooks, and this sheet lays them out. Colours come from tokens, so dark themes follow.
+ */
+
+html[data-look="sky"] {
+  --shadow-xs: 0 1px 2px rgb(15 23 42 / 0.04);
+  --shadow-md: 0 8px 24px -8px rgb(15 23 42 / 0.14), 0 2px 6px -2px rgb(15 23 42 / 0.06);
+  --shadow-lg: 0 24px 56px -12px rgb(15 23 42 / 0.26), 0 4px 12px -4px rgb(15 23 42 / 0.08);
+  --surface-shadow: none;
+  --focus-ring: 0 0 0 3px color-mix(in oklab, var(--brand) 20%, transparent);
+  --hair: color-mix(in oklab, var(--border) 65%, transparent);
+  --space: calc(1 + (var(--density) - 1) * 1.5);
+  --gutter: calc(1.25rem * var(--space));
+  --eyebrow: 500 10px/1.2 var(--font-family-sans, inherit);
+}
+html[data-look="sky"].dark { --shadow-md: 0 8px 24px -8px rgb(0 0 0 / 0.6); --shadow-lg: 0 28px 60px -12px rgb(0 0 0 / 0.7); }
+html[data-look="sky"] body { font-size: 13px; }
+
+/* The small tracked uppercase label Sky uses for every page and section name. */
+html[data-look="sky"] .label-caps,
+html[data-look="sky"] [data-slot="page-title"],
+html[data-look="sky"] [data-slot="panel"] > header h2,
+html[data-look="sky"] [data-slot="dt-head"],
+html[data-look="sky"] [data-slot="table-head"] { font: var(--eyebrow); letter-spacing: 0.14em; text-transform: uppercase; color: var(--faint); }
+
+/* ── Buttons: small, flat, solid sky primary ───────────────────────────────────────────────────────────── */
+html[data-look="sky"] [data-slot="button"] { border-radius: 0.375rem; font-size: 12.5px; font-weight: 500; box-shadow: none; transition: background-color var(--dur-fast), border-color var(--dur-fast), color var(--dur-fast); }
+html[data-look="sky"] [data-slot="button"]:active { transform: none; }
+html[data-look="sky"] [data-slot="button"]:focus-visible { box-shadow: var(--focus-ring); border-color: var(--brand); outline: none; }
+html[data-look="sky"] [data-slot="button"][data-variant="default"],
+html[data-look="sky"] [data-slot="button"][data-variant="brand"] { background: var(--brand); color: var(--brand-foreground); border-color: transparent; }
+html[data-look="sky"] [data-slot="button"][data-variant="default"]:hover,
+html[data-look="sky"] [data-slot="button"][data-variant="brand"]:hover { background: color-mix(in oklab, var(--brand) 86%, black); }
+html[data-look="sky"] [data-slot="button"][data-variant="outline"] { background: var(--background); border-color: var(--border); color: color-mix(in oklab, var(--foreground) 80%, var(--muted-foreground)); }
+html[data-look="sky"] [data-slot="button"][data-variant="outline"]:hover { border-color: var(--line-strong); color: var(--foreground); background: var(--background); }
+html[data-look="sky"] [data-slot="button"][data-variant="secondary"] { background: var(--muted); }
+html[data-look="sky"] [data-slot="button"][data-variant="ghost"] { color: var(--muted-foreground); }
+html[data-look="sky"] [data-slot="button"][data-variant="ghost"]:hover { background: var(--accent); color: var(--foreground); }
+
+/* ── Form controls: flat hairline fields, sky focus ────────────────────────────────────────────────────── */
+html[data-look="sky"] [data-slot="input"],
+html[data-look="sky"] [data-slot="textarea"],
+html[data-look="sky"] [data-slot="select-trigger"],
+html[data-look="sky"] [data-slot="number-input"],
+html[data-look="sky"] [data-slot="input-group"] { border-radius: 0.375rem; background: var(--background); border: 1px solid var(--input); box-shadow: none; transition: border-color var(--dur-fast), box-shadow var(--dur-fast); }
+html[data-look="sky"] [data-slot="input"]:hover,
+html[data-look="sky"] [data-slot="textarea"]:hover,
+html[data-look="sky"] [data-slot="select-trigger"]:hover,
+html[data-look="sky"] [data-slot="input-group"]:hover { border-color: var(--line-strong); }
+html[data-look="sky"] [data-slot="input"]:focus-visible,
+html[data-look="sky"] [data-slot="textarea"]:focus-visible,
+html[data-look="sky"] [data-slot="select-trigger"]:focus-visible,
+html[data-look="sky"] [data-slot="select-trigger"][data-popup-open],
+html[data-look="sky"] [data-slot="input-group"]:focus-within { border-color: var(--brand); box-shadow: var(--focus-ring); outline: none; }
+html[data-look="sky"] [data-slot="field-label"],
+html[data-look="sky"] [data-slot="label"] { font-size: 10.5px; font-weight: 500; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted-foreground); }
+html[data-look="sky"] [data-slot="field-description"] { font-size: 12px; color: var(--faint); }
+html[data-look="sky"] [data-slot="switch"][data-checked] { background: var(--brand); }
+html[data-look="sky"] [data-slot="checkbox"] { border-radius: 0.25rem; }
+html[data-look="sky"] [data-slot="checkbox"][data-checked], html[data-look="sky"] [data-slot="checkbox"][data-indeterminate] { background: var(--brand); border-color: var(--brand); color: var(--brand-foreground); }
+html[data-look="sky"] [data-slot="radio-group-item"][data-checked] { border-color: var(--brand); }
+html[data-look="sky"] [data-slot="progress-indicator"] { background: var(--brand); border-radius: 9999px; }
+html[data-look="sky"] [data-slot="progress-track"], html[data-look="sky"] [data-slot="progress"] { border-radius: 9999px; }
+
+/* ── Badges: status is tracked coloured text with a dot; tags are small outlined pills ─────────────────── */
+html[data-look="sky"] [data-slot="badge"] { height: 1.125rem; border-radius: 9999px; padding-inline: 0.4rem; font-size: 10.5px; font-weight: 500; background: var(--background); border-color: var(--border); color: var(--muted-foreground); }
+html[data-look="sky"] [data-slot="badge"][data-variant="success"] { color: var(--success); }
+html[data-look="sky"] [data-slot="badge"][data-variant="warning"] { color: var(--warning); }
+html[data-look="sky"] [data-slot="badge"][data-variant="info"], html[data-look="sky"] [data-slot="badge"][data-variant="default"] { color: var(--brand); }
+html[data-look="sky"] [data-slot="badge"][data-variant="destructive"] { color: var(--destructive); }
+html[data-look="sky"] [data-slot="badge"]:has(> .rounded-full:first-child) { background: transparent; border-color: transparent; padding-inline: 0; font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+
+/* Status chips coloured by a Space become the same tracked dot text; tags stay soft outlined pills. */
+html[data-look="sky"] [data-slot="status-chip"] { background: transparent !important; color: color-mix(in oklab, var(--chip) 78%, var(--foreground)) !important; padding-inline: 0; gap: 0.375rem; font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+html[data-look="sky"] [data-slot="status-chip"]::before { content: ""; width: 0.375rem; height: 0.375rem; border-radius: 9999px; background: var(--chip); flex-shrink: 0; }
+html[data-look="sky"] [data-slot="tag-chip"]:not([data-slot="status-chip"]) { height: 1.125rem; font-size: 10.5px; background: color-mix(in oklab, var(--chip) 14%, var(--background)) !important; color: color-mix(in oklab, var(--chip) 70%, var(--foreground)) !important; box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--chip) 30%, transparent); }
+
+/* ── Surfaces ──────────────────────────────────────────────────────────────────────────────────────────── */
+html[data-look="sky"] [data-slot="card"] { border-radius: 0.5rem; box-shadow: none; border: 1px solid var(--border); --tw-ring-shadow: 0 0 #0000; }
+html[data-look="sky"] [data-slot="panel"] { border-radius: 0; border: 0; box-shadow: none; background: var(--background); }
+html[data-look="sky"] [data-slot="panel"] > header { min-height: 2.25rem; padding: 0.375rem var(--gutter); background: transparent; border-bottom: 1px solid var(--hair); }
+html[data-look="sky"] [data-slot="panel"] > header p { font-size: 12px; }
+html[data-look="sky"] [data-slot="panel"] > div { padding-inline: var(--gutter); }
+html[data-look="sky"] [data-slot="panel"] > div:has(> ul, > [data-slot="empty-state"]) { padding-inline: 0; }
+html[data-look="sky"] [data-slot="panel"] li > button { padding-inline: var(--gutter); }
+
+/* Small stat tiles inside a section read as outlined cells, not grey blocks. */
+html[data-look="sky"] [data-slot="panel"] :is(.bg-sunken.rounded-md, .bg-sunken.rounded-lg) { background: transparent; border: 1px solid var(--border); border-radius: 0.375rem; }
+html[data-look="sky"] [data-slot="panel"] button.bg-sunken:hover { background: var(--sunken); }
+
+/* Setup checklist: a section bar with a slim progress line, then hairline rows. */
+html[data-look="sky"] [data-slot="checklist"] { border-radius: 0; border: 0; box-shadow: none; }
+html[data-look="sky"] [data-slot="checklist-head"] { background: transparent; padding: 0.5rem var(--gutter); border-bottom: 1px solid var(--hair); }
+html[data-look="sky"] [data-slot="checklist-head"] h3 { font: var(--eyebrow); letter-spacing: 0.14em; text-transform: uppercase; color: var(--faint); }
+html[data-look="sky"] [data-slot="checklist-head"] [data-slot="progress"] { height: 3px; margin-top: 0.5rem; }
+html[data-look="sky"] [data-slot="checklist-step"] { padding: 0.625rem var(--gutter); }
+html[data-look="sky"] [data-slot="checklist-step"] [data-slot="button"] { height: 1.75rem; font-size: 12px; }
+
+/* ── Page: edge to edge, bars and hairlines ────────────────────────────────────────────────────────────── */
+html[data-look="sky"] [data-slot="page"] { max-width: none; margin: 0; padding: 0; gap: 0; min-height: 100%; }
+html[data-look="sky"] [data-slot="page"] > * { padding: calc(1rem * var(--space)) var(--gutter); max-width: none; margin-top: 0; }
+html[data-look="sky"] [data-slot="page"] > p { padding-block: 0.75rem; font-size: 12.5px; }
+html[data-look="sky"] [data-slot="page"] > * + * { border-top: 1px solid var(--border); }
+
+/* Topbar: EYEBROW | subtitle ................................................ actions */
+html[data-look="sky"] [data-slot="page"] > [data-slot="page-header"] { position: sticky; top: 0; z-index: 10; min-height: 3rem; padding-block: 0.375rem; align-items: center; flex-wrap: nowrap; gap: 0.75rem; background: color-mix(in oklab, var(--background) 92%, transparent); backdrop-filter: blur(8px); }
+html[data-look="sky"] [data-slot="page-header-main"] { display: flex; align-items: center; gap: 0.75rem; min-width: 0; }
+html[data-look="sky"] [data-slot="page-breadcrumb"], html[data-look="sky"] [data-slot="page-eyebrow"] { display: none; }
+html[data-look="sky"] [data-slot="page-title-row"] { flex-shrink: 0; gap: 0.5rem; }
+html[data-look="sky"] [data-slot="page-description"] { margin: 0; padding-left: 0.75rem; border-left: 1px solid var(--border); font-size: 12.5px; line-height: 1rem; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: none; }
+html[data-look="sky"] [data-slot="page-actions"] { flex-wrap: nowrap; gap: 0.375rem; flex-shrink: 0; }
+html[data-look="sky"] [data-slot="page-actions"] [data-slot="button"] { height: 1.75rem; font-size: 12px; padding-inline: 0.625rem; gap: 0.375rem; }
+html[data-look="sky"] [data-slot="page-actions"] [data-slot="button"] svg { width: 0.8125rem; height: 0.8125rem; }
+@media (max-width: 767px) {
+  html[data-look="sky"] [data-slot="page"] > [data-slot="page-header"] { flex-wrap: wrap; }
+  html[data-look="sky"] [data-slot="page-description"] { display: none; }
+}
+
+/* Stat strip: full width, vertical rules, sentence-case label, big number, quiet caption. */
+html[data-look="sky"] [data-slot="page"] > [data-slot="metric-band"],
+html[data-look="sky"] [data-slot="metric-band"] { padding: 0; border-radius: 0; border-left: 0; border-right: 0; border-bottom: 0; box-shadow: none; background: var(--background); }
+html[data-look="sky"] [data-slot="metric"] { padding: calc(0.875rem * var(--space)) var(--gutter) calc(0.75rem * var(--space)); gap: 0.375rem; }
+html[data-look="sky"] .metric-label { font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
+html[data-look="sky"] .metric-label svg { display: none; }
+html[data-look="sky"] .metric-value { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
+html[data-look="sky"] [data-slot="metric"][data-zero] .metric-value { color: var(--line-strong); }
+html[data-look="sky"] .metric-hint { font-size: 11.5px; color: var(--faint); }
+html[data-look="sky"] .metric-spark { height: 1.25rem; margin-top: 0.125rem; }
+html[data-look="sky"] button[data-slot="metric"]:hover { background: var(--sunken); }
+
+/* A grid of panels becomes one ruled sheet: the 1px gaps are the hairlines. */
+html[data-look="sky"] [data-slot="page"] > .grid { padding: 0; gap: 1px; background: var(--border); }
+html[data-look="sky"] [data-slot="page"] > .grid > * { background: var(--background); border-radius: 0; border: 0; box-shadow: none; }
+
+/* Line tabs sit in their own bar with a sky underline. */
+html[data-look="sky"] [data-slot="page"] > :has([data-slot="tabs-list"][data-variant="line"]) { padding-block: 0; }
+html[data-look="sky"] [data-slot="tabs-list"][data-variant="line"] { gap: 0.25rem; height: 2.5rem !important; }
+html[data-look="sky"] [data-slot="tabs-list"][data-variant="line"] [data-slot="tabs-trigger"] { font-size: 12.5px; padding-inline: 0.5rem; color: var(--muted-foreground); }
+html[data-look="sky"] [data-slot="tabs-list"][data-variant="line"] [data-slot="tabs-trigger"][data-active] { color: var(--foreground); }
+html[data-look="sky"] [data-slot="tabs-list"][data-variant="line"] [data-slot="tabs-trigger"]::after { background: var(--brand); height: 2px; bottom: -1px; }
+html[data-look="sky"] [data-slot="tabs-list"][data-variant="default"] { background: var(--muted); border-radius: 0.375rem; height: 1.75rem; padding: 2px; }
+html[data-look="sky"] [data-slot="tabs-list"][data-variant="default"] [data-slot="tabs-trigger"] { font-size: 12px; border-radius: 0.25rem; }
+html[data-look="sky"] [data-slot="tabs-list"][data-variant="default"] [data-slot="tabs-trigger"][data-active] { background: var(--background); box-shadow: 0 1px 2px rgb(15 23 42 / 0.08); }
+
+/* Filter row above a table. */
+html[data-look="sky"] [data-slot="page"] > [data-slot="table-toolbar"] { padding-block: 0.5rem; }
+html[data-look="sky"] [data-slot="table-toolbar"] [data-slot="select-trigger"],
+html[data-look="sky"] [data-slot="table-toolbar"] [data-slot="button"] { height: 1.75rem; font-size: 12px; }
+
+/* ── Tables: edge to edge, tracked header, 44px rows, soft hairlines ───────────────────────────────────── */
+html[data-look="sky"] [data-slot="page"] > :has([data-slot="data-table"]),
+html[data-look="sky"] [data-slot="page"] > [data-slot="data-table"] { padding: 0; }
+html[data-look="sky"] [data-slot="data-table"] { border: 0; border-radius: 0; background: var(--background); }
+html[data-look="sky"] [data-slot="data-table"] thead { background: var(--background); }
+html[data-look="sky"] [data-slot="data-table"] thead th { height: 2.25rem; border-bottom: 1px solid var(--border); }
+html[data-look="sky"] [data-slot="dt-head"] button { font: inherit; letter-spacing: inherit; text-transform: inherit; }
+html[data-look="sky"] [data-slot="data-table"] :is(th, td):first-child { padding-left: var(--gutter); }
+html[data-look="sky"] [data-slot="data-table"] :is(th, td):last-child { padding-right: var(--gutter); }
+html[data-look="sky"] [data-slot="dt-cell"], html[data-look="sky"] [data-slot="data-table"] tbody td { height: calc(2.75rem * var(--density)); border-bottom: 1px solid var(--hair); font-size: 13px; }
+html[data-look="sky"] [data-slot="dt-row"]:last-child td { border-bottom: 1px solid var(--hair); }
+html[data-look="sky"] [data-slot="dt-row"]:hover { background: var(--sunken); }
+html[data-look="sky"] [data-slot="dt-row"][data-state="selected"] { background: color-mix(in oklab, var(--brand) 6%, transparent); }
+html[data-look="sky"] [data-slot="table-head"] { height: 2.25rem; }
+html[data-look="sky"] [data-slot="table-row"]:hover { background: var(--sunken); }
+html[data-look="sky"] [data-slot="table-cell"] { padding-block: 0.7rem; }
+html[data-look="sky"] [data-slot="bulk-bar"] { border-radius: 0.5rem; background: var(--foreground); }
+
+/* ── Roadmap: hairline-ruled columns on a soft ground, white cards ─────────────────────────────────────── */
+html[data-look="sky"] [data-slot="page"] > [data-slot="roadmap"] { flex: 1; align-items: stretch; }
+html[data-look="sky"] [data-slot="roadmap"] > [data-slot="roadmap-col"] { background: var(--sunken); min-height: 24rem; }
+html[data-look="sky"] [data-slot="roadmap-col-head"] { margin: 0; padding: 0.625rem var(--gutter) 0.5rem; border-bottom: 1px solid var(--hair); background: var(--background); }
+html[data-look="sky"] [data-slot="roadmap-col-head"] h3 { font: var(--eyebrow); letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted-foreground); }
+html[data-look="sky"] [data-slot="roadmap-col-head"] h3 span:last-child { font-family: var(--font-mono); letter-spacing: 0; }
+html[data-look="sky"] [data-slot="roadmap-col-head"] p { font-size: 11.5px; }
+html[data-look="sky"] [data-slot="roadmap-col"] > ul { padding: 0.75rem; gap: 0.5rem; }
+html[data-look="sky"] [data-slot="roadmap-card"] { border: 1px solid var(--border); border-radius: 0.5rem; background: var(--background); box-shadow: var(--shadow-xs); transition: border-color var(--dur-fast), box-shadow var(--dur-fast); }
+html[data-look="sky"] [data-slot="roadmap-card"]:hover { background: var(--background); border-color: var(--line-strong); box-shadow: var(--shadow-md); }
+
+/* ── Changelog: entries as full-width rows ─────────────────────────────────────────────────────────────── */
+html[data-look="sky"] [data-slot="page"] > [data-slot="entry-list"] { padding: 0; gap: 0; }
+html[data-look="sky"] [data-slot="entry"] { border: 0; border-radius: 0; border-bottom: 1px solid var(--hair); padding: 1rem var(--gutter); background: var(--background); }
+html[data-look="sky"] [data-slot="entry"]:hover { background: var(--sunken); }
+html[data-look="sky"] [data-slot="entry"] h2 { font-size: 13.5px; }
+
+/* Toolbars that carried their own spacing in Classic. */
+html[data-look="sky"] [data-slot="page"] > [data-slot="table-toolbar"] { margin: 0; }
+html[data-look="sky"] [data-slot="page"] > [data-slot="table-toolbar"] > * { margin: 0; }
+
+/* Plain forms and bordered sections on a page become full-width bands; their content keeps a readable width. */
+html[data-look="sky"] [data-slot="page"] > :is(form, section):not([data-slot], :has([data-slot="tabs-list"], [data-slot="data-table"], [data-slot="table-toolbar"])) { max-width: none; border-radius: 0; border-width: 0; padding: 1.25rem 1.75rem; background: transparent; }
+html[data-look="sky"] [data-slot="page"] > :is(form, section):not([data-slot], :has([data-slot="tabs-list"], [data-slot="data-table"], [data-slot="table-toolbar"])) + *,
+html[data-look="sky"] [data-slot="page"] > * + :is(form, section):not([data-slot], :has([data-slot="tabs-list"], [data-slot="data-table"], [data-slot="table-toolbar"])) { border-top: 1px solid var(--border); }
+html[data-look="sky"] [data-slot="page"] > :is(form, section):not([data-slot], :has([data-slot="tabs-list"], [data-slot="data-table"], [data-slot="table-toolbar"])) > * { max-width: 40rem; }
+
+/* ── Settings: full-width sections divided by hairlines ────────────────────────────────────────────────── */
+html[data-look="sky"] [data-slot="page"] > :has(> [data-slot="settings-section"]), html[data-look="sky"] [data-slot="page"] > :has(> [data-slot="danger-zone"]) { padding: 0; gap: 0; }
+html[data-look="sky"] [data-slot="settings-section"], html[data-look="sky"] [data-slot="danger-zone"] { padding: 1.25rem 1.75rem; gap: 0.75rem; }
+html[data-look="sky"] [data-slot="settings-section"] + *, html[data-look="sky"] * + [data-slot="settings-section"], html[data-look="sky"] * + [data-slot="danger-zone"] { border-top: 1px solid var(--border); }
+html[data-look="sky"] [data-slot="settings-section-head"] h2 { font-size: 13px; font-weight: 600; }
+html[data-look="sky"] [data-slot="settings-section-body"] { border-radius: 0.375rem; }
+html[data-look="sky"] [data-slot="settings-row"] { padding: 0.75rem 1rem; }
+html[data-look="sky"] [data-slot="settings-nav"] button { font-size: 12.5px; }
+html[data-look="sky"] [data-slot="settings-nav"] button[aria-current="page"] { border-color: var(--brand); }
+
+/* Loading skeletons take the same edge-to-edge frame as the page they stand in for. */
+html[data-look="sky"] [data-slot="skeleton-head"] { display: flex; align-items: center; gap: 0.75rem; min-height: 3rem; padding-block: 0; }
+html[data-look="sky"] [data-slot="skeleton-head"] > * { margin: 0 !important; height: 0.625rem; }
+html[data-look="sky"] [data-slot="page"] > :has(> [data-slot="skeleton-rows"]), html[data-look="sky"] [data-slot="page"] > [data-slot="skeleton-rows"] { padding: 0; }
+html[data-look="sky"] [data-slot="skeleton-rows"] { border: 0; border-radius: 0; }
+html[data-look="sky"] [data-slot="skeleton-rows"] > * { padding-inline: var(--gutter); border-color: var(--hair); }
+
+/* ── Empty states and overlays ─────────────────────────────────────────────────────────────────────────── */
+html[data-look="sky"] [data-slot="empty-state"] { padding-block: 3.5rem; }
+html[data-look="sky"] [data-slot="empty-state"] h3 { font-size: 13px; }
+html[data-look="sky"] [data-slot="empty-state"] > div:first-child { border-radius: 9999px; background: var(--sunken); }
+html[data-look="sky"] [data-slot="dialog-content"], html[data-look="sky"] [data-slot="sheet-content"] { box-shadow: var(--dialog-shadow); border: 1px solid var(--border); }
+html[data-look="sky"] [data-slot="dialog-content"] { border-radius: 0.75rem; }
+html[data-look="sky"] [data-slot="dialog-overlay"], html[data-look="sky"] [data-slot="sheet-overlay"] { backdrop-filter: blur(2px); background: rgb(15 23 42 / 0.32); }
+html[data-look="sky"] :is([data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="select-content"], [data-slot="dropdown-menu-sub-content"]) { border-radius: 0.5rem; box-shadow: var(--menu-shadow); border: 1px solid var(--border); }
+html[data-look="sky"] :is([data-slot="dropdown-menu-item"], [data-slot="select-item"], [data-slot="command-item"]) { border-radius: 0.3125rem; }
+html[data-look="sky"] [data-slot="tooltip-content"] { border-radius: 0.375rem; }
+html[data-look="sky"] [data-slot="kbd"] { border-radius: 0.25rem; font-size: 10px; }
+html[data-look="sky"] [data-slot="avatar"] { box-shadow: 0 0 0 1px var(--border); }
+
+/* ── Navigation ────────────────────────────────────────────────────────────────────────────────────────── */
+html[data-look="sky"] .sb-item { border-radius: 0.375rem; height: calc(1.75rem * var(--density)); font-size: 13px; color: color-mix(in oklab, var(--foreground) 78%, var(--muted-foreground)); transition: background-color var(--dur-fast), color var(--dur-fast); }
+html[data-look="sky"] .sb-item svg { color: var(--muted-foreground); }
+html[data-look="sky"] .sb-item:hover { background: color-mix(in oklab, var(--foreground) 5%, transparent); color: var(--foreground); }
+html[data-look="sky"] .sb-item[data-status="active"] { background: color-mix(in oklab, var(--foreground) 7%, transparent); color: var(--foreground); font-weight: 500; box-shadow: none; }
+html[data-look="sky"] .sb-item[data-status="active"] svg { color: var(--foreground); }
+html[data-look="sky"] .sb-aside .label-caps { padding-top: 1rem; }
+html[data-look="sky"] .shell-header [aria-label="Search and commands"] { border-radius: 0.375rem; border: 0; background: transparent; width: auto; gap: 0.5rem; }
+html[data-look="sky"] .shell-header [aria-label="Search and commands"]:hover { background: color-mix(in oklab, var(--foreground) 5%, transparent); }
+
+/* ── Motion ────────────────────────────────────────────────────────────────────────────────────────────── */
+html[data-look="sky"] .shell-panel > * { animation: sky-fade var(--dur-base) var(--ease-out) both; }
+@keyframes sky-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes sky-rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { html[data-look="sky"] .shell-panel > * { animation: none; } }
+html[data-motion="reduce"][data-look="sky"] .shell-panel > * { animation: none; }
+
+/* ── Auth: a floating card on the frame tint, a sky pane beside the form ───────────────────────────────── */
+html[data-look="sky"]:has(.auth-root), html[data-look="sky"]:has(.auth-root) body { background: var(--chrome); }
+html[data-look="sky"]:has(.auth-root) #root { display: grid; place-items: center; min-height: 100dvh; padding: 2rem 1rem; }
+html[data-look="sky"] .auth-root { width: min(1000px, 100%); min-height: min(600px, calc(100dvh - 4rem)); border-radius: 1rem; overflow: hidden; border: 1px solid var(--border); box-shadow: var(--shadow-lg); animation: sky-rise var(--dur-base) var(--ease-out) both; }
+html[data-look="sky"] .auth-aside {
+  justify-content: flex-end; gap: 1.5rem; color: #fff;
+  background:
+    radial-gradient(circle at 78% 6%, rgb(253 230 138 / 0.34), transparent 34%),
+    radial-gradient(420px 150px at 12% 14%, rgb(255 255 255 / 0.5), transparent 70%),
+    radial-gradient(360px 130px at 92% 62%, rgb(255 255 255 / 0.28), transparent 70%),
+    radial-gradient(ellipse 140% 130% at 60% 18%, #7dd3fc 0%, #38bdf8 20%, #0ea5e9 40%, #0284c7 62%, #075985 84%, #0c4a6e 100%);
+}
+html[data-look="sky"] .auth-glow, html[data-look="sky"] .auth-points { display: none; }
+html[data-look="sky"] .auth-copy h2 { font-size: 1.375rem; }
+html[data-look="sky"] .auth-root main [data-slot="button"] { height: 2.25rem; font-size: 13px; }
+html[data-look="sky"] .auth-root main [data-slot="input"] { height: 2.25rem; }
+html[data-look="sky"] .auth-card { width: min(300px, 100%); margin-inline: auto; margin-bottom: auto; margin-top: 4.5rem; padding: 0.85rem 1rem 0.7rem; border-radius: 0.75rem; background: rgb(255 255 255 / 0.96); box-shadow: 0 18px 40px -12px rgb(7 40 77 / 0.5); animation: sky-float 6s ease-in-out infinite alternate; }
+@keyframes sky-float { from { transform: translateY(0); } to { transform: translateY(-6px); } }
+@media (prefers-reduced-motion: reduce) { html[data-look="sky"] .auth-card { animation: none; } }
+
+/* Settings column inside the panel (pages/admin/layout.tsx), and the settings page next to it. */
+html[data-look="sky"] .settings-col { background: color-mix(in oklab, var(--sunken) 50%, var(--background)); }
+html[data-look="sky"] .settings-col .label-caps { padding-top: 0.25rem; }
+html[data-look="sky"] .settings-col .sb-item[data-status="active"] { background: color-mix(in oklab, var(--brand) 9%, var(--background)); color: var(--foreground); }
+html[data-look="sky"] .settings-col .sb-item[data-status="active"] svg { color: var(--brand); }
+
+/* ── Dialogs: titled header bar, roomy body, tinted footer bar with actions on the right ────────────────── */
+html[data-look="sky"] [data-slot="dialog-content"] { --tw-ring-shadow: 0 0 #0000; }
+html[data-look="sky"] [data-slot="dialog-header"] { margin: -1.25rem -1.25rem 0; padding: 1rem 3rem 0.875rem 1.25rem; border-bottom: 1px solid var(--border); gap: 0.25rem; }
+html[data-look="sky"] [data-slot="dialog-title"] { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+html[data-look="sky"] [data-slot="dialog-description"] { font-size: 12.5px; color: var(--muted-foreground); }
+html[data-look="sky"] [data-slot="dialog-footer"] { background: var(--sunken); border-top: 1px solid var(--border); border-radius: 0 0 0.75rem 0.75rem; }
+html[data-look="sky"] [data-slot="dialog-footer"] [data-slot="button"] { height: 2rem; }
+html[data-look="sky"] [data-slot="dialog-close"][class*="absolute"] { top: 0.75rem; right: 0.75rem; }
+html[data-look="sky"] [data-slot="sheet-header"] { border-bottom: 1px solid var(--border); }
+html[data-look="sky"] [data-slot="sheet-title"] { font-size: 14px; font-weight: 600; }
+
+/* ── Menus: 30px rows, tracked group labels, quiet separators ──────────────────────────────────────────── */
+html[data-look="sky"] :is([data-slot="dropdown-menu-content"], [data-slot="select-content"], [data-slot="popover-content"]) { }
+html[data-look="sky"] :is([data-slot="dropdown-menu-item"], [data-slot="select-item"]) { }
+html[data-look="sky"] :is([data-slot="dropdown-menu-item"], [data-slot="select-item"], [data-slot="command-item"]):is([data-highlighted], [data-selected="true"]) { background: var(--sunken); color: var(--foreground); }
+html[data-look="sky"] :is([data-slot="dropdown-menu-label"], [data-slot="select-label"]) { font: var(--eyebrow); letter-spacing: 0.14em; text-transform: uppercase; color: var(--faint); }
+html[data-look="sky"] :is([data-slot="dropdown-menu-separator"], [data-slot="select-separator"]) { background: var(--hair); }
+html[data-look="sky"] [data-slot="command"] { border-radius: 0.75rem; }
+html[data-look="sky"] [data-slot="command-input-wrapper"] { border-bottom: 1px solid var(--border); height: 2.75rem; }
+html[data-look="sky"] [data-slot="command-group"] [cmdk-group-heading] { font: var(--eyebrow); letter-spacing: 0.14em; text-transform: uppercase; color: var(--faint); }
+html[data-look="sky"] [data-slot="command"] :is([data-slot="input-group"], [data-slot="input"], input) { border: 0; box-shadow: none; background: transparent; }
+
+/* A panel placed directly on a page sits inside the gutters, not as a padded full-bleed row. */
+html[data-look="sky"] [data-slot="page"] > [data-slot="panel"] { margin: calc(0.75rem * var(--space)) var(--gutter) 0; padding: 0; border-top: 1px solid var(--border); }

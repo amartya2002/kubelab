@@ -1,0 +1,155 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "k8s-service-types-interview",
+  "version": "1.0.0",
+  "title": "ClusterIP vs NodePort vs LoadBalancer vs Ingress",
+  "type": "interview",
+  "difficulty": "beginner",
+  "description": "Explain the Service types and when you would use an Ingress or Gateway API instead.",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview"
+  ],
+  "tags": [
+    "kubernetes",
+    "networking",
+    "services"
+  ],
+  "estimatedMinutes": 15,
+  "points": 50,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab && kubectl config set-context --current --namespace kl-lab",
+    "kubectl create deployment web --image=nginx:1.27-alpine",
+    "kubectl expose deploy web --port=80 --type=NodePort",
+    "kubectl get svc web"
+  ],
+  "setupCommands": [
+    "kubectl get svc web -o yaml"
+  ],
+  "hints": [
+    "Types build on each other.",
+    "Ingress is L7.",
+    "Check each layer."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "ClusterIP: internal virtual IP. NodePort: opens a port (30000-32767) on every node, builds on ClusterIP. LoadBalancer: provisions a cloud LB, builds on NodePort. Ingress/Gateway: L7 routing (host/path, TLS) for many services behind one LB."
+    ],
+    "inefficientApproaches": [
+      "One LoadBalancer Service per microservice for HTTP."
+    ],
+    "rootCause": "Different exposure levels solve different access needs."
+  },
+  "solutionAnalysis": {
+    "optimized": "ClusterIP: internal virtual IP. NodePort: opens a port (30000-32767) on every node, builds on ClusterIP. LoadBalancer: provisions a cloud LB, builds on NodePort. Ingress/Gateway: L7 routing (host/path, TLS) for many services behind one LB.",
+    "optimizedWhy": "Choosing the narrowest exposure keeps cost and attack surface low.",
+    "unoptimized": "One LoadBalancer Service per microservice for HTTP.",
+    "unoptimizedWhy": "Defaulting to LoadBalancer for everything multiplies cost and exposure."
+  },
+  "solutions": [
+    "Root cause: Different exposure levels solve different access needs.",
+    "Correct approach: ClusterIP: internal virtual IP. NodePort: opens a port (30000-32767) on every node, builds on ClusterIP. LoadBalancer: provisions a cloud LB, builds on NodePort. Ingress/Gateway: L7 routing (host/path, TLS) for many services behind one LB."
+  ],
+  "verifyCommands": [
+    "kubectl get svc"
+  ],
+  "certificationDomains": {
+    "cka": "Services & Networking",
+    "ckad": "Services and Networking"
+  },
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "ClusterIP gives an in-cluster virtual IP; NodePort opens a port on every node and forwards to the Service; LoadBalancer asks the provider for an external load balancer (built on NodePort); ExternalName returns a CNAME; headless (`clusterIP: None`) returns Pod IPs for direct addressing.",
+    "An Ingress (or the newer Gateway API) is an L7 layer: many hostnames and paths share one load balancer and controller, with TLS termination, rewrites and routing rules. Use LoadBalancer Services for L4 TCP/UDP and dedicated endpoints; use Ingress/Gateway for HTTP(S) fan-out to avoid one cloud LB per app. Gateway API separates roles (GatewayClass, Gateway, HTTPRoute) and supports richer routing, traffic splitting and cross-namespace delegation.",
+    "Health and routing are layered: LB health checks, Service ports and endpoints, readiness and the app listener; debug each layer separately."
+  ],
+  "walkthrough": [
+    {
+      "title": "Expose a Deployment as each type",
+      "why": "Same backend, different exposure.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine --replicas=2",
+        "kubectl -n kl-lab expose deployment web --name=web-cip --port=80",
+        "kubectl -n kl-lab expose deployment web --name=web-np --port=80 --type=NodePort",
+        "kubectl -n kl-lab expose deployment web --name=web-lb --port=80 --type=LoadBalancer",
+        "kubectl -n kl-lab get svc"
+      ],
+      "expect": "ClusterIP only; NodePort 3xxxx; LoadBalancer with EXTERNAL-IP pending on kind."
+    },
+    {
+      "title": "Reach ClusterIP and NodePort from a client Pod",
+      "why": "ClusterIP in-cluster; NodePort via node IP.",
+      "commands": [
+        "kubectl -n kl-lab run client --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/client --timeout=60s",
+        "kubectl -n kl-lab exec client -- wget -qO- -T 3 http://web-cip | head -2",
+        "NP=$(kubectl -n kl-lab get svc web-np -o jsonpath='{.spec.ports[0].nodePort}'); NIP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[0].address}'); kubectl -n kl-lab exec client -- wget -qO- -T 3 http://$NIP:$NP | head -2"
+      ],
+      "expect": "Both return the nginx page."
+    },
+    {
+      "title": "Inspect the LoadBalancer status",
+      "why": "Without a provider it stays Pending.",
+      "commands": [
+        "kubectl -n kl-lab get svc web-lb -o jsonpath='{.status.loadBalancer}{\"\\n\"}'",
+        "kubectl -n kl-lab describe svc web-lb | tail -5"
+      ],
+      "expect": "Empty status; no provisioning events."
+    },
+    {
+      "title": "Create an ExternalName and a headless Service",
+      "why": "Different resolution behavior.",
+      "commands": [
+        "kubectl -n kl-lab create service externalname ext --external-name=example.com",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Service\nmetadata: {name: web-headless}\nspec:\n  clusterIP: None\n  selector: {app: web}\n  ports: [{port: 80}]\nEOF",
+        "kubectl -n kl-lab exec client -- nslookup ext | tail -3",
+        "kubectl -n kl-lab exec client -- nslookup web-headless | tail -4"
+      ],
+      "expect": "CNAME for ext; Pod IPs for the headless service."
+    },
+    {
+      "title": "Where Ingress/Gateway fits",
+      "why": "L7 fan-out through one entry point.",
+      "commands": [
+        "kubectl get ingressclass 2>&1 | head -3",
+        "kubectl get gatewayclass 2>&1 | head -3"
+      ],
+      "expect": "Classes are present if a controller is installed."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove the lab.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "ClusterIP is the in-cluster virtual IP, NodePort exposes a port on every node, LoadBalancer requests an external load balancer, ExternalName returns a CNAME and headless Services return Pod IPs. For HTTP(S) with many hosts and paths I put an Ingress or Gateway API in front of ClusterIP Services to share one load balancer and handle TLS and routing, reserving LoadBalancer Services for dedicated L4 endpoints. I debug layer by layer: load balancer, Service ports and endpoints, readiness, then the app listener.",
+  "commonMistakes": [
+    "One LoadBalancer per HTTP app.",
+    "Exposing NodePorts publicly.",
+    "Assuming an address means healthy backends."
+  ],
+  "followUps": [
+    "Gateway API roles?",
+    "externalTrafficPolicy?",
+    "Internal load balancers?"
+  ]
+}

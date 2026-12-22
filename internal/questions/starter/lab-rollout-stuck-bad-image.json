@@ -1,0 +1,176 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-rollout-stuck-bad-image",
+  "version": "1.1.0",
+  "title": "Rolling update stuck: new ReplicaSet cannot start, old Pods keep serving",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A bad image tag was rolled out. Because of maxUnavailable the old Pods are still serving, but the rollout never finishes. Recover with rollout undo.",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "deployments",
+    "kubernetes",
+    "rollout"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\",\"labels\":{\"app\":\"web\"}},\"spec\":{\"replicas\":2,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"containerPort\":80}]}],\"terminationGracePeriodSeconds\":1}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "kubectl rollout status hangs: Waiting for deployment rollout to finish.",
+    "READY 2/2 but UP-TO-DATE shows 1.",
+    "New Pod in ImagePullBackOff."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "`kubectl rollout status deployment/web --timeout=90s`",
+    "`kubectl set image deployment/web web=nginx:1.99.99-bad`",
+    "Wait ~5s, then confirm the broken state: `kubectl rollout status deployment/web --timeout=10s`"
+  ],
+  "setupCommands": [
+    "kubectl rollout status deployment/web --timeout=10s",
+    "kubectl get rs -l app=web",
+    "kubectl get pods -l app=web",
+    "kubectl rollout history deployment/web",
+    "kubectl rollout undo deployment/web",
+    "kubectl rollout status deployment/web",
+    "kubectl get deploy web"
+  ],
+  "walkthrough": [
+    {
+      "title": "Check rollout status",
+      "why": "Deployments keep old replicas until new ones are Ready.",
+      "commands": [
+        "kubectl rollout status deployment/web --timeout=10s"
+      ],
+      "expect": "Waiting for deployment \"web\" rollout to finish: 1 out of 2 new replicas have been updated..."
+    },
+    {
+      "title": "Inspect ReplicaSets",
+      "why": "Two ReplicaSets: the old one still holds healthy Pods.",
+      "commands": [
+        "kubectl get rs -l app=web",
+        "kubectl get pods -l app=web"
+      ],
+      "expect": "A new RS with ImagePullBackOff Pod."
+    },
+    {
+      "title": "Look at history",
+      "why": "Revisions record what changed.",
+      "commands": [
+        "kubectl rollout history deployment/web"
+      ],
+      "expect": "Revision 1 and 2."
+    },
+    {
+      "title": "Roll back",
+      "why": "Fastest mitigation during an incident; fix the image tag in git afterwards.",
+      "commands": [
+        "kubectl rollout undo deployment/web"
+      ],
+      "expect": "deployment.apps/web rolled back"
+    },
+    {
+      "title": "Verify",
+      "why": "All replicas updated and available.",
+      "commands": [
+        "kubectl rollout status deployment/web",
+        "kubectl get deploy web"
+      ],
+      "expect": "successfully rolled out; READY 2/2"
+    }
+  ],
+  "hints": [
+    "kubectl rollout history shows revisions.",
+    "undo keeps history intact."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Mitigate first with rollout undo, then fix the tag and redeploy."
+    ],
+    "inefficientApproaches": [
+      "Delete the Deployment and recreate it.",
+      "Set maxUnavailable to 100%."
+    ],
+    "rootCause": "The new template uses a non-existent image, so the new ReplicaSet's Pod can never become Ready; the Deployment controller stops scaling down the old ReplicaSet to preserve availability."
+  },
+  "solutionAnalysis": {
+    "optimized": "Mitigate first with rollout undo, then fix the tag and redeploy.",
+    "optimizedWhy": "Rollback restores the last known good template in seconds; the strategy already kept users safe.",
+    "unoptimized": "Delete the Deployment and recreate it.\nSet maxUnavailable to 100%.",
+    "unoptimizedWhy": "Deleting causes downtime; allowing full unavailability would have taken the service down for a bad image."
+  },
+  "solutions": [
+    "Root cause: The new template uses a non-existent image, so the new ReplicaSet's Pod can never become Ready; the Deployment controller stops scaling down the old ReplicaSet to preserve availability.",
+    "Correct approach: Mitigate first with rollout undo, then fix the tag and redeploy."
+  ],
+  "fixCommands": [
+    "kubectl rollout undo deployment/web"
+  ],
+  "verifyCommands": [
+    "kubectl rollout status deployment/web",
+    "kubectl get deploy web"
+  ],
+  "interviewAnswer": "The default RollingUpdate keeps old Pods until new ones are Ready, so a bad image stalls the rollout without an outage. I mitigate with kubectl rollout undo, then fix forward through CI.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl rollout status deployment/web --timeout=90s   # expect: successfully rolled out"
+  ],
+  "brokenStateVerification": [
+    "kubectl rollout status deployment/web --timeout=10s   # expect: Waiting"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl rollout status deployment/web --timeout=90s"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 5,
+    "broken": {
+      "command": "kubectl rollout status deployment/web --timeout=10s",
+      "contains": "Waiting"
+    },
+    "fixed": {
+      "command": "kubectl rollout status deployment/web --timeout=90s",
+      "contains": "successfully rolled out"
+    }
+  },
+  "contentStatus": "live-verified",
+  "labPrepare": [
+    "kubectl rollout status deployment/web --timeout=90s",
+    "kubectl set image deployment/web web=nginx:1.99.99-bad"
+  ],
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Deployment"
+  }
+}

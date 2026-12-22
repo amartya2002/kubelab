@@ -1,0 +1,170 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-configmap-subpath-stale",
+  "version": "1.0.0",
+  "title": "Mounted ConfigMap subPath does not reflect an update",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A running Pod mounts a ConfigMap key through subPath and does not observe a later ConfigMap update. Roll out the workload to consume the new value.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "configmap",
+    "storage"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure from the included Kubernetes manifests.",
+    "Use API status and kubectl output to identify the stale subPath mount.",
+    "Apply a scoped repair and verify the healthy state."
+  ],
+  "prerequisites": [
+    "A disposable cluster with kubectl access and permission to create namespace-scoped workloads."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\",\"metadata\":{\"name\":\"web-settings\"},\"data\":{\"mode\":\"old\"}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"volumeMounts\":[{\"name\":\"settings\",\"mountPath\":\"/etc/web/mode\",\"subPath\":\"mode\",\"readOnly\":true}]}],\"volumes\":[{\"name\":\"settings\",\"configMap\":{\"name\":\"web-settings\"}}]}}}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl get configmap web-settings -n kl-question-lab -o yaml",
+    "kubectl exec -n kl-question-lab deploy/web -- cat /etc/web/mode"
+  ],
+  "expectedSymptoms": [
+    "ConfigMap contains a new value while the running Pod continues to read the old mounted file."
+  ],
+  "reproductionSteps": [
+    "Create an isolated namespace: `kubectl create namespace kl-question-lab`",
+    "Download this question’s setup YAML and apply it: `kubectl apply --namespace kl-question-lab --filename trouble-configmap-subpath-stale.yaml`",
+    "Update the ConfigMap value, then inspect the running Pod file using the commands below.",
+    "Roll out the Deployment and confirm the replacement Pod reads the updated value.",
+    "Clean up: `kubectl delete namespace kl-question-lab`"
+  ],
+  "hints": [
+    "Look for `subPath` in the volumeMounts.",
+    "Whole-volume mounts refresh; subPath mounts do not.",
+    "A rollout always works."
+  ],
+  "solutions": [
+    "Update the ConfigMap, then trigger a controlled rollout (or use a checksum annotation pattern); verify the replacement Pod sees the new value. ConfigMap subPath mounts do not receive projected updates.",
+    "Root cause: Kubernetes does not propagate projected ConfigMap updates into an existing subPath mount."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Update the ConfigMap, then trigger a controlled rollout (or use a checksum annotation pattern); verify the replacement Pod sees the new value. ConfigMap subPath mounts do not receive projected updates.",
+    "optimizedWhy": "Identifying the subPath limitation and rolling out gives a deterministic update.",
+    "unoptimized": "Wait indefinitely for the mounted file to update, or delete the ConfigMap while Pods still reference it.",
+    "unoptimizedWhy": "Waiting or recreating the ConfigMap leaves the bind-mounted file stale."
+  },
+  "healthyStateChecks": [
+    "The replacement Pod reads the updated ConfigMap value.",
+    "The Deployment has an Available replica."
+  ],
+  "brokenStateVerification": [
+    "The running Pod continues reading the original value after the ConfigMap changes."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get configmap web-settings -n kl-question-lab -o yaml",
+      "kubectl exec -n kl-question-lab deploy/web -- cat /etc/web/mode"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the disposable namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Environment, Configuration and Security"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A ConfigMap mounted as a whole volume is refreshed by the kubelet through an atomic symlink swap, typically within about a minute. A mount using `subPath` bind-mounts one file directly, bypassing the symlink mechanism, so that file is never updated while the container runs.",
+    "The fix is either a rollout (new container gets the new file) or mounting the whole ConfigMap directory (no subPath) and having the app read the file path through it, accepting the refresh delay and requiring the app to re-read the file.",
+    "Verify by reading the file in the container and comparing against the ConfigMap. Remember the ConfigMap is not at fault; the mount type is."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "The same ConfigMap is mounted twice: with subPath and as a directory.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create configmap web-settings --from-literal=mode=blue",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  replicas: 1\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      volumes: [{name: cfg, configMap: {name: web-settings}}]\n      containers:\n      - name: c\n        image: busybox:1.36\n        command: [sleep, '3600']\n        volumeMounts:\n        - {name: cfg, mountPath: /etc/web/mode, subPath: mode}\n        - {name: cfg, mountPath: /etc/web-dir}\nEOF",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab patch configmap web-settings -p '{\"data\":{\"mode\":\"green\"}}'"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 75",
+        "kubectl -n kl-lab exec deploy/web -- cat /etc/web/mode",
+        "kubectl -n kl-lab exec deploy/web -- cat /etc/web-dir/mode"
+      ],
+      "expect": "subPath file still `blue`; the directory mount shows `green`."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get deploy web -o jsonpath='{.spec.template.spec.containers[0].volumeMounts}{\"\\n\"}'"
+      ],
+      "expect": "One mount has `subPath: mode`: that is the stale one."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab rollout restart deployment/web",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s"
+      ],
+      "expect": "New Pod mounts the current content."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab exec deploy/web -- cat /etc/web/mode"
+      ],
+      "expect": "`green`. Long term: avoid subPath for config that must change, or always roll out on change."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "subPath mounts do not receive ConfigMap updates. I prove it by comparing the subPath file with the same key in a whole-directory mount, then roll out the workload (or mount the directory instead) and verify the file content.",
+  "commonMistakes": [
+    "Waiting longer for a subPath update.",
+    "Blaming the kubelet or the ConfigMap.",
+    "Forgetting the app must re-read the file even for directory mounts."
+  ],
+  "followUps": [
+    "Why does subPath bypass the symlink swap?",
+    "How would you design hot-reload config?",
+    "What does `immutable: true` change?"
+  ]
+}

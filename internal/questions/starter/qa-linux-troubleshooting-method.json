@@ -1,0 +1,81 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-linux-troubleshooting-method",
+  "version": "1.1.0",
+  "title": "Linux performance triage: the first 60 seconds on a slow server",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "A server is slow. List the commands you run in the first minutes and how you interpret CPU, memory, disk and network signals.",
+  "collections": [
+    "devops-linux",
+    "devops-observability",
+    "interview"
+  ],
+  "tags": [
+    "linux",
+    "performance",
+    "troubleshooting"
+  ],
+  "estimatedMinutes": 12,
+  "points": 100,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Gives an ordered tool list.",
+      "Explains load vs CPU vs iowait.",
+      "Mentions USE method."
+    ],
+    "inefficientApproaches": [
+      "Restarting the server before collecting evidence."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Gives an ordered tool list.\nExplains load vs CPU vs iowait.\nMentions USE method.",
+    "optimizedWhy": "uptime (load averages, trend), dmesg -T | tail (OOM kills, disk errors), vmstat 1 (run queue r, swap si/so, cpu us/sy/wa/id), mpstat -P ALL 1 (per-core), pidstat 1 (which process), iostat -xz 1 (await, %util, queue), free -m (available, not free), sar -n DEV 1 (network throughput), ss -s and ss -tnp (sockets/TIME_WAIT), top/htop. Interpretation: high load with low CPU and high wa means IO wait; high sy suggests syscalls/context switches; swapping or OOM kills mean memory pressure (check available, slab, cgroup limits); high retransmits point to network.",
+    "unoptimized": "Restarting the server before collecting evidence.",
+    "unoptimizedWhy": "Evidence is lost and the problem returns."
+  },
+  "solutions": [
+    "uptime (load averages, trend), dmesg -T | tail (OOM kills, disk errors), vmstat 1 (run queue r, swap si/so, cpu us/sy/wa/id), mpstat -P ALL 1 (per-core), pidstat 1 (which process), iostat -xz 1 (await, %util, queue), free -m (available, not free), sar -n DEV 1 (network throughput), ss -s and ss -tnp (sockets/TIME_WAIT), top/htop. Interpretation: high load with low CPU and high wa means IO wait; high sy suggests syscalls/context switches; swapping or OOM kills mean memory pressure (check available, slab, cgroup limits); high retransmits point to network."
+  ],
+  "interviewAnswer": "uptime (load averages, trend), dmesg -T | tail (OOM kills, disk errors), vmstat 1 (run queue r, swap si/so, cpu us/sy/wa/id), mpstat -P ALL 1 (per-core), pidstat 1 (which process), iostat -xz 1 (await, %util, queue), free -m (available, not free), sar -n DEV 1 (network throughput), ss -s and ss -tnp (sockets/TIME_WAIT), top/htop. Interpretation: high load with low CPU and high wa means IO wait; high sy suggests syscalls/context switches; swapping or OOM kills mean memory pressure (check available, slab, cgroup limits); high retransmits point to network.",
+  "deepDive": [
+    "Load average counts runnable plus uninterruptible (D state) tasks, so it can be high with idle CPU when processes wait on slow storage or NFS.",
+    "Use the USE method per resource: Utilisation, Saturation, Errors. Check saturation first (run queue, swap, iowait, drops), it signals problems earlier than utilisation.",
+    "Deeper tools: strace -p, perf top, bpftrace/bcc (execsnoop, biolatency), lsof, pidstat -d, iotop, /proc/PID/status and cgroup files for containers."
+  ],
+  "followUps": [
+    "What does the D state mean?",
+    "How do you find which process is doing disk IO?",
+    "How do containers change this analysis?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Run the first-minute commands on your machine",
+      "why": "Linux flags shown; macOS has alternatives (vm_stat, iostat, top).",
+      "commands": [
+        "uptime",
+        "vmstat 1 3 2>/dev/null || vm_stat 1 3",
+        "ps aux --sort=-%cpu 2>/dev/null | head -5 || ps aux -r | head -5"
+      ],
+      "expect": "Load and top processes"
+    }
+  ],
+  "setupCommands": [
+    "uptime",
+    "vmstat 1 3 2>/dev/null || vm_stat 1 3",
+    "ps aux --sort=-%cpu 2>/dev/null | head -5 || ps aux -r | head -5"
+  ],
+  "reproductionSteps": [
+    "Run the first-minute commands on your machine: `uptime`"
+  ]
+}

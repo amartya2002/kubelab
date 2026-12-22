@@ -1,0 +1,138 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "ckad-practice-ckad-networkpolicy-frontend",
+  "version": "1.0.0",
+  "title": "Restrict backend ingress to frontend Pods",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "Only frontend Pods should reach the backend on TCP 8080; other namespace workloads must be denied.",
+  "collections": [
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "ckad",
+    "practice",
+    "services-and-networking"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl get pods -n app --show-labels; kubectl get networkpolicy -n app"
+  ],
+  "hints": [
+    "Select the destination Pods, set `policyTypes: [Ingress]`, and list allowed sources and ports.",
+    "A `podSelector` in `from` matches only the policy's namespace.",
+    "`namespaceSelector` + `podSelector` in one item is AND; separate items are OR.",
+    "Test allowed and denied clients and make sure the CNI enforces policies."
+  ],
+  "solutions": [
+    "Select backend Pods and allow ingress from the frontend label on TCP 8080; test both paths on a CNI that enforces NetworkPolicy."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Select backend Pods and allow ingress from the frontend label on TCP 8080; test both paths on a CNI that enforces NetworkPolicy.",
+    "optimizedWhy": "A narrowly scoped ingress policy, validated by allowed and denied tests, enforces exactly the required isolation.",
+    "unoptimized": "A policy that selects the frontend as its target controls frontend ingress, not traffic into the backend.",
+    "unoptimizedWhy": "Broad selectors or untested policies either leave access open or break legitimate clients."
+  },
+  "certificationDomains": {
+    "ckad": "Services and Networking"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A NetworkPolicy is a namespaced allow-list. Pods that are selected by any policy of type Ingress become isolated for ingress: only traffic permitted by the union of those policies is allowed. The requirement here: only `app=frontend` Pods may reach `app=backend` on TCP 8080, and Pods in other namespaces must be denied. A `from` entry with only a `podSelector` matches Pods in the policy's own namespace, so Pods in other namespaces are already denied; combining `namespaceSelector` and `podSelector` in the same list item means AND (those Pods in those namespaces), while two list items mean OR.",
+    "Write precisely: `podSelector` for backend Pods, `policyTypes: [Ingress]`, one `from` with `podSelector: {matchLabels: {app: frontend}}`, `ports` with `protocol: TCP`, `port: 8080`. The port refers to the destination Pod's container port (after Service translation). If egress policies exist on the frontend, they must allow the backend too. Policies are enforced by the CNI: kindnet and Flannel do not enforce them, Calico, Cilium and Antrea do, so a test that 'passes' on a non-enforcing CNI proves nothing.",
+    "Test properly: from an allowed Pod (`app=frontend`) the request succeeds; from a Pod with other labels in the same namespace and from a Pod in another namespace it times out. Denied traffic shows as a timeout, not as `connection refused`. Clean up policies after labs because deny effects persist."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create backend, frontend and an intruder in the same namespace, plus one in another namespace",
+      "why": "Covers the allowed and denied cases.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl create namespace kl-other",
+        "kubectl -n kl-lab run backend --image=nginx:1.27-alpine --labels=app=backend --port=80",
+        "kubectl -n kl-lab expose pod backend --port=8080 --target-port=80",
+        "kubectl -n kl-lab run frontend --image=busybox:1.36 --labels=app=frontend -- sleep 3600",
+        "kubectl -n kl-lab run intruder --image=busybox:1.36 --labels=app=intruder -- sleep 3600",
+        "kubectl -n kl-other run frontend --image=busybox:1.36 --labels=app=frontend -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod --all --timeout=120s; kubectl -n kl-other wait --for=condition=Ready pod --all --timeout=120s"
+      ],
+      "expect": "All Pods Running."
+    },
+    {
+      "title": "Baseline: everything can reach the backend",
+      "why": "Without any policy, traffic is open.",
+      "commands": [
+        "for c in frontend intruder; do echo -n \"$c: \"; kubectl -n kl-lab exec $c -- wget -qO- -T 3 http://backend:8080 >/dev/null && echo ok || echo FAIL; done",
+        "echo -n 'other-ns frontend: '; kubectl -n kl-other exec frontend -- wget -qO- -T 3 http://backend.kl-lab:8080 >/dev/null && echo ok || echo FAIL"
+      ],
+      "expect": "ok for all three."
+    },
+    {
+      "title": "Apply the policy",
+      "why": "Select backend, allow only frontend Pods on the container port.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: {name: backend-from-frontend}\nspec:\n  podSelector: {matchLabels: {app: backend}}\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - podSelector: {matchLabels: {app: frontend}}\n    ports:\n    - {protocol: TCP, port: 80}\nEOF",
+        "kubectl -n kl-lab describe networkpolicy backend-from-frontend"
+      ],
+      "expect": "Allowing TCP port 80 (the container port; use 8080 if the Pod really listens on 8080)."
+    },
+    {
+      "title": "Test allowed and denied sources",
+      "why": "Expect ok, FAIL and FAIL on an enforcing CNI.",
+      "commands": [
+        "for c in frontend intruder; do echo -n \"$c: \"; kubectl -n kl-lab exec $c -- wget -qO- -T 3 http://backend:8080 >/dev/null && echo ok || echo FAIL; done",
+        "echo -n 'other-ns frontend: '; kubectl -n kl-other exec frontend -- wget -qO- -T 3 http://backend.kl-lab:8080 >/dev/null && echo ok || echo FAIL"
+      ],
+      "expect": "frontend ok; intruder FAIL (timeout); other-namespace frontend FAIL. If all are ok, the CNI does not enforce policies."
+    },
+    {
+      "title": "Allow a specific other namespace on purpose (AND semantics)",
+      "why": "Both selectors in the same item.",
+      "commands": [
+        "kubectl label namespace kl-other team=web --overwrite",
+        "kubectl -n kl-lab patch networkpolicy backend-from-frontend --type=json -p '[{\"op\":\"add\",\"path\":\"/spec/ingress/0/from/-\",\"value\":{\"namespaceSelector\":{\"matchLabels\":{\"team\":\"web\"}},\"podSelector\":{\"matchLabels\":{\"app\":\"frontend\"}}}}]'",
+        "echo -n 'other-ns frontend: '; kubectl -n kl-other exec frontend -- wget -qO- -T 3 http://backend.kl-lab:8080 >/dev/null && echo ok || echo FAIL"
+      ],
+      "expect": "ok: only frontend Pods in namespaces labeled team=web were added."
+    },
+    {
+      "title": "Clean up",
+      "why": "Deleting namespaces removes the policy.",
+      "commands": [
+        "kubectl delete namespace kl-lab kl-other --wait=false"
+      ],
+      "expect": "Labs removed."
+    }
+  ],
+  "interviewAnswer": "I write a NetworkPolicy in the backend's namespace that selects app=backend, declares policyTypes Ingress and allows from podSelector app=frontend on TCP to the container port, which isolates the backend for ingress so other Pods and other namespaces are denied. For cross-namespace access I use a namespaceSelector together with a podSelector in the same from item (AND), and I verify with real requests from an allowed Pod, a same-namespace intruder and a Pod in another namespace, expecting timeouts for denied traffic, on a CNI that actually enforces NetworkPolicy.",
+  "commonMistakes": [
+    "Writing two list items when AND was intended.",
+    "Using the Service port instead of the Pod's container port.",
+    "Testing on a non-enforcing CNI and trusting the result.",
+    "Forgetting egress rules on the frontend side.",
+    "Overbroad selectors that match more Pods than intended."
+  ],
+  "followUps": [
+    "How do you write a namespace default-deny policy and still allow DNS?",
+    "How would you allow traffic from an external CIDR with `ipBlock`?",
+    "How do Cilium or Calico policies extend NetworkPolicy?",
+    "How can you observe dropped packets?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

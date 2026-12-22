@@ -1,0 +1,97 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-docker-networking-modes",
+  "version": "1.1.0",
+  "title": "Docker networking: bridge, host, none and container DNS",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Explain Docker's network drivers and why two containers on the default bridge cannot resolve each other by name but can on a user-defined bridge. Why can't a container reach a service on the host's localhost?",
+  "collections": [
+    "devops-docker",
+    "interview"
+  ],
+  "tags": [
+    "docker",
+    "networking"
+  ],
+  "estimatedMinutes": 12,
+  "points": 100,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Differentiates default vs user-defined bridge.",
+      "Explains localhost semantics.",
+      "Mentions -p/DNAT and binding to 127.0.0.1."
+    ],
+    "inefficientApproaches": [
+      "Using --link or hard-coded IPs."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Differentiates default vs user-defined bridge.\nExplains localhost semantics.\nMentions -p/DNAT and binding to 127.0.0.1.",
+    "optimizedWhy": "The default bridge (docker0) gives containers private IPs with NAT to the outside and no automatic name resolution; a user-defined bridge adds an embedded DNS server (127.0.0.11) so containers resolve each other by name or alias. host shares the host's network namespace (no isolation, no port mapping), none disables networking, overlay spans hosts (Swarm). localhost inside a container is the container itself; to reach the host use host.docker.internal (Docker Desktop) or the bridge gateway IP, or --network host on Linux.",
+    "unoptimized": "Using --link or hard-coded IPs.",
+    "unoptimizedWhy": "Links are legacy and IPs change on restart."
+  },
+  "solutions": [
+    "The default bridge (docker0) gives containers private IPs with NAT to the outside and no automatic name resolution; a user-defined bridge adds an embedded DNS server (127.0.0.11) so containers resolve each other by name or alias. host shares the host's network namespace (no isolation, no port mapping), none disables networking, overlay spans hosts (Swarm). localhost inside a container is the container itself; to reach the host use host.docker.internal (Docker Desktop) or the bridge gateway IP, or --network host on Linux."
+  ],
+  "interviewAnswer": "The default bridge (docker0) gives containers private IPs with NAT to the outside and no automatic name resolution; a user-defined bridge adds an embedded DNS server (127.0.0.11) so containers resolve each other by name or alias. host shares the host's network namespace (no isolation, no port mapping), none disables networking, overlay spans hosts (Swarm). localhost inside a container is the container itself; to reach the host use host.docker.internal (Docker Desktop) or the bridge gateway IP, or --network host on Linux.",
+  "deepDive": [
+    "Published ports (-p 8080:80) install iptables DNAT rules from the host to the container. Binding 127.0.0.1:8080:80 limits exposure to the host only; plain -p 8080:80 listens on all interfaces and bypasses typical host firewalls (ufw) because Docker inserts its own rules.",
+    "Compose creates a user-defined network per project so services reach each other by service name. Kubernetes replaces all this with CNI + Services."
+  ],
+  "followUps": [
+    "How does Docker publish a port under the hood?",
+    "Why might -p 5432:5432 expose your database to the internet?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Default bridge cannot resolve names",
+      "why": "Name lookup fails.",
+      "commands": [
+        "docker run -d --name kl-a alpine sleep 300",
+        "docker run --rm alpine ping -c1 -W1 kl-a 2>&1 | tail -1"
+      ],
+      "expect": "bad address 'kl-a'"
+    },
+    {
+      "title": "User-defined bridge resolves names",
+      "why": "Embedded DNS.",
+      "commands": [
+        "docker network create kl-net",
+        "docker run -d --name kl-b --network kl-net alpine sleep 300",
+        "docker run --rm --network kl-net alpine ping -c1 kl-b | head -2"
+      ],
+      "expect": "64 bytes from ..."
+    }
+  ],
+  "setupCommands": [
+    "docker run -d --name kl-a alpine sleep 300",
+    "docker run --rm alpine ping -c1 -W1 kl-a 2>&1 | tail -1",
+    "docker network create kl-net",
+    "docker run -d --name kl-b --network kl-net alpine sleep 300",
+    "docker run --rm --network kl-net alpine ping -c1 kl-b | head -2"
+  ],
+  "reproductionSteps": [
+    "Default bridge cannot resolve names: `docker run -d --name kl-a alpine sleep 300`",
+    "User-defined bridge resolves names: `docker network create kl-net`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "docker rm -f kl-a kl-b",
+      "docker network rm kl-net"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  }
+}

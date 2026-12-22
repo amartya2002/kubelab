@@ -1,0 +1,166 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-missing-pvc",
+  "version": "1.0.0",
+  "title": "Pod cannot mount a missing PersistentVolumeClaim",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A Pod references claim `uploads` which is absent. Confirm the claim reference and provision or create the correct storage claim.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "missing"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure from the included Kubernetes manifests.",
+    "Use controller status and recent events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster with kubectl access and permission to create namespaced resources."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"web\",\"labels\":{\"app\":\"web\"}},\"spec\":{\"restartPolicy\":\"Always\",\"volumes\":[{\"name\":\"uploads\",\"persistentVolumeClaim\":{\"claimName\":\"uploads\"}}],\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"name\":\"http\",\"containerPort\":80}]}]}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl describe pod web -n kl-question-lab",
+    "kubectl get pvc -n kl-question-lab",
+    "kubectl get storageclass"
+  ],
+  "expectedSymptoms": [
+    "Pod events report the PersistentVolumeClaim uploads is not found."
+  ],
+  "reproductionSteps": [
+    "Create an isolated namespace: `kubectl create namespace kl-question-lab`",
+    "Download this question’s YAML and apply it: `kubectl apply --namespace kl-question-lab --filename trouble-missing-pvc.yaml`",
+    "Observe the failure using the investigation commands shown below.",
+    "Apply the repair, verify the healthy-state checks, then remove the namespace: `kubectl delete namespace kl-question-lab`"
+  ],
+  "hints": [
+    "Scheduling event names the claim.",
+    "Same namespace.",
+    "Check the StorageClass default."
+  ],
+  "solutions": [
+    "Create the intended PVC with a StorageClass and access mode supported by the cluster, then confirm it becomes Bound before relying on the workload.",
+    "Root cause: A Pod references claim `uploads` which is absent. Confirm the claim reference and provision or create the correct storage claim."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Create the intended PVC with a StorageClass and access mode supported by the cluster, then confirm it becomes Bound before relying on the workload.",
+    "optimizedWhy": "Creating the intended claim lets the same Pod proceed with persistent storage.",
+    "unoptimized": "Change the Pod to use node-local paths or delete it before checking the missing storage dependency.",
+    "unoptimizedWhy": "Swapping in emptyDir quietly loses persistence."
+  },
+  "healthyStateChecks": [
+    "The controller reports the expected healthy/available state.",
+    "The scenario-specific failure condition is cleared."
+  ],
+  "brokenStateVerification": [
+    "Pod events report the PersistentVolumeClaim uploads is not found."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl describe pod web -n kl-question-lab",
+      "kubectl get pvc -n kl-question-lab",
+      "kubectl get storageclass"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the isolated namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Storage"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A Pod referencing a PVC that does not exist stays `Pending` with `persistentvolumeclaim \"uploads\" not found`; the scheduler cannot place it. Creating the claim with the right name, namespace, class and size lets the Pod proceed without recreation.",
+    "Choose size, access mode and StorageClass deliberately (check `kubectl get storageclass`). With WaitForFirstConsumer the PVC binds after the Pod is scheduled.",
+    "Do not point at someone else's PV by name unless that is intended."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Pod mounts claim `uploads` which does not exist.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: web}\nspec:\n  terminationGracePeriodSeconds: 1\n  volumes: [{name: d, persistentVolumeClaim: {claimName: uploads}}]\n  containers: [{name: c, image: 'nginx:1.27-alpine', volumeMounts: [{name: d, mountPath: /data}]}]\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 8",
+        "kubectl -n kl-lab get pod web"
+      ],
+      "expect": "`Pending`."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab describe pod web | grep -A2 FailedScheduling",
+        "kubectl -n kl-lab get pvc",
+        "kubectl get storageclass"
+      ],
+      "expect": "`persistentvolumeclaim \"uploads\" not found`; no PVCs; list of classes."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: uploads}\nspec:\n  accessModes: [ReadWriteOnce]\n  resources: {requests: {storage: 100Mi}}\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/web --timeout=120s"
+      ],
+      "expect": "Claim created; Pod scheduled and running."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get pvc,pod",
+        "kubectl -n kl-lab exec web -- sh -c 'echo ok > /data/f && cat /data/f'"
+      ],
+      "expect": "PVC Bound, Pod Running, write succeeds."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "The Pod is Pending because the claim it references does not exist. I confirm in scheduling events and kubectl get pvc, create the PVC with the intended size, access mode and StorageClass, and verify it binds and the Pod runs and can write.",
+  "commonMistakes": [
+    "Creating the PVC in another namespace.",
+    "Wrong size or access mode.",
+    "Using emptyDir and losing data."
+  ],
+  "followUps": [
+    "How do PVCs bind with WaitForFirstConsumer?",
+    "What reclaim policy fits?",
+    "How to back up the data?"
+  ]
+}

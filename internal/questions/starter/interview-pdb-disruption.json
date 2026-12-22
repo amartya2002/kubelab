@@ -1,0 +1,129 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-pdb-disruption",
+  "version": "1.0.0",
+  "title": "What does a PodDisruptionBudget protect, and what does it not protect?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "A PDB limits voluntary disruptions through the Eviction API according to allowed disruption and selected healthy Pods. It does not prevent involuntary failures, guarantee application availability, or generally block direct Pod deletion. Incorrect selectors or an unhealthy workload can make drain operations wait. PDBs complement replicas and topology spread; they do not replace them.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes control-plane or workload behavior.",
+    "Name the evidence that distinguishes likely causes.",
+    "Choose a safe, scoped remediation and describe how to verify it."
+  ],
+  "hints": [
+    "Read `status.disruptionsAllowed`, `currentHealthy` and `expectedPods` of the PDB.",
+    "Eviction (drain) honors PDBs; direct `kubectl delete pod` does not.",
+    "A selector that matches no Pods creates an effective no-op PDB; a budget equal to replicas blocks drains.",
+    "Unhealthy Pods count against the budget; consider `unhealthyPodEvictionPolicy: AlwaysAllow` when appropriate."
+  ],
+  "solutions": [
+    "Ensure the workload has sufficient healthy replicas and a correctly scoped budget; do not treat a PDB as a substitute for failure-domain design."
+  ],
+  "contentStatus": "draft-unverified",
+  "solutionAnalysis": {
+    "optimized": "Ensure the workload has sufficient healthy replicas and a correctly scoped budget; do not treat a PDB as a substitute for failure-domain design.",
+    "optimizedWhy": "Right-sized replicas with a correctly scoped budget let maintenance proceed one safe step at a time while keeping the application available, and failure-domain design covers what a PDB cannot.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Treating the PDB as an availability guarantee, or making it so strict it blocks all eviction, either gives false safety or stalls upgrades without improving resilience."
+  },
+  "deepDive": [
+    "A PodDisruptionBudget (PDB) limits voluntary disruptions of a set of Pods (selected by labels). It declares either `minAvailable` or `maxUnavailable`. The disruption controller computes `status.disruptionsAllowed` from currently healthy Pods. The Eviction API (used by `kubectl drain`, cluster autoscaler, node upgrades) refuses an eviction with HTTP 429 when `disruptionsAllowed` is 0, and the caller retries.",
+    "Voluntary disruptions are actions initiated through the API: drain, rolling node upgrades, autoscaler scale-down, Karpenter consolidation. Involuntary disruptions are failures: node crash, kernel panic, OOM kill, hardware, zone outage, node-pressure eviction. PDBs do not prevent involuntary disruptions, and they do not stop `kubectl delete pod` (direct delete bypasses eviction) or rolling updates of the Deployment itself (those are governed by `maxUnavailable`/`maxSurge`).",
+    "PDB mistakes cause the two classic problems. Too strict (`minAvailable` equals replicas, or `maxUnavailable: 0`, or a single-replica workload with `minAvailable: 1`) makes drains and upgrades hang forever. Too loose or wrong selector (labels do not match any Pods) gives a false sense of safety because the PDB protects nothing. Unhealthy Pods count against the budget: if two of three replicas are already crashing, `disruptionsAllowed` is 0 even with `maxUnavailable: 1`; `unhealthyPodEvictionPolicy: AlwaysAllow` (stable in recent versions) lets stuck unhealthy Pods be evicted.",
+    "Use a PDB together with enough replicas, topology spread across nodes and zones, and graceful shutdown. It is a coordination tool between application owners and cluster operators, not a high-availability mechanism."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a Deployment and a PDB",
+      "why": "Start with a budget that permits one disruption.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine --replicas=3",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: policy/v1\nkind: PodDisruptionBudget\nmetadata: {name: web}\nspec:\n  maxUnavailable: 1\n  selector: {matchLabels: {app: web}}\nEOF",
+        "kubectl -n kl-lab get pdb web"
+      ],
+      "expect": "ALLOWED DISRUPTIONS is 1."
+    },
+    {
+      "title": "Read the budget status",
+      "why": "The status shows the calculation inputs.",
+      "commands": [
+        "kubectl -n kl-lab get pdb web -o jsonpath='{.status}{\"\\n\"}'"
+      ],
+      "expect": "currentHealthy 3, desiredHealthy 2, disruptionsAllowed 1, expectedPods 3."
+    },
+    {
+      "title": "Evict one Pod through the Eviction API",
+      "why": "Eviction respects the budget; this is what drain uses.",
+      "commands": [
+        "POD=$(kubectl -n kl-lab get pod -l app=web -o jsonpath='{.items[0].metadata.name}')",
+        "kubectl -n kl-lab create -f - --raw /api/v1/namespaces/kl-lab/pods/$POD/eviction <<EOF\n{\"apiVersion\":\"policy/v1\",\"kind\":\"Eviction\",\"metadata\":{\"name\":\"$POD\",\"namespace\":\"kl-lab\"}}\nEOF",
+        "kubectl -n kl-lab get pods -l app=web"
+      ],
+      "expect": "The eviction is accepted (`status: Success`) and the controller creates a replacement."
+    },
+    {
+      "title": "Make the budget impossible and see 429",
+      "why": "A strict PDB blocks voluntary eviction.",
+      "commands": [
+        "kubectl -n kl-lab patch pdb web --type merge -p '{\"spec\":{\"maxUnavailable\":0}}'",
+        "POD=$(kubectl -n kl-lab get pod -l app=web -o jsonpath='{.items[0].metadata.name}')",
+        "kubectl -n kl-lab create -f - --raw /api/v1/namespaces/kl-lab/pods/$POD/eviction <<EOF\n{\"apiVersion\":\"policy/v1\",\"kind\":\"Eviction\",\"metadata\":{\"name\":\"$POD\",\"namespace\":\"kl-lab\"}}\nEOF"
+      ],
+      "expect": "`Error ... Cannot evict pod as it would violate the pod's disruption budget.` (HTTP 429)."
+    },
+    {
+      "title": "Show that direct deletion bypasses the PDB",
+      "why": "PDBs only apply to the Eviction API.",
+      "commands": [
+        "kubectl -n kl-lab delete pod $POD --wait=false",
+        "kubectl -n kl-lab get pods -l app=web"
+      ],
+      "expect": "The Pod is deleted despite maxUnavailable 0; the Deployment replaces it."
+    },
+    {
+      "title": "Show a selector that protects nothing, then clean up",
+      "why": "Mismatched labels are a silent failure.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: policy/v1\nkind: PodDisruptionBudget\nmetadata: {name: typo}\nspec:\n  minAvailable: 1\n  selector: {matchLabels: {app: wbe}}\nEOF",
+        "kubectl -n kl-lab get pdb typo",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "ALLOWED DISRUPTIONS 0 with expectedPods 0: it protects no Pods at all. Lab removed."
+    }
+  ],
+  "interviewAnswer": "A PDB limits voluntary disruptions that go through the Eviction API, such as drain, node upgrades and autoscaler scale-down, by refusing evictions when disruptionsAllowed is zero. It does not protect against involuntary failures like node crashes or OOM kills, does not stop direct pod deletion, and does not govern a Deployment's own rolling update. A budget that is too strict makes drains and upgrades hang, and one with a wrong selector protects nothing. I use PDBs alongside enough replicas, topology spread and graceful shutdown, and I review disruptionsAllowed during maintenance.",
+  "commonMistakes": [
+    "Setting `minAvailable` equal to replicas or `maxUnavailable: 0` and then blocking node upgrades indefinitely.",
+    "Assuming a PDB provides high availability or protects against node failures.",
+    "Using a PDB on a single-replica workload and expecting zero downtime during drain.",
+    "Typos in the selector so the PDB covers no Pods.",
+    "Expecting the PDB to throttle Deployment rolling updates."
+  ],
+  "followUps": [
+    "What is the difference between `minAvailable` and `maxUnavailable` (percentages, rounding)?",
+    "How do PDBs interact with the cluster autoscaler and node pool upgrades?",
+    "What does `unhealthyPodEvictionPolicy` change?",
+    "How do you combine PDB, topology spread and anti-affinity for zone resilience?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

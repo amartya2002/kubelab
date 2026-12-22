@@ -1,0 +1,156 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-topology-spread",
+  "version": "1.0.0",
+  "title": "How do topology spread constraints improve availability, and why can they leave Pods Pending?",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "Topology spread constraints distribute matching Pods across domains such as zones or nodes according to `maxSkew`, `topologyKey`, and `whenUnsatisfiable`. The eligible domain set, label selector, node labels, taints, resource fit, and `minDomains` behavior affect placement. A strict DoNotSchedule constraint can make a replica unschedulable when the cluster lacks a suitable domain.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Check that nodes carry the `topologyKey` label and that the `labelSelector` matches the intended Pods.",
+    "Read the scheduler event `didn't match pod topology spread constraints` and count nodes and capacity per domain.",
+    "DoNotSchedule leaves Pods Pending when a domain lacks capacity; ScheduleAnyway only prefers balance.",
+    "`minDomains` and `matchLabelKeys` change skew calculation for autoscaling and rollouts."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"spread-demo\"},\"spec\":{\"replicas\":3,\"selector\":{\"matchLabels\":{\"app\":\"spread-demo\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"spread-demo\"}},\"spec\":{\"topologySpreadConstraints\":[{\"maxSkew\":1,\"topologyKey\":\"topology.kubernetes.io/zone\",\"whenUnsatisfiable\":\"DoNotSchedule\",\"labelSelector\":{\"matchLabels\":{\"app\":\"spread-demo\"}}}],\"containers\":[{\"name\":\"pause\",\"image\":\"registry.k8s.io/pause:3.10\"}]}}}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl get nodes -L topology.kubernetes.io/zone",
+    "kubectl get pods -n kl-question-lab -l app=spread-demo -o wide",
+    "kubectl describe pod -n kl-question-lab -l app=spread-demo",
+    "kubectl get events -n kl-question-lab --sort-by=.lastTimestamp"
+  ],
+  "reproductionSteps": [
+    "Create a disposable namespace: kubectl create namespace kl-question-lab",
+    "Download the setup YAML and apply it: kubectl apply --namespace kl-question-lab --filename interview-topology-spread.yaml",
+    "Inspect node zone labels and scheduler events; on a single-zone cluster, strict spreading may leave replicas Pending.",
+    "Compare with a multi-zone cluster or change whenUnsatisfiable to ScheduleAnyway, then inspect placement and availability.",
+    "Clean up: kubectl delete namespace kl-question-lab"
+  ],
+  "solutions": [
+    "Choose domains and skew rules that reflect the desired failure model and actual cluster topology, then verify replicas are both distributed and schedulable."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling"
+  },
+  "solutionAnalysis": {
+    "optimized": "Check zone labels and scheduler events. Keep DoNotSchedule when zone separation is a hard availability requirement and provide enough eligible zones; otherwise use ScheduleAnyway to prefer spreading without blocking placement. Verify with kubectl get pods -o wide.",
+    "optimizedWhy": "Checking domains, selectors and capacity per zone, then choosing hard or soft spread by availability need, keeps replicas balanced without leaving Pods unschedulable by surprise.",
+    "unoptimized": "Delete Pending Pods or remove the topology constraint without checking node labels, eligible domains, or the intended failure model.",
+    "unoptimizedWhy": "Loosening constraints blindly may give up zone resilience, while ignoring missing labels or capacity keeps Pods Pending without fixing the cause."
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "`topologySpreadConstraints` tell the scheduler to distribute matching Pods evenly across topology domains, such as zones (`topology.kubernetes.io/zone`), nodes (`kubernetes.io/hostname`) or custom labels. Each constraint has `maxSkew` (the maximum allowed difference between the domain with the most matching Pods and the domain with the fewest), `topologyKey`, `whenUnsatisfiable` (`DoNotSchedule` is hard and leaves the Pod Pending; `ScheduleAnyway` is a soft preference) and a `labelSelector` selecting the Pods to count. It improves availability by avoiding all replicas landing in one zone or node.",
+    "How skew is computed: for each domain count matching Pods; placing a Pod in domain D gives skew = (count in D + 1) − (minimum count across domains). The Pod is allowed only where skew <= maxSkew. Which domains are considered is decided by eligible nodes (`nodeAffinityPolicy`, `nodeTaintsPolicy`), the presence of the topology label on nodes (nodes without the key are ignored), and `minDomains` (if fewer domains than `minDomains` exist, the global minimum is treated as 0, which can make additional Pods unschedulable until a new domain appears, useful with autoscalers).",
+    "Why Pods stay Pending: DoNotSchedule with `maxSkew: 1` in a cluster where only one zone has capacity or only one zone's nodes have the label; a zone with tainted nodes counted as a domain although unusable; selectors that do not match the Pods (no skew calculated) or match too many Pods (other workloads); resource fit failing in the only allowed domain; or rolling updates where old Pods counted in the same domain. The event says `node(s) didn't match pod topology spread constraints`.",
+    "Practical patterns: spread across zones with `maxSkew: 1, whenUnsatisfiable: DoNotSchedule` for availability-critical services, plus a second soft constraint across nodes (`ScheduleAnyway`) for balance; add `matchLabelKeys: [pod-template-hash]` so rollouts compute skew per ReplicaSet; combine with PDBs and enough replicas. Compared with anti-affinity, spread allows more than one Pod per domain while keeping balance."
+  ],
+  "walkthrough": [
+    {
+      "title": "Check which topology labels your nodes have",
+      "why": "The constraint can only spread across domains that exist.",
+      "commands": [
+        "kubectl get nodes -L topology.kubernetes.io/zone,kubernetes.io/hostname"
+      ],
+      "expect": "On kind there is no zone label by default; on clouds you see zone names."
+    },
+    {
+      "title": "Label nodes with fake zones for the lab",
+      "why": "Gives the scheduler domains to balance. Labels are removed in the cleanup.",
+      "commands": [
+        "i=0; for n in $(kubectl get nodes -o name | grep -v control-plane); do if [ $((i%2)) -eq 0 ]; then z=zone-a; else z=zone-b; fi; kubectl label $n topology.kubernetes.io/zone=$z --overwrite; i=$((i+1)); done",
+        "kubectl get nodes -L topology.kubernetes.io/zone"
+      ],
+      "expect": "Workers are labeled zone-a and zone-b alternately. On a single-worker cluster you have only one domain."
+    },
+    {
+      "title": "Deploy 4 replicas with a hard zone constraint",
+      "why": "maxSkew 1 across two zones should give 2 and 2.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  replicas: 4\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      topologySpreadConstraints:\n      - maxSkew: 1\n        topologyKey: topology.kubernetes.io/zone\n        whenUnsatisfiable: DoNotSchedule\n        labelSelector: {matchLabels: {app: web}}\n      containers: [{name: c, image: 'nginx:1.27-alpine'}]\nEOF",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=120s",
+        "kubectl -n kl-lab get pods -o wide"
+      ],
+      "expect": "Two Pods per zone (spread over the nodes of each zone)."
+    },
+    {
+      "title": "Remove one zone's capacity and see DoNotSchedule leave Pods Pending",
+      "why": "Cordon the nodes of one zone and scale up.",
+      "commands": [
+        "ZB=$(kubectl get nodes -l topology.kubernetes.io/zone=zone-b -o name)",
+        "for n in $ZB; do kubectl cordon ${n#node/}; done",
+        "kubectl -n kl-lab scale deployment web --replicas=7",
+        "sleep 15",
+        "kubectl -n kl-lab get pods -o wide",
+        "kubectl -n kl-lab describe pod -l app=web | grep -A2 -i 'topology spread' | head -6"
+      ],
+      "expect": "Some Pods stay Pending with `didn't match pod topology spread constraints`, because zone-a cannot get more than 1 above zone-b's count."
+    },
+    {
+      "title": "Choose the right fix for your availability goal",
+      "why": "Either provide capacity in the other zone, or make the constraint soft.",
+      "commands": [
+        "for n in $ZB; do kubectl uncordon ${n#node/}; done",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=120s",
+        "kubectl -n kl-lab get pods -o wide",
+        "# soft alternative: change whenUnsatisfiable to ScheduleAnyway"
+      ],
+      "expect": "After uncordon all Pods schedule and the zones are balanced again."
+    },
+    {
+      "title": "Clean up node labels and namespace",
+      "why": "Node labels are cluster-scoped.",
+      "commands": [
+        "for n in $(kubectl get nodes -o name); do kubectl label $n topology.kubernetes.io/zone- 2>/dev/null; done",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Labels removed (cloud clusters: do NOT remove real zone labels; only do this on a disposable kind cluster). Lab removed."
+    }
+  ],
+  "interviewAnswer": "Topology spread constraints distribute matching Pods across domains such as zones or nodes, bounded by maxSkew, with whenUnsatisfiable deciding whether a violation blocks scheduling (DoNotSchedule) or is only a preference (ScheduleAnyway). They leave Pods Pending when the eligible domain set, node labels, taints, resource fit or minDomains do not allow a placement within maxSkew, for example when only one zone has capacity. I check zone labels on nodes, the label selector, scheduler events and capacity per zone. I keep DoNotSchedule across zones when zone separation is a hard availability requirement and provision enough capacity in each zone, and otherwise use ScheduleAnyway, often combined with a soft node-level constraint and matchLabelKeys for rollouts.",
+  "commonMistakes": [
+    "Using a topologyKey that nodes do not have, so no domain exists.",
+    "A selector that also matches other workloads' Pods, distorting the counts.",
+    "Hard zone spread in a cluster with capacity in only one zone.",
+    "Counting tainted or cordoned nodes as usable domains.",
+    "Assuming spread rebalances running Pods; it applies at scheduling time only."
+  ],
+  "followUps": [
+    "How do topology spread constraints compare with pod anti-affinity?",
+    "What do `minDomains`, `nodeAffinityPolicy` and `nodeTaintsPolicy` change?",
+    "How does the descheduler rebalance Pods that drifted from the constraint?",
+    "How does cluster autoscaler interact with DoNotSchedule spread constraints?"
+  ]
+}

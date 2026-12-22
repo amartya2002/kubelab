@@ -1,0 +1,98 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-docker-multistage-distroless",
+  "version": "1.1.0",
+  "title": "Shrink and harden a container image: multi-stage builds, distroless, non-root",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "A Go service image is 900 MB and runs as root. Describe, with a Dockerfile, how you reduce size and attack surface, and the trade-offs of distroless/scratch.",
+  "collections": [
+    "cks",
+    "devops-docker",
+    "interview"
+  ],
+  "tags": [
+    "distroless",
+    "docker",
+    "multi-stage",
+    "security"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Shows a two-stage Dockerfile.",
+      "Mentions non-root numeric UID.",
+      "Discusses debugging trade-off.",
+      "Mentions scanning/SBOM/signing."
+    ],
+    "inefficientApproaches": [
+      "Running as root in the final image.",
+      "Using :latest base images."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Shows a two-stage Dockerfile.\nMentions non-root numeric UID.\nDiscusses debugging trade-off.\nMentions scanning/SBOM/signing.",
+    "optimizedWhy": "Use a multi-stage build: compile in a full SDK stage, copy only the static binary into a minimal runtime stage (scratch, distroless/static, or alpine), run as a numeric non-root USER, drop capabilities and use a read-only root filesystem at runtime. Pin base images by digest, scan with Trivy/Grype in CI and generate an SBOM. Trade-off: distroless/scratch have no shell or package manager, so debugging uses ephemeral containers (kubectl debug) and you must copy CA certificates and timezone data explicitly.",
+    "unoptimized": "Running as root in the final image.\nUsing :latest base images.",
+    "unoptimizedWhy": "Root in container plus a kernel/runtime bug is a path to node compromise; floating tags break reproducibility."
+  },
+  "solutions": [
+    "Use a multi-stage build: compile in a full SDK stage, copy only the static binary into a minimal runtime stage (scratch, distroless/static, or alpine), run as a numeric non-root USER, drop capabilities and use a read-only root filesystem at runtime. Pin base images by digest, scan with Trivy/Grype in CI and generate an SBOM. Trade-off: distroless/scratch have no shell or package manager, so debugging uses ephemeral containers (kubectl debug) and you must copy CA certificates and timezone data explicitly."
+  ],
+  "interviewAnswer": "Use a multi-stage build: compile in a full SDK stage, copy only the static binary into a minimal runtime stage (scratch, distroless/static, or alpine), run as a numeric non-root USER, drop capabilities and use a read-only root filesystem at runtime. Pin base images by digest, scan with Trivy/Grype in CI and generate an SBOM. Trade-off: distroless/scratch have no shell or package manager, so debugging uses ephemeral containers (kubectl debug) and you must copy CA certificates and timezone data explicitly.",
+  "deepDive": [
+    "Size matters for pull time (autoscaling latency), registry cost and attack surface (fewer packages = fewer CVEs). Multi-stage keeps compilers and build caches out of the final image.",
+    "Use numeric UID (USER 65532:65532) so Kubernetes runAsNonRoot can verify it. Set CGO_ENABLED=0 for static Go binaries on scratch, copy /etc/ssl/certs/ca-certificates.crt.",
+    "Reproducibility: tag + digest pinning, renovate/dependabot to bump, multi-arch builds with buildx, and signing images (cosign) and verifying in admission (Kyverno/Sigstore policy-controller)."
+  ],
+  "followUps": [
+    "How do you debug a distroless container?",
+    "What is the difference between scratch and distroless?",
+    "How do you enforce signed images in a cluster?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Build both variants of a tiny Go program",
+      "why": "Compare image sizes.",
+      "commands": [
+        "mkdir -p /tmp/kl-go && cd /tmp/kl-go",
+        "printf 'package main\\nimport \"fmt\"\\nfunc main(){fmt.Println(\"hello\")}\\n' > main.go && printf 'module demo\\ngo 1.22\\n' > go.mod",
+        "printf 'FROM golang:1.22\\nWORKDIR /src\\nCOPY . .\\nRUN go build -o /app .\\nCMD [\"/app\"]\\n' > Dockerfile.fat",
+        "printf 'FROM golang:1.22 AS build\\nWORKDIR /src\\nCOPY . .\\nRUN CGO_ENABLED=0 go build -o /app .\\nFROM gcr.io/distroless/static:nonroot\\nCOPY --from=build /app /app\\nUSER 65532:65532\\nENTRYPOINT [\"/app\"]\\n' > Dockerfile.slim",
+        "docker build -q -f Dockerfile.fat -t kl-fat . && docker build -q -f Dockerfile.slim -t kl-slim .",
+        "docker images | grep -E 'kl-fat|kl-slim'"
+      ],
+      "expect": "kl-fat ~800MB vs kl-slim ~2-5MB"
+    }
+  ],
+  "setupCommands": [
+    "mkdir -p /tmp/kl-go && cd /tmp/kl-go",
+    "printf 'package main\\nimport \"fmt\"\\nfunc main(){fmt.Println(\"hello\")}\\n' > main.go && printf 'module demo\\ngo 1.22\\n' > go.mod",
+    "printf 'FROM golang:1.22\\nWORKDIR /src\\nCOPY . .\\nRUN go build -o /app .\\nCMD [\"/app\"]\\n' > Dockerfile.fat",
+    "printf 'FROM golang:1.22 AS build\\nWORKDIR /src\\nCOPY . .\\nRUN CGO_ENABLED=0 go build -o /app .\\nFROM gcr.io/distroless/static:nonroot\\nCOPY --from=build /app /app\\nUSER 65532:65532\\nENTRYPOINT [\"/app\"]\\n' > Dockerfile.slim",
+    "docker build -q -f Dockerfile.fat -t kl-fat . && docker build -q -f Dockerfile.slim -t kl-slim .",
+    "docker images | grep -E 'kl-fat|kl-slim'"
+  ],
+  "reproductionSteps": [
+    "Build both variants of a tiny Go program: `mkdir -p /tmp/kl-go && cd /tmp/kl-go`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "docker rmi -f kl-fat kl-slim",
+      "rm -rf /tmp/kl-go"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  }
+}

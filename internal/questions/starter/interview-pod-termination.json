@@ -1,0 +1,136 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-pod-termination",
+  "version": "1.0.0",
+  "title": "What happens during graceful Pod termination, and how can an application avoid dropping requests?",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "On deletion, the API marks the Pod terminating and kubelet runs the configured termination flow, including preStop where configured, sends the stop signal, and eventually force-kills the process after the grace period. Endpoint and proxy propagation can overlap with application shutdown. The application should stop accepting new work, drain in-flight requests, and exit within a bounded grace period.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "ckad"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Remember the two parallel tracks: endpoint removal propagation and kubelet shutdown (preStop, SIGTERM, SIGKILL).",
+    "`terminationGracePeriodSeconds` includes the preStop time.",
+    "Exit code 137 means SIGKILL after the grace period, so the app did not exit on SIGTERM in time.",
+    "Check PID 1: a shell wrapper may not forward SIGTERM to the app."
+  ],
+  "solutions": [
+    "Implement signal-aware shutdown and a realistic drain period; avoid long sleeps that consume the grace period without proving traffic has drained."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "ckad": "Application Design and Build"
+  },
+  "solutionAnalysis": {
+    "optimized": "Implement signal-aware shutdown and a realistic drain period; avoid long sleeps that consume the grace period without proving traffic has drained.",
+    "optimizedWhy": "Signal-aware shutdown with a realistic grace period and a short propagation delay ensures requests finish and no new ones arrive, which makes rollouts invisible to clients.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Long unmeasured sleeps waste time without proving drain, and ignoring SIGTERM leads to SIGKILL at the deadline and dropped in-flight work."
+  },
+  "deepDive": [
+    "When a Pod is deleted the API server sets `metadata.deletionTimestamp` and `deletionGracePeriodSeconds` (default 30). Two tracks start in parallel. Track one: the EndpointSlice controller marks the Pod's endpoint not ready/terminating, which kube-proxy, ingress controllers and load balancers learn about with some delay. Track two: the kubelet runs each container's `preStop` hook, sends SIGTERM to PID 1, waits for the process to exit, and after the grace period (`terminationGracePeriodSeconds`, counted from the start of the termination, including preStop time) sends SIGKILL.",
+    "Because the tracks are parallel and propagation is asynchronous, a process that exits immediately on SIGTERM can still receive new requests for a few seconds. Zero-downtime shutdown therefore needs: (1) a `preStop` delay (for example `sleep 5-15`) or readiness failing early, so endpoint removal propagates while the app keeps serving; (2) SIGTERM handling that stops accepting new connections, finishes in-flight work, closes resources and exits; (3) a `terminationGracePeriodSeconds` longer than preStop plus the longest request or drain; (4) correct PID 1 handling so the signal reaches the app (shell wrappers like `sh -c 'app'` swallow SIGTERM, use `exec` or a tini-style init).",
+    "Anti-patterns: a long `sleep 60` preStop that consumes the grace period without evidence that traffic has drained; no SIGTERM handler, so the app is killed at the deadline; or a grace period so short that databases and queues cannot flush. Exit code 143 means SIGTERM-handled exit; 137 means the kernel killed it after the grace period (SIGKILL), a sign that shutdown was too slow or the signal was ignored.",
+    "Special cases: Jobs and batch Pods need checkpointing; WebSockets and long-lived streams need a drain protocol (send GOAWAY or close frames, clients reconnect); StatefulSets rely on ordered, graceful termination; node shutdown and spot interruptions give less time than the configured grace."
+  ],
+  "walkthrough": [
+    {
+      "title": "Deploy an app that logs signals and exits gracefully",
+      "why": "A shell trap shows whether SIGTERM arrives and how long shutdown takes.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: graceful}\nspec:\n  terminationGracePeriodSeconds: 20\n  containers:\n  - name: c\n    image: busybox:1.36\n    command: [sh, -c, 'trap \"echo got SIGTERM; sleep 3; echo drained; exit 0\" TERM; echo started; while true; do sleep 1; done']\n    lifecycle:\n      preStop:\n        exec: {command: [sh, -c, 'echo preStop running; sleep 5']}\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/graceful --timeout=90s"
+      ],
+      "expect": "Pod Running."
+    },
+    {
+      "title": "Delete the Pod and time the shutdown",
+      "why": "You should see preStop, then SIGTERM, then drain, in order.",
+      "commands": [
+        "time kubectl -n kl-lab delete pod graceful",
+        "kubectl -n kl-lab get pod graceful 2>&1 | tail -1"
+      ],
+      "expect": "Deletion takes about 8 to 9 seconds (preStop 5 + drain 3 + overhead), and the Pod is gone."
+    },
+    {
+      "title": "Capture the log of a terminating container",
+      "why": "Read logs while it is terminating to prove ordering.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: graceful2}\nspec:\n  terminationGracePeriodSeconds: 20\n  containers:\n  - name: c\n    image: busybox:1.36\n    command: [sh, -c, 'trap \"echo got SIGTERM; sleep 3; echo drained; exit 0\" TERM; echo started; while true; do sleep 1; done']\n    lifecycle: {preStop: {exec: {command: [sh, -c, 'echo preStop running; sleep 5']}}}\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/graceful2 --timeout=90s",
+        "kubectl -n kl-lab delete pod graceful2 --wait=false",
+        "sleep 2; kubectl -n kl-lab get pod graceful2 -o jsonpath='{.metadata.deletionTimestamp} grace={.metadata.deletionGracePeriodSeconds}{\"\\n\"}'",
+        "kubectl -n kl-lab logs graceful2 --follow --tail=5 || true"
+      ],
+      "expect": "A deletionTimestamp with grace=20, then logs `started`, `got SIGTERM`, `drained` (preStop output goes to events, not container logs)."
+    },
+    {
+      "title": "Reproduce SIGKILL when the app ignores SIGTERM",
+      "why": "Exit code 137 after the full grace period is the sign of an app that does not handle the signal.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: deaf}\nspec:\n  terminationGracePeriodSeconds: 5\n  containers:\n  - name: c\n    image: busybox:1.36\n    command: [sh, -c, 'trap \"\" TERM; while true; do sleep 1; done']\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/deaf --timeout=90s",
+        "time kubectl -n kl-lab delete pod deaf"
+      ],
+      "expect": "Deletion takes the full 5 seconds, then the process is SIGKILLed (137)."
+    },
+    {
+      "title": "Show the PID 1 shell pitfall",
+      "why": "A shell as PID 1 may not forward signals to the child.",
+      "commands": [
+        "kubectl -n kl-lab run shellwrap --image=busybox:1.36 --restart=Never --overrides='{\"spec\":{\"terminationGracePeriodSeconds\":6,\"containers\":[{\"name\":\"c\",\"image\":\"busybox:1.36\",\"command\":[\"sh\",\"-c\",\"sleep 3600\"]}]}}'",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/shellwrap --timeout=90s",
+        "time kubectl -n kl-lab delete pod shellwrap"
+      ],
+      "expect": "About 6 seconds: `sleep` as a child of `sh -c` did not receive SIGTERM, so Kubernetes waited the full grace period. Use `exec sleep 3600` or run the binary directly."
+    },
+    {
+      "title": "Apply the production pattern and clean up",
+      "why": "preStop delay, graceful handler, adequate grace period, correct PID 1.",
+      "commands": [
+        "# spec.terminationGracePeriodSeconds: 45",
+        "# lifecycle.preStop.exec.command: [\"sh\",\"-c\",\"sleep 10\"]",
+        "# command: exec the app directly, handle SIGTERM: stop accepting, drain, exit 0",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Rolling updates then drop no requests. Lab removed."
+    }
+  ],
+  "interviewAnswer": "On deletion the Pod gets a deletionTimestamp, endpoint removal starts propagating to proxies and load balancers, and in parallel the kubelet runs preStop, sends SIGTERM and after terminationGracePeriodSeconds sends SIGKILL. Since propagation is asynchronous, requests can still arrive after SIGTERM, so I use a short preStop delay, handle SIGTERM by refusing new work and draining in-flight requests, make sure the signal reaches the process (exec form, no shell wrapper), and set the grace period above preStop plus the longest request. I verify by watching exit codes (143 graceful, 137 killed) and testing rollouts under load rather than adding long sleeps.",
+  "commonMistakes": [
+    "Exiting immediately on SIGTERM while traffic is still being routed to the Pod.",
+    "Using `sh -c` wrappers that swallow signals.",
+    "Setting a long sleep in preStop without evidence it is needed, wasting deployment time.",
+    "A grace period shorter than the slowest request or flush, causing killed work.",
+    "Ignoring load balancer deregistration delay and idle timeouts."
+  ],
+  "followUps": [
+    "What is the order of preStop, SIGTERM and SIGKILL, and how do they count against the grace period?",
+    "How do you gracefully drain WebSocket or gRPC streaming connections?",
+    "How does container-level `STOPSIGNAL` differ from Kubernetes behavior?",
+    "How does node shutdown (graceful node shutdown) change Pod termination?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

@@ -1,0 +1,131 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-pod-qos",
+  "version": "1.0.0",
+  "title": "How are Kubernetes Pod QoS classes assigned, and why do they matter?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "QoS classes are derived from container CPU and memory requests and limits. Guaranteed generally requires matching nonzero CPU and memory requests and limits for every container; BestEffort has none; others are Burstable. Under node pressure, QoS influences eviction priority together with usage relative to requests and priority. It does not guarantee scheduling or prevent OOM termination.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Read `status.qosClass`; it is computed from every container's requests and limits.",
+    "Guaranteed needs equal nonzero CPU and memory requests and limits on all containers; one missing field makes it Burstable.",
+    "QoS affects eviction order and OOM score under pressure, not whether a limit is enforced.",
+    "Check `oom_score_adj` and OOMKilled events when investigating kills."
+  ],
+  "solutions": [
+    "Set resource requests and limits to reflect workload behavior and availability needs; do not use QoS labels as a substitute for capacity planning."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling"
+  },
+  "solutionAnalysis": {
+    "optimized": "Set resource requests and limits to reflect workload behavior and availability needs; do not use QoS labels as a substitute for capacity planning.",
+    "optimizedWhy": "Setting requests and limits from observed behavior gives predictable scheduling and eviction order, and matching memory requests and limits for critical Pods protect them under node pressure.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Using QoS labels as a stand-in for sizing leads to wasted capacity or unprotected critical workloads, and it does nothing about a container that exceeds its limit."
+  },
+  "deepDive": [
+    "Kubernetes assigns every Pod one of three Quality of Service classes, computed from container requests and limits. Guaranteed: every container (including init containers and sidecars) has CPU and memory requests equal to limits (limits alone are copied into requests). Burstable: at least one container has a request or limit, but the Pod does not meet Guaranteed. BestEffort: no requests or limits on any container. The class is visible at `status.qosClass` and cannot be changed directly; it follows resource settings.",
+    "QoS matters in three places. First, under node memory pressure the kubelet evicts BestEffort and Burstable Pods exceeding their requests before Guaranteed ones, ranked by priority and usage over request. Second, the Linux OOM killer uses `oom_score_adj` derived from QoS (Guaranteed -997, BestEffort 1000, Burstable in between based on request share), so BestEffort processes are killed first. Third, with the static CPU manager policy only Guaranteed Pods with integer CPU requests get exclusive CPU cores.",
+    "QoS does not guarantee scheduling success (the node must have the requested resources) or immunity from OOM: a container that exceeds its own memory limit is OOM-killed regardless of class, even a Guaranteed Pod. CPU limits cause throttling in all classes. The system reserved for the kubelet and OS (`kube-reserved`, `system-reserved`) matters too, as a node with unreserved allocatable can fail all Pods.",
+    "Practical guidance: critical workloads set equal memory requests and limits (predictable, protected from eviction), CPU requests based on measured usage and often no CPU limit (avoid throttling) or a generous one, and batch or best-effort workloads can be Burstable with low requests. Policies like LimitRange can apply defaults so Pods do not become BestEffort by accident."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create one Pod of each class",
+      "why": "The three variants differ only in resources.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: besteffort}\nspec:\n  terminationGracePeriodSeconds: 1\n  containers: [{name: c, image: 'busybox:1.36', command: [sleep, '3600']}]\n---\napiVersion: v1\nkind: Pod\nmetadata: {name: burstable}\nspec:\n  terminationGracePeriodSeconds: 1\n  containers:\n  - name: c\n    image: busybox:1.36\n    command: [sleep, '3600']\n    resources: {requests: {cpu: 50m, memory: 32Mi}, limits: {memory: 64Mi}}\n---\napiVersion: v1\nkind: Pod\nmetadata: {name: guaranteed}\nspec:\n  terminationGracePeriodSeconds: 1\n  containers:\n  - name: c\n    image: busybox:1.36\n    command: [sleep, '3600']\n    resources: {requests: {cpu: 50m, memory: 32Mi}, limits: {cpu: 50m, memory: 32Mi}}\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod --all --timeout=120s"
+      ],
+      "expect": "Three Pods Running."
+    },
+    {
+      "title": "Read the assigned class",
+      "why": "The class is computed and visible in status.",
+      "commands": [
+        "kubectl -n kl-lab get pods -o custom-columns=NAME:.metadata.name,QOS:.status.qosClass"
+      ],
+      "expect": "besteffort BestEffort, burstable Burstable, guaranteed Guaranteed."
+    },
+    {
+      "title": "Look at the OOM score the kernel uses",
+      "why": "QoS becomes an OOM-kill ordering through oom_score_adj.",
+      "commands": [
+        "for p in besteffort burstable guaranteed; do echo -n \"$p: \"; kubectl -n kl-lab exec $p -- cat /proc/1/oom_score_adj; done"
+      ],
+      "expect": "guaranteed -997, burstable a value between 2 and 999, besteffort 1000."
+    },
+    {
+      "title": "Break Guaranteed by removing one limit",
+      "why": "A single missing field changes the class.",
+      "commands": [
+        "kubectl -n kl-lab delete pod guaranteed --wait=true",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: almost}\nspec:\n  terminationGracePeriodSeconds: 1\n  containers:\n  - name: c\n    image: busybox:1.36\n    command: [sleep, '3600']\n    resources: {requests: {cpu: 50m, memory: 32Mi}, limits: {memory: 32Mi}}\nEOF",
+        "kubectl -n kl-lab get pod almost -o jsonpath='{.status.qosClass}{\"\\n\"}'"
+      ],
+      "expect": "Burstable: CPU request without an equal CPU limit is not Guaranteed."
+    },
+    {
+      "title": "Show that exceeding a memory limit kills the container regardless of class",
+      "why": "QoS decides eviction order, not whether limits are enforced.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: oom}\nspec:\n  restartPolicy: Never\n  terminationGracePeriodSeconds: 1\n  containers:\n  - name: c\n    image: busybox:1.36\n    command: [sh, -c, 'x=$(head -c 100000000 /dev/zero | tr \"\\0\" a); sleep 5']\n    resources: {requests: {memory: 32Mi}, limits: {memory: 32Mi, cpu: 100m}, }\nEOF",
+        "sleep 15",
+        "kubectl -n kl-lab get pod oom -o jsonpath='{.status.qosClass} {.status.containerStatuses[0].state.terminated.reason} {.status.containerStatuses[0].state.terminated.exitCode}{\"\\n\"}'"
+      ],
+      "expect": "`Guaranteed OOMKilled 137` (class with matching requests and limits, still killed for exceeding its limit)."
+    },
+    {
+      "title": "Prevent accidental BestEffort with a LimitRange and clean up",
+      "why": "Namespace defaults keep unspecified Pods Burstable or Guaranteed.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: LimitRange\nmetadata: {name: defaults}\nspec:\n  limits:\n  - type: Container\n    defaultRequest: {cpu: 50m, memory: 32Mi}\n    default: {memory: 128Mi}\nEOF",
+        "kubectl -n kl-lab run defaulted --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "sleep 3; kubectl -n kl-lab get pod defaulted -o jsonpath='{.status.qosClass}{\"\\n\"}'",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Burstable instead of BestEffort. Lab removed."
+    }
+  ],
+  "interviewAnswer": "QoS is derived from requests and limits: Guaranteed when every container has equal CPU and memory requests and limits, BestEffort when nothing is set, and Burstable for everything else. It determines eviction order under node pressure and the OOM score the kernel uses, with BestEffort first and Guaranteed last, but it does not guarantee scheduling and does not prevent a container from being OOM-killed when it exceeds its own memory limit. I set requests and limits from measured usage, make critical workloads Guaranteed or at least with correct memory requests, and use LimitRange defaults so Pods are not BestEffort by accident.",
+  "commonMistakes": [
+    "Assuming Guaranteed Pods can never be OOM-killed; exceeding their own limit still kills them.",
+    "Forgetting sidecars and init containers when aiming for Guaranteed.",
+    "Setting requests far above real usage to get Guaranteed, wasting capacity.",
+    "Leaving workloads BestEffort in production because no defaults exist.",
+    "Using QoS as a substitute for capacity planning and node reservations."
+  ],
+  "followUps": [
+    "How does the kubelet rank Pods for eviction beyond QoS (priority and usage over requests)?",
+    "Why do many teams omit CPU limits but keep memory limits?",
+    "What do `kube-reserved` and `system-reserved` protect?",
+    "How does the static CPU manager policy use QoS?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

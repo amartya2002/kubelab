@@ -1,0 +1,164 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-pod-ephemeral-storage-unschedulable",
+  "version": "1.0.0",
+  "title": "Pod is Pending because its ephemeral storage request exceeds capacity",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "The Pod requests far more ephemeral storage than any node can allocate. Compare scheduler events with node allocatable values.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "pod"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the stated failure from the supplied manifests or reproduction steps.",
+    "Use Kubernetes status and Events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and kubectl access.",
+    "NetworkPolicy cases need an enforcing CNI; Ingress cases need a compatible controller."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"web\",\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"resources\":{\"requests\":{\"ephemeral-storage\":\"100Ti\"}}}]}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl describe pod web -n kl-question-lab",
+    "kubectl get nodes -o custom-columns=NAME:.metadata.name,EPHEMERAL:.status.allocatable.ephemeral-storage"
+  ],
+  "expectedSymptoms": [
+    "Scheduler reports Insufficient ephemeral-storage."
+  ],
+  "reproductionSteps": [
+    "Create a disposable namespace: kubectl create namespace kl-question-lab",
+    "Download this question YAML and apply it: kubectl apply --namespace kl-question-lab --filename trouble-pod-ephemeral-storage-unschedulable.yaml",
+    "Run the investigation commands shown below to confirm the failure.",
+    "Apply the repair and verify healthy state. Clean up with: kubectl delete namespace kl-question-lab"
+  ],
+  "hints": [
+    "Look for `Insufficient ephemeral-storage`.",
+    "Compare with node allocatable.",
+    "Check units."
+  ],
+  "solutions": [
+    "Set a measured storage request within node capacity and verify scheduling. The 100Ti value is an injected defect, not a recommendation.",
+    "Root cause: The Pod requests far more ephemeral storage than any node can allocate. Compare scheduler events with node allocatable values."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Set a measured storage request within node capacity and verify scheduling. The 100Ti value is an injected defect, not a recommendation.",
+    "optimizedWhy": "A measured request fits real nodes and keeps eviction protection.",
+    "unoptimized": "Remove all storage requests or add nodes before checking the impossible request.",
+    "unoptimizedWhy": "Dropping storage settings hides sizing and risks node disk pressure."
+  },
+  "healthyStateChecks": [
+    "The relevant workload condition or request path recovers.",
+    "The scenario-specific unhealthy status is cleared."
+  ],
+  "brokenStateVerification": [
+    "Scheduler reports Insufficient ephemeral-storage."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl describe pod web -n kl-question-lab",
+      "kubectl get nodes -o custom-columns=NAME:.metadata.name,EPHEMERAL:.status.allocatable.ephemeral-storage"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the disposable namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Workloads & Scheduling"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "Ephemeral storage (container writable layers, logs, emptyDir) is a schedulable resource: `requests.ephemeral-storage`. A request larger than any node's allocatable ephemeral storage yields `Insufficient ephemeral-storage` and the Pod stays Pending forever.",
+    "Compare the request with `kubectl get nodes -o custom-columns=...allocatable.ephemeral-storage`. Fix by right-sizing the request (measure real usage) or by adding capacity, not by removing limits blindly; exceeding the limit later evicts the Pod.",
+    "Mind units: Gi vs G."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Request of 100Ti ephemeral storage.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: web}\nspec:\n  terminationGracePeriodSeconds: 1\n  containers:\n  - name: c\n    image: nginx:1.27-alpine\n    resources: {requests: {ephemeral-storage: 100Ti}}\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 6",
+        "kubectl -n kl-lab get pod web"
+      ],
+      "expect": "`Pending`."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab describe pod web | grep -A2 FailedScheduling",
+        "kubectl get nodes -o custom-columns=NAME:.metadata.name,EPHEMERAL:.status.allocatable.ephemeral-storage"
+      ],
+      "expect": "`Insufficient ephemeral-storage`; nodes show tens of Gi."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab delete pod web --wait=true",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: web}\nspec:\n  terminationGracePeriodSeconds: 1\n  containers:\n  - name: c\n    image: nginx:1.27-alpine\n    resources: {requests: {ephemeral-storage: 200Mi}, limits: {ephemeral-storage: 1Gi}}\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/web --timeout=60s"
+      ],
+      "expect": "Fits and runs."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get pod web -o wide"
+      ],
+      "expect": "Running."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "The request exceeds every node's allocatable ephemeral storage. I compare the scheduler message with node allocatable values, set a measured request and a limit that evicts runaway usage, and verify the Pod schedules; adding capacity is the alternative if the need is real.",
+  "commonMistakes": [
+    "Typos in units.",
+    "No limit, so logs fill the node.",
+    "Removing the request without measuring."
+  ],
+  "followUps": [
+    "What counts as ephemeral storage?",
+    "How does eviction use it?",
+    "emptyDir sizeLimit?"
+  ]
+}

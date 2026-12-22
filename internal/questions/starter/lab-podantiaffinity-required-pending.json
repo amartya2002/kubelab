@@ -1,0 +1,173 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-podantiaffinity-required-pending",
+  "version": "1.1.0",
+  "title": "Replicas Pending: required podAntiAffinity cannot be satisfied",
+  "type": "troubleshooting",
+  "difficulty": "advanced",
+  "description": "To spread replicas, someone used requiredDuringScheduling podAntiAffinity per hostname. On a cluster with fewer nodes than replicas the extra Pods stay Pending.",
+  "collections": [
+    "cka",
+    "interview",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "affinity",
+    "kubernetes",
+    "scheduling"
+  ],
+  "estimatedMinutes": 20,
+  "points": 150,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"spread\",\"labels\":{\"app\":\"spread\"}},\"spec\":{\"replicas\":3,\"selector\":{\"matchLabels\":{\"app\":\"spread\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"spread\"}},\"spec\":{\"containers\":[{\"name\":\"spread\",\"image\":\"nginx:1.27-alpine\"}],\"terminationGracePeriodSeconds\":1,\"affinity\":{\"podAntiAffinity\":{\"requiredDuringSchedulingIgnoredDuringExecution\":[{\"labelSelector\":{\"matchLabels\":{\"app\":\"spread\"}},\"topologyKey\":\"kubernetes.io/hostname\"}]}}}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "Some replicas Pending.",
+    "Event: 0/1 nodes are available: 1 node(s) didn't match pod anti-affinity rules."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~10s, then confirm the broken state: `kubectl describe pod -l app=spread`"
+  ],
+  "setupCommands": [
+    "kubectl get pods -l app=spread -o wide",
+    "kubectl get nodes",
+    "kubectl describe pod -l app=spread | grep -i 'anti-affinity'",
+    "kubectl patch deployment spread --type merge -p '{\"spec\":{\"template\":{\"spec\":{\"affinity\":{\"podAntiAffinity\":{\"requiredDuringSchedulingIgnoredDuringExecution\":null}}}}}}'",
+    "kubectl get pods -l app=spread",
+    "kubectl scale deployment spread --replicas=0",
+    "kubectl wait --for=delete pod -l app=spread --timeout=60s",
+    "kubectl patch deployment spread --type merge -p '{\"spec\":{\"template\":{\"spec\":{\"affinity\":{\"podAntiAffinity\":{\"requiredDuringSchedulingIgnoredDuringExecution\":null,\"preferredDuringSchedulingIgnoredDuringExecution\":[{\"weight\":100,\"podAffinityTerm\":{\"labelSelector\":{\"matchLabels\":{\"app\":\"spread\"}},\"topologyKey\":\"kubernetes.io/hostname\"}}]}}}}}}'",
+    "kubectl scale deployment spread --replicas=3"
+  ],
+  "walkthrough": [
+    {
+      "title": "Count replicas",
+      "why": "Only as many Pods as nodes can run.",
+      "commands": [
+        "kubectl get pods -l app=spread -o wide",
+        "kubectl get nodes"
+      ],
+      "expect": "1 Running, 2 Pending"
+    },
+    {
+      "title": "Read the event",
+      "why": "Names anti-affinity as the filter.",
+      "commands": [
+        "kubectl describe pod -l app=spread | grep -i 'anti-affinity'"
+      ],
+      "expect": "didn't match pod anti-affinity rules"
+    },
+    {
+      "title": "Pick the right primitive",
+      "why": "required = hard rule; preferred = best effort. topologySpreadConstraints with whenUnsatisfiable: ScheduleAnyway is the modern way to spread.",
+      "commands": [],
+      "expect": ""
+    },
+    {
+      "title": "Why a plain patch is not enough",
+      "why": "Anti-affinity is symmetric: the one Running old Pod still carries the required rule, so it also repels the new Pods matching its selector. The rollout deadlocks even after you loosen the template.",
+      "commands": [
+        "kubectl patch deployment spread --type merge -p '{\"spec\":{\"template\":{\"spec\":{\"affinity\":{\"podAntiAffinity\":{\"requiredDuringSchedulingIgnoredDuringExecution\":null}}}}}}'",
+        "kubectl get pods -l app=spread"
+      ],
+      "expect": "A new Pod is Pending too."
+    },
+    {
+      "title": "Break the deadlock: scale to zero, change the rule, scale back",
+      "why": "With no old Pods carrying the hard rule, the soft rule can be satisfied.",
+      "commands": [
+        "kubectl scale deployment spread --replicas=0",
+        "kubectl wait --for=delete pod -l app=spread --timeout=60s",
+        "kubectl patch deployment spread --type merge -p '{\"spec\":{\"template\":{\"spec\":{\"affinity\":{\"podAntiAffinity\":{\"requiredDuringSchedulingIgnoredDuringExecution\":null,\"preferredDuringSchedulingIgnoredDuringExecution\":[{\"weight\":100,\"podAffinityTerm\":{\"labelSelector\":{\"matchLabels\":{\"app\":\"spread\"}},\"topologyKey\":\"kubernetes.io/hostname\"}}]}}}}}}'",
+        "kubectl scale deployment spread --replicas=3"
+      ],
+      "expect": "deployment scaled to 3 and all Running on the single node."
+    }
+  ],
+  "hints": [
+    "required vs preferred.",
+    "topologySpreadConstraints is the newer alternative."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Use preferred anti-affinity or topologySpreadConstraints (maxSkew 1, ScheduleAnyway) unless a hard guarantee is truly needed and capacity exists; remember existing Pods keep repelling new ones until they are gone."
+    ],
+    "inefficientApproaches": [
+      "Keep required rules and add nodes forever.",
+      "Scale down to the node count silently."
+    ],
+    "rootCause": "Hard anti-affinity allows at most one Pod per node, and the cluster has only one node for three replicas."
+  },
+  "solutionAnalysis": {
+    "optimized": "Use preferred anti-affinity or topologySpreadConstraints (maxSkew 1, ScheduleAnyway) unless a hard guarantee is truly needed and capacity exists; remember existing Pods keep repelling new ones until they are gone.",
+    "optimizedWhy": "Spreads when possible without risking un-schedulable replicas during node loss.",
+    "unoptimized": "Keep required rules and add nodes forever.\nScale down to the node count silently.",
+    "unoptimizedWhy": "Hard rules turn every node outage into reduced capacity and Pending Pods."
+  },
+  "solutions": [
+    "Root cause: Hard anti-affinity allows at most one Pod per node, and the cluster has only one node for three replicas.",
+    "Correct approach: Use preferred anti-affinity or topologySpreadConstraints (maxSkew 1, ScheduleAnyway) unless a hard guarantee is truly needed and capacity exists; remember existing Pods keep repelling new ones until they are gone."
+  ],
+  "fixCommands": [
+    "kubectl scale deployment spread --replicas=0",
+    "kubectl wait --for=delete pod -l app=spread --timeout=60s",
+    "kubectl patch deployment spread --type merge -p '{\"spec\":{\"template\":{\"spec\":{\"affinity\":{\"podAntiAffinity\":{\"requiredDuringSchedulingIgnoredDuringExecution\":null,\"preferredDuringSchedulingIgnoredDuringExecution\":[{\"weight\":100,\"podAffinityTerm\":{\"labelSelector\":{\"matchLabels\":{\"app\":\"spread\"}},\"topologyKey\":\"kubernetes.io/hostname\"}}]}}}}}}'",
+    "kubectl scale deployment spread --replicas=3"
+  ],
+  "verifyCommands": [
+    "kubectl get deploy spread   # 3/3",
+    "kubectl get pods -l app=spread -o wide"
+  ],
+  "interviewAnswer": "Required pod anti-affinity is a hard constraint: with N nodes you can have at most N Pods. For resilience without risking Pending Pods I prefer topologySpreadConstraints or preferred anti-affinity.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl get deploy spread   # expect: 3/3"
+  ],
+  "brokenStateVerification": [
+    "kubectl describe pod -l app=spread   # expect: anti-affinity"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get deploy spread"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 10,
+    "broken": {
+      "command": "kubectl describe pod -l app=spread",
+      "contains": "anti-affinity"
+    },
+    "fixed": {
+      "command": "kubectl get deploy spread",
+      "contains": "3/3"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling"
+  }
+}

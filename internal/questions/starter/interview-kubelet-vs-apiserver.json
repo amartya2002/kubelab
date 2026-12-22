@@ -1,0 +1,132 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-kubelet-vs-apiserver",
+  "version": "1.0.0",
+  "title": "A Pod object exists but its status is stale. Which components are responsible?",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "The API server stores and serves object state; the kubelet on the node reports Pod and container status and acts on the PodSpec. The scheduler assigns Pods to nodes, while controllers maintain desired replicas. A stale status can reflect node connectivity, kubelet/runtime failure, API communication, or watch delay. Correlate node conditions, kubelet logs, events, and runtime state.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Identify which component writes the field: users and controllers write spec, the kubelet writes Pod status.",
+    "Check node `Ready` condition and the node Lease renewTime to see whether the kubelet is reporting.",
+    "Check kubelet and runtime logs on the node and the network path both ways (node to API server, API server to kubelet on 10250).",
+    "Avoid `--force --grace-period=0` on StatefulSet Pods before the node is fenced or recovered."
+  ],
+  "solutions": [
+    "Restore the failing control-plane or node communication path and confirm fresh status updates before force-deleting stateful workloads."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Cluster Architecture, Installation & Configuration"
+  },
+  "solutionAnalysis": {
+    "optimized": "Restore the failing control-plane or node communication path and confirm fresh status updates before force-deleting stateful workloads.",
+    "optimizedWhy": "Identifying the component that writes the stale field and restoring that component's health or connectivity makes status accurate again without risking duplicate stateful workloads.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Force-deleting Pods or restarting control-plane components masks the failing node agent and can start a second copy of a workload that is still running on the isolated node."
+  },
+  "deepDive": [
+    "Responsibilities are split. The API server is the front door and the only component that reads and writes etcd; it validates objects and serves watches. The scheduler binds unscheduled Pods to nodes (`spec.nodeName`). Controllers in kube-controller-manager (ReplicaSet, Deployment, Node, Endpoints and more) create and delete objects to match desired state. The kubelet on each node watches Pods assigned to it, drives the container runtime (CRI) and CNI, runs probes, and reports `status` (phase, conditions, container states) back to the API server. A Pod's `spec` is written by users or controllers; its `status` is written almost entirely by the kubelet.",
+    "So a stale or wrong Pod status points at the writer of that field. If the kubelet cannot reach the API server, cannot talk to the runtime, or is down, the status freezes. The Node controller notices missing node heartbeats (Lease objects in `kube-node-lease`, default every 10s; `nodeMonitorGracePeriod` 40s), sets the Node to `Unknown` / NotReady, adds `node.kubernetes.io/unreachable` taints, and after `tolerationSeconds` (default 300s) evicts Pods. Pods on that node may stay `Running` or `Terminating` in the API even though they are gone, because the kubelet is not there to confirm.",
+    "Diagnosis order: (1) Node `Ready` condition and last heartbeat (`kubectl describe node`, `kubectl get lease -n kube-node-lease`). (2) Reachability: can the kubelet reach the API server, and can the API server reach the kubelet (`kubectl logs/exec` need that path, port 10250)? (3) kubelet and runtime health on the node (`systemctl status kubelet containerd`, `journalctl -u kubelet`). (4) Resource pressure (disk, memory, PID) which causes evictions and slow status updates. (5) API server health and watch lag (`kubectl get --raw /readyz?verbose`, apiserver metrics).",
+    "Be careful with force deletion: `kubectl delete pod --force --grace-period=0` removes the API object without confirming the process stopped, which for StatefulSets can create two Pods with the same identity and storage. Fix the node or fence it first."
+  ],
+  "walkthrough": [
+    {
+      "title": "Look at the node heartbeat and conditions",
+      "why": "Node conditions and the Lease show whether the kubelet is reporting.",
+      "commands": [
+        "kubectl get nodes -o wide",
+        "kubectl describe node <node> | sed -n '/Conditions:/,/Addresses:/p'",
+        "kubectl -n kube-node-lease get lease <node> -o jsonpath='{.spec.renewTime}{\"\\n\"}'"
+      ],
+      "expect": "Ready=True and a recent renewTime (within seconds)."
+    },
+    {
+      "title": "Find which component last wrote the Pod status",
+      "why": "managedFields reveals the writer of status.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab run probe --image=nginx:1.27-alpine",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/probe --timeout=90s",
+        "kubectl -n kl-lab get pod probe --show-managed-fields -o jsonpath='{range .metadata.managedFields[*]}{.manager}{\" \"}{.operation}{\" \"}{.subresource}{\"\\n\"}{end}'"
+      ],
+      "expect": "Entries such as `kubectl-run Update`, `kube-scheduler`/`default-scheduler` and `kubelet Update status`: the kubelet owns the status subresource."
+    },
+    {
+      "title": "Simulate a kubelet outage on a disposable kind node",
+      "why": "Stopping the kubelet on a test node reproduces stale status safely. Do this only on a throwaway kind cluster, never on shared or production clusters.",
+      "commands": [
+        "NODE=$(kubectl -n kl-lab get pod probe -o jsonpath='{.spec.nodeName}')",
+        "# podman: podman exec $NODE systemctl stop kubelet     # docker: docker exec $NODE systemctl stop kubelet",
+        "sleep 60; kubectl get node $NODE"
+      ],
+      "expect": "After about 40-60 seconds the node becomes NotReady (Unknown) while the Pod still shows Running."
+    },
+    {
+      "title": "Read what Kubernetes says about it",
+      "why": "Events and taints show the controller's reaction.",
+      "commands": [
+        "kubectl describe node $NODE | grep -E 'Taints|Ready|NodeNotReady|Unknown|Kubelet stopped'",
+        "kubectl -n kl-lab get pod probe -o wide"
+      ],
+      "expect": "Taint `node.kubernetes.io/unreachable:NoExecute`, condition Ready Unknown. The Pod's status is frozen at its last report."
+    },
+    {
+      "title": "Restore the kubelet and watch status freshen",
+      "why": "Recovery of the reporter restores the truth without any force-delete.",
+      "commands": [
+        "# podman: podman exec $NODE systemctl start kubelet",
+        "kubectl wait --for=condition=Ready node/$NODE --timeout=120s",
+        "kubectl -n kl-lab get pod probe -o wide"
+      ],
+      "expect": "Node Ready again and the Pod's status is current."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove the lab namespace.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Removed."
+    }
+  ],
+  "interviewAnswer": "The API server stores and serves objects, the scheduler assigns the node, controllers keep replica counts, and the kubelet is the node agent that runs containers and writes Pod status. So stale status means the writer of that field, usually the kubelet, is unhealthy or cannot reach the API server. I check the Node Ready condition and its Lease heartbeat, kubelet and container runtime health on the node, connectivity to and from the API server, and resource pressure, and I look at taints and eviction timing. I fix the node or its network path and confirm fresh status before force-deleting any Pod, especially stateful ones, because a force delete does not prove the process stopped.",
+  "commonMistakes": [
+    "Force-deleting Pods from an unreachable node and creating duplicate stateful instances.",
+    "Blaming the scheduler or controllers for stale status written by the kubelet.",
+    "Replacing the node before collecting kubelet logs, node events and disk/memory state.",
+    "Assuming `Running` in the API means the container is actually running on the node.",
+    "Restarting the API server when only one node's kubelet is affected."
+  ],
+  "followUps": [
+    "How do node leases and `nodeMonitorGracePeriod` determine when a node is marked unhealthy?",
+    "What is the difference between taint-based eviction and node-pressure eviction?",
+    "Why can `kubectl logs` fail while the Pod is `Running`?",
+    "How do you fence a failed node for StatefulSet safety?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

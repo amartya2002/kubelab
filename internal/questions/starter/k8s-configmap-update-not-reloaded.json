@@ -1,0 +1,156 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "k8s-configmap-update-not-reloaded",
+  "version": "1.0.0",
+  "title": "ConfigMap updated but app still uses old config",
+  "type": "troubleshooting",
+  "difficulty": "beginner",
+  "description": "You edited a ConfigMap but the app behaves as before. Why, and how do you roll config changes reliably?",
+  "collections": [
+    "ckad",
+    "interview"
+  ],
+  "tags": [
+    "configmap",
+    "kubernetes"
+  ],
+  "estimatedMinutes": 15,
+  "points": 50,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "App reads old values."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab && kubectl config set-context --current --namespace kl-lab",
+    "kubectl create configmap cfg --from-literal=COLOR=blue",
+    "kubectl create deployment c --image=busybox:1.36 -- sh -c 'while true; do echo $COLOR; sleep 5; done'",
+    "kubectl set env deploy/c --from=configmap/cfg",
+    "kubectl create configmap cfg --from-literal=COLOR=green -o yaml --dry-run=client | kubectl apply -f -",
+    "kubectl logs deploy/c --tail=2"
+  ],
+  "setupCommands": [
+    "kubectl logs deploy/c --tail=2"
+  ],
+  "hints": [
+    "Compare API object vs process view.",
+    "Roll out to pick up env changes.",
+    "Automate with checksum annotations."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Env vars are read once at container start; mounted files update eventually (not with subPath) but the app must re-read them. Trigger a rollout: kubectl rollout restart, or hash the config into a Pod annotation (Helm/Kustomize configMapGenerator)."
+    ],
+    "inefficientApproaches": [
+      "Wait for it to update."
+    ],
+    "rootCause": "Env from ConfigMap is resolved only at container creation."
+  },
+  "solutionAnalysis": {
+    "optimized": "Env vars are read once at container start; mounted files update eventually (not with subPath) but the app must re-read them. Trigger a rollout: kubectl rollout restart, or hash the config into a Pod annotation (Helm/Kustomize configMapGenerator).",
+    "optimizedWhy": "A template change gives controlled rollout and rollback.",
+    "unoptimized": "Wait for it to update.",
+    "unoptimizedWhy": "Waiting never updates a frozen environment."
+  },
+  "solutions": [
+    "Root cause: Env from ConfigMap is resolved only at container creation.",
+    "Correct approach: Env vars are read once at container start; mounted files update eventually (not with subPath) but the app must re-read them. Trigger a rollout: kubectl rollout restart, or hash the config into a Pod annotation (Helm/Kustomize configMapGenerator)."
+  ],
+  "fixCommands": [
+    "kubectl rollout restart deploy/c"
+  ],
+  "verifyCommands": [
+    "kubectl logs deploy/c --tail=1   # green"
+  ],
+  "certificationDomains": {
+    "ckad": "Application Environment, Configuration and Security"
+  },
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Config delivered as environment variables is frozen at container start; config delivered as a whole-volume mount updates on disk after the kubelet sync period but the process must reread it; `subPath` mounts never update. So 'I edited the ConfigMap and nothing changed' is the default behavior, not a bug.",
+    "Reliable rollout patterns: change the Pod template whenever config changes (Helm checksum annotation, Kustomize hashed ConfigMap names), or use `kubectl rollout restart`. For apps that support reload, send a signal or use a reloader sidecar and document it.",
+    "Always verify what the running process sees (`printenv`, `cat`), not what the API object says."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "App prints a greeting from an env var; the ConfigMap is then changed.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create configmap c --from-literal=GREETING=hello",
+        "kubectl -n kl-lab create deployment c --image=busybox:1.36 -- sh -c 'while true; do echo $GREETING; sleep 3; done'",
+        "kubectl -n kl-lab set env deployment/c --from=configmap/c",
+        "kubectl -n kl-lab rollout status deployment/c --timeout=90s",
+        "kubectl -n kl-lab patch configmap c -p '{\"data\":{\"GREETING\":\"hola\"}}'"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 8",
+        "kubectl -n kl-lab logs deploy/c --tail=2"
+      ],
+      "expect": "Still `hello`."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get configmap c -o jsonpath='{.data}{\"\\n\"}'",
+        "kubectl -n kl-lab get deploy c -o jsonpath='{.spec.template.spec.containers[0].envFrom}{\"\\n\"}'"
+      ],
+      "expect": "ConfigMap has `hola`; env imported at start only."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab rollout restart deployment/c",
+        "kubectl -n kl-lab rollout status deployment/c --timeout=90s"
+      ],
+      "expect": "New Pod started."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "sleep 6",
+        "kubectl -n kl-lab logs deploy/c --tail=1"
+      ],
+      "expect": "`hola`."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "Env-based config is read at container start and subPath mounts never refresh, so editing the ConfigMap does not change running processes. I prove it by comparing the ConfigMap with the process view, then roll out with a Pod-template change (checksum annotation or versioned ConfigMap) or rollout restart, and verify the logs of the new Pod.",
+  "commonMistakes": [
+    "Deleting Pods by hand.",
+    "Expecting live env updates.",
+    "Using subPath for changing config."
+  ],
+  "followUps": [
+    "Hashed ConfigMap names?",
+    "Reloader?",
+    "Immutable ConfigMaps?"
+  ]
+}

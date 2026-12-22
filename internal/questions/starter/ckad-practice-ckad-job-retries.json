@@ -1,0 +1,140 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "ckad-practice-ckad-job-retries",
+  "version": "1.0.0",
+  "title": "Bound retries for a failing Job",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "A batch task is deterministic and repeated failures would waste cluster resources.",
+  "collections": [
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "ckad",
+    "practice",
+    "application-deployment"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl describe job task -n batch; kubectl get pods -n batch -l job-name=task"
+  ],
+  "hints": [
+    "Default `backoffLimit` is 6 with exponential delays; lower it for deterministic failures.",
+    "Add `activeDeadlineSeconds` to cap total runtime and `ttlSecondsAfterFinished` for cleanup.",
+    "`restartPolicy: Never` keeps one Pod per attempt with its logs.",
+    "`podFailurePolicy` can fail fast on specific exit codes."
+  ],
+  "solutions": [
+    "Set backoffLimit to a deliberate small value and activeDeadlineSeconds; inspect Pod termination reason and logs for diagnosis."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Set backoffLimit to a deliberate small value and activeDeadlineSeconds; inspect Pod termination reason and logs for diagnosis.",
+    "optimizedWhy": "Bounding retries and runtime, and failing fast on permanent errors, saves resources while keeping transient-error resilience where it matters.",
+    "unoptimized": "Leaving retries unbounded or deleting Pods manually can create a retry storm without fixing the cause.",
+    "unoptimizedWhy": "Defaults retry deterministic failures needlessly and leave Pods and Jobs behind."
+  },
+  "certificationDomains": {
+    "ckad": "Application Deployment"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A Job retries failed Pods until it reaches `backoffLimit` (default 6), with exponential back-off between attempts (10s, 20s, 40s, capped at six minutes). For a deterministic failure (bad arguments, missing file), retrying never succeeds and only wastes cluster resources and time, so set a low `backoffLimit` (0 to 2) and an `activeDeadlineSeconds` to cap total runtime. When the limit is reached the Job gets condition `Failed` with reason `BackoffLimitExceeded` and stops creating Pods.",
+    "`restartPolicy` interacts: with `Never`, each failure creates a new Pod (visible attempts, each log kept), counting against `backoffLimit`; with `OnFailure` the same Pod's container is restarted in place and the counter increments on restarts, which keeps fewer Pods but loses earlier logs (use `--previous`). Newer clusters offer `backoffLimitPerIndex` for Indexed Jobs and `podFailurePolicy` to fail fast on specific exit codes (for example exit code 42 means a non-retriable error) or to ignore disruptions such as preemption.",
+    "Cleanup and observability: `ttlSecondsAfterFinished` removes finished Jobs and Pods automatically; failed Pods remain until then so you can read logs. Always check what failed (`kubectl logs`, exit code) before choosing limits: retries are appropriate for transient errors like network timeouts, not for logic bugs. The Pod template of a Job is immutable, so retry after a fix by creating a new Job."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a failing Job with the default backoffLimit",
+      "why": "It will retry six times with growing delays.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: batch/v1\nkind: Job\nmetadata: {name: task-default}\nspec:\n  template:\n    spec:\n      restartPolicy: Never\n      terminationGracePeriodSeconds: 1\n      containers: [{name: c, image: 'busybox:1.36', command: [sh, -c, 'echo bad input >&2; exit 2']}]\nEOF",
+        "sleep 60",
+        "kubectl -n kl-lab get pods -l job-name=task-default",
+        "kubectl -n kl-lab get job task-default"
+      ],
+      "expect": "Several `Error` Pods accumulating and growing delays between them (the full limit takes several minutes)."
+    },
+    {
+      "title": "Create the bounded version",
+      "why": "Low retry count and a total deadline.",
+      "commands": [
+        "kubectl -n kl-lab delete job task-default",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: batch/v1\nkind: Job\nmetadata: {name: task}\nspec:\n  backoffLimit: 1\n  activeDeadlineSeconds: 120\n  ttlSecondsAfterFinished: 600\n  template:\n    spec:\n      restartPolicy: Never\n      terminationGracePeriodSeconds: 1\n      containers: [{name: c, image: 'busybox:1.36', command: [sh, -c, 'echo bad input >&2; exit 2']}]\nEOF",
+        "sleep 45",
+        "kubectl -n kl-lab get pods -l job-name=task",
+        "kubectl -n kl-lab get job task -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{\"\\n\"}{end}'"
+      ],
+      "expect": "Two Error Pods (initial plus one retry) and `Failed=True BackoffLimitExceeded`."
+    },
+    {
+      "title": "Read why it failed",
+      "why": "Decide whether retries ever make sense.",
+      "commands": [
+        "kubectl -n kl-lab logs -l job-name=task --tail=3 --prefix",
+        "kubectl -n kl-lab get pod -l job-name=task -o jsonpath='{range .items[*]}{.metadata.name} exit={.status.containerStatuses[0].state.terminated.exitCode}{\"\\n\"}{end}'"
+      ],
+      "expect": "The same message and exit code 2 each time: deterministic, so retrying is waste."
+    },
+    {
+      "title": "Use podFailurePolicy to fail fast on a known permanent error",
+      "why": "Exit code 2 stops the Job immediately, with no retries.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: batch/v1\nkind: Job\nmetadata: {name: task-fast}\nspec:\n  backoffLimit: 6\n  podFailurePolicy:\n    rules:\n    - action: FailJob\n      onExitCodes: {containerName: c, operator: In, values: [2]}\n  template:\n    spec:\n      restartPolicy: Never\n      terminationGracePeriodSeconds: 1\n      containers: [{name: c, image: 'busybox:1.36', command: [sh, -c, 'echo bad input >&2; exit 2']}]\nEOF",
+        "sleep 15",
+        "kubectl -n kl-lab get pods -l job-name=task-fast",
+        "kubectl -n kl-lab get job task-fast -o jsonpath='{range .status.conditions[*]}{.type} {.reason}{\"\\n\"}{end}'"
+      ],
+      "expect": "A single Pod and `Failed ... PodFailurePolicy`."
+    },
+    {
+      "title": "Fix and retry with a new Job",
+      "why": "The template is immutable; use a new Job once the cause is fixed.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: batch/v1\nkind: Job\nmetadata: {name: task-v2}\nspec:\n  backoffLimit: 1\n  activeDeadlineSeconds: 120\n  template:\n    spec:\n      restartPolicy: Never\n      terminationGracePeriodSeconds: 1\n      containers: [{name: c, image: 'busybox:1.36', command: [sh, -c, 'echo good input; exit 0']}]\nEOF",
+        "kubectl -n kl-lab wait --for=condition=complete job/task-v2 --timeout=60s",
+        "kubectl -n kl-lab logs job/task-v2"
+      ],
+      "expect": "`condition met` and `good input`."
+    },
+    {
+      "title": "Clean up",
+      "why": "TTL handles finished Jobs automatically in real clusters.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "I set a low backoffLimit (0 to 2 for deterministic tasks) and an activeDeadlineSeconds, add ttlSecondsAfterFinished for cleanup, and where supported use podFailurePolicy to fail the Job immediately on known permanent exit codes. I choose restartPolicy Never to keep each attempt's Pod and logs. Before choosing limits I read the logs and exit code, because retries suit transient errors, not logic bugs, and after fixing the cause I create a new Job since the template is immutable.",
+  "commonMistakes": [
+    "Retrying deterministic failures six times.",
+    "Using `OnFailure` and then losing earlier logs.",
+    "No deadline, so a hung Job runs forever.",
+    "Trying to edit the Pod template of a Job.",
+    "Never cleaning up finished Jobs and Pods."
+  ],
+  "followUps": [
+    "What are `backoffLimitPerIndex` and `maxFailedIndexes`?",
+    "How do you ignore disruptions (preemption) in `podFailurePolicy`?",
+    "What is the difference between `backoffLimit` and `activeDeadlineSeconds`?",
+    "How do you design a Job to be idempotent?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

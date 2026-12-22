@@ -1,0 +1,124 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-api-deprecation",
+  "version": "1.0.0",
+  "title": "How should a team respond when a Kubernetes API version is deprecated or removed?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Read the cluster’s supported API versions and migration guidance, identify affected manifests and clients, and update to a served stable API version while preserving semantics. Deprecated-version warnings may appear before removal. Check CRD versions separately from built-in APIs. Validate against the target cluster and review conversion/storage behavior before upgrading production.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Deprecated means still served with a warning; removed means requests fail. Check which release removes the version you use.",
+    "`kubectl get --raw /metrics | grep apiserver_requested_deprecated_apis` shows deprecated APIs that clients are really calling.",
+    "Scan Git and Helm releases statically (pluto, kubent). Live metrics miss anything that is not called right now.",
+    "Check CRD `served`/`storage` versions and operator compatibility separately from built-in APIs."
+  ],
+  "solutions": [
+    "Update manifests, clients, and CRDs through a staged compatibility plan and test against the next cluster version before upgrading."
+  ],
+  "contentStatus": "draft-unverified",
+  "solutionAnalysis": {
+    "optimized": "Update manifests, clients, and CRDs through a staged compatibility plan and test against the next cluster version before upgrading.",
+    "optimizedWhy": "A staged plan (inventory live callers, scan manifests, migrate, validate on the target version) finds every break before it can cause an outage and keeps the production cluster untouched until the change is proven.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Upgrading first and fixing errors afterward turns a plannable migration into an incident: controllers and CI jobs fail on removed endpoints while the cluster is already on the new version."
+  },
+  "deepDive": [
+    "Kubernetes APIs move through alpha, beta and GA. A beta or GA API version is deprecated first (still served, API server returns a warning header) and removed later (requests fail with `no matches for kind \"X\" in version \"Y\"`). The policy guarantees a minimum lifetime: GA versions are supported for at least 12 months or three releases after deprecation, beta for 9 months or three releases. Removal is announced in the release notes and in the Deprecated API Migration Guide, always before the upgrade that actually drops the version.",
+    "Removal bites in three places. Manifests and Helm charts stored in Git (`apiVersion: networking.k8s.io/v1beta1`), automation that calls the API (CI scripts, operators, controllers with embedded clients), and objects already stored in etcd. The third is subtle: objects are stored in one storage version and the API server converts between served versions, so after a version is removed clients reading the old version fail even though the data is still there. Upgrading the cluster first and discovering the problem second is the typical outage.",
+    "CRDs are a separate story. A CRD lists `versions[]` with `served` and `storage` flags plus an optional conversion webhook. Operators decide when old CRD versions go away, not Kubernetes. Before an upgrade you must also check that the operator or Helm chart version you run supports the new Kubernetes minor.",
+    "The safe workflow is: (1) discover what is actually in use, using API server metrics `apiserver_requested_deprecated_apis` and audit logs, plus a static scan of repos with tools like pluto or kubent; (2) migrate manifests to the stable version (for example `Ingress` `extensions/v1beta1` -> `networking.k8s.io/v1`, which also changed `pathType` and the backend schema, so it is not a find-and-replace); (3) test on a cluster of the target version; (4) upgrade."
+  ],
+  "walkthrough": [
+    {
+      "title": "See which API versions the cluster serves",
+      "why": "Discovery tells you what your client can use right now and what the cluster has removed.",
+      "commands": [
+        "kubectl api-versions | sort | head -40",
+        "kubectl api-resources --api-group=networking.k8s.io"
+      ],
+      "expect": "A list such as networking.k8s.io/v1, apps/v1, batch/v1. Versions marked v1beta1 for built-in groups are the ones to watch."
+    },
+    {
+      "title": "Ask the API server which deprecated APIs are being called",
+      "why": "This metric counts requests per deprecated resource version, showing what live clients still use.",
+      "commands": [
+        "kubectl get --raw /metrics | grep apiserver_requested_deprecated_apis"
+      ],
+      "expect": "Lines like `apiserver_requested_deprecated_apis{group=\"...\",removed_release=\"1.32\",resource=\"...\",version=\"v1beta1\"} 1`. The removed_release label tells you the upgrade that breaks it. Empty output means no deprecated API has been requested since the API server started."
+    },
+    {
+      "title": "Observe a deprecation warning yourself",
+      "why": "Warnings arrive as response headers and kubectl prints them. Knowing what they look like lets you grep CI logs for them.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply --dry-run=server -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: warn-demo\nspec:\n  containers:\n  - name: c\n    image: busybox:1.36\n    command: [sleep, '3600']\nEOF"
+      ],
+      "expect": "On current Kubernetes this prints `pod/warn-demo created (server dry run)` with no warning, because v1 Pod is stable. A manifest using a deprecated version prints `Warning: <kind> ... is deprecated in v1.X+, unavailable in v1.Y+; use <new version>`."
+    },
+    {
+      "title": "Scan stored manifests and Helm releases",
+      "why": "Static scanning catches what is in repos and in release secrets, including things no client has requested recently.",
+      "commands": [
+        "# example with pluto: pluto detect-files -d ./manifests",
+        "# in-cluster Helm releases: pluto detect-helm -o wide",
+        "# plain grep fallback: grep -R \"apiVersion: .*beta\" ./manifests"
+      ],
+      "expect": "A table with resource, deprecated version, replacement version and removal release. Zero rows is the goal."
+    },
+    {
+      "title": "Migrate semantically, not textually",
+      "why": "A version bump can change required fields. Example: Ingress v1 requires `pathType` and `backend.service.name/port`, and `ingressClassName` replaces the annotation.",
+      "commands": [
+        "kubectl convert -f old-ingress.yaml --output-version networking.k8s.io/v1   # needs the kubectl-convert plugin",
+        "kubectl -n kl-lab apply --dry-run=server -f new-ingress.yaml"
+      ],
+      "expect": "The server dry-run accepts the new manifest. Review the diff: pathType, backend structure and class selection changed."
+    },
+    {
+      "title": "Validate against the target version before upgrading",
+      "why": "Servers of the target version are the only reliable test. Use a kind cluster of the next minor or a staging cluster.",
+      "commands": [
+        "kind create cluster --name next --image kindest/node:v<next-minor>",
+        "kubectl --context kind-next apply --dry-run=server -f ./manifests -R"
+      ],
+      "expect": "Every manifest validates. Any `no matches for kind` error is a blocker you fix before the production upgrade."
+    }
+  ],
+  "interviewAnswer": "I treat API removal as an upgrade blocker with an inventory step. I find usage from three sources: the apiserver_requested_deprecated_apis metric and audit logs for live callers, a static scan with pluto or kubent for manifests and Helm releases, and a check of CRD versions and operator compatibility. Then I migrate to the stable version, remembering that schema changes (Ingress pathType, PodDisruptionBudget, CronJob) make it more than a find-and-replace. I validate against a cluster running the target version, using server-side dry-run, and only then upgrade, one minor at a time, reading the release notes' deprecation section first.",
+  "commonMistakes": [
+    "Upgrading the cluster first and discovering removed APIs afterward; failures show up as `no matches for kind`.",
+    "Relying only on the cluster's current state and missing manifests in Git or Helm charts that deploy rarely.",
+    "Changing only apiVersion and ignoring schema changes (for example Ingress v1 pathType and backend format).",
+    "Forgetting operators and controllers that embed old client libraries and call removed endpoints.",
+    "Skipping minor versions during upgrade, which breaks the supported version skew."
+  ],
+  "followUps": [
+    "What does `storageVersion` mean and what happens to objects stored with an old version when it is removed?",
+    "How would you gate CI so manifests using deprecated APIs fail the pipeline?",
+    "What changed between Ingress extensions/v1beta1 and networking.k8s.io/v1?",
+    "How do conversion webhooks let a CRD serve multiple versions?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

@@ -1,0 +1,78 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-obs-golden-signals-slo-error-budget",
+  "version": "1.1.0",
+  "title": "SLIs, SLOs and error budgets: defining and alerting on reliability",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "Define SLI, SLO and error budget. Pick SLIs for an HTTP API, compute the allowed downtime for 99.9%, and explain burn-rate alerting.",
+  "collections": [
+    "devops-observability",
+    "interview"
+  ],
+  "tags": [
+    "alerting",
+    "observability",
+    "slo",
+    "sre"
+  ],
+  "estimatedMinutes": 15,
+  "points": 150,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Gives definitions and arithmetic.",
+      "Uses user-centric SLIs.",
+      "Explains burn-rate alerts and error budget policy."
+    ],
+    "inefficientApproaches": [
+      "Alerting on CPU > 80%.",
+      "Targeting 100% availability."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Gives definitions and arithmetic.\nUses user-centric SLIs.\nExplains burn-rate alerts and error budget policy.",
+    "optimizedWhy": "An SLI is a measured indicator of service quality (e.g. fraction of requests with status < 500 and latency < 300ms), an SLO is the target for it over a window (99.9% over 30 days), the error budget is 100% minus the SLO (0.1% = about 43 minutes per 30 days) that you may spend on failures and risky releases. Alert on burn rate rather than raw errors: a 14.4x burn over 1h (and confirmed over 5m) consumes 2% of the 30-day budget and pages; slower burns (6x over 6h, 1x over 3d) create tickets. When the budget is exhausted, freeze risky changes and focus on reliability.",
+    "unoptimized": "Alerting on CPU > 80%.\nTargeting 100% availability.",
+    "unoptimizedWhy": "High CPU may be harmless; 100% is impossible and prevents change."
+  },
+  "solutions": [
+    "An SLI is a measured indicator of service quality (e.g. fraction of requests with status < 500 and latency < 300ms), an SLO is the target for it over a window (99.9% over 30 days), the error budget is 100% minus the SLO (0.1% = about 43 minutes per 30 days) that you may spend on failures and risky releases. Alert on burn rate rather than raw errors: a 14.4x burn over 1h (and confirmed over 5m) consumes 2% of the 30-day budget and pages; slower burns (6x over 6h, 1x over 3d) create tickets. When the budget is exhausted, freeze risky changes and focus on reliability."
+  ],
+  "interviewAnswer": "An SLI is a measured indicator of service quality (e.g. fraction of requests with status < 500 and latency < 300ms), an SLO is the target for it over a window (99.9% over 30 days), the error budget is 100% minus the SLO (0.1% = about 43 minutes per 30 days) that you may spend on failures and risky releases. Alert on burn rate rather than raw errors: a 14.4x burn over 1h (and confirmed over 5m) consumes 2% of the 30-day budget and pages; slower burns (6x over 6h, 1x over 3d) create tickets. When the budget is exhausted, freeze risky changes and focus on reliability.",
+  "deepDive": [
+    "Golden signals: latency (success vs error separately), traffic, errors, saturation. RED for services (rate, errors, duration), USE for resources (utilisation, saturation, errors).",
+    "99.9% over 30 days = 43.2 min; 99.95% = 21.6 min; 99.99% = 4.3 min. Each extra nine costs disproportionately more; internal dependencies need higher SLOs than the service built on them.",
+    "Multi-window multi-burn-rate alerts reduce noise and detect both fast outages and slow leaks. Symptoms (user-visible) page, causes (CPU high) generally do not."
+  ],
+  "followUps": [
+    "How do you choose a latency SLI threshold?",
+    "What is an error budget policy?",
+    "How do you write the Prometheus burn-rate alert?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Compute budgets",
+      "why": "Pure arithmetic you can do in a shell.",
+      "commands": [
+        "python3 -c \"for s in (99.0,99.9,99.95,99.99): print(s, round((100-s)/100*30*24*60,1), 'min/30d')\""
+      ],
+      "expect": "99.9 -> 43.2 min"
+    }
+  ],
+  "setupCommands": [
+    "python3 -c \"for s in (99.0,99.9,99.95,99.99): print(s, round((100-s)/100*30*24*60,1), 'min/30d')\""
+  ],
+  "reproductionSteps": [
+    "Compute budgets: `python3 -c \"for s in (99.0,99.9,99.95,99.99): print(s, round((100-s)/100*30*24*60,1), 'min/30d')\"`"
+  ]
+}

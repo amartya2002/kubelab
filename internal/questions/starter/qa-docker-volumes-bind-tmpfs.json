@@ -1,0 +1,84 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-docker-volumes-bind-tmpfs",
+  "version": "1.1.0",
+  "title": "Volumes vs bind mounts vs tmpfs: where does container data live?",
+  "type": "interview",
+  "difficulty": "beginner",
+  "description": "A container's data disappears when it is removed. Compare volumes, bind mounts and tmpfs, and explain how Kubernetes concepts map onto them.",
+  "collections": [
+    "devops-docker",
+    "interview"
+  ],
+  "tags": [
+    "docker",
+    "storage",
+    "volumes"
+  ],
+  "estimatedMinutes": 8,
+  "points": 50,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Describes all three plus writable layer.",
+      "Maps to Kubernetes."
+    ],
+    "inefficientApproaches": [
+      "Storing database files in the container filesystem."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Describes all three plus writable layer.\nMaps to Kubernetes.",
+    "optimizedWhy": "The container's writable layer is deleted with the container. A named volume is managed by Docker, lives under /var/lib/docker/volumes and survives container removal; a bind mount maps a host path into the container (good for dev source code, but tied to host layout and permissions); tmpfs is memory-backed and disappears at stop (good for secrets/scratch). In Kubernetes: emptyDir ~ per-Pod scratch (optionally tmpfs with medium: Memory), PersistentVolumeClaim ~ named volume, hostPath ~ bind mount (avoid in production).",
+    "unoptimized": "Storing database files in the container filesystem.",
+    "unoptimizedWhy": "docker rm loses the data."
+  },
+  "solutions": [
+    "The container's writable layer is deleted with the container. A named volume is managed by Docker, lives under /var/lib/docker/volumes and survives container removal; a bind mount maps a host path into the container (good for dev source code, but tied to host layout and permissions); tmpfs is memory-backed and disappears at stop (good for secrets/scratch). In Kubernetes: emptyDir ~ per-Pod scratch (optionally tmpfs with medium: Memory), PersistentVolumeClaim ~ named volume, hostPath ~ bind mount (avoid in production)."
+  ],
+  "interviewAnswer": "The container's writable layer is deleted with the container. A named volume is managed by Docker, lives under /var/lib/docker/volumes and survives container removal; a bind mount maps a host path into the container (good for dev source code, but tied to host layout and permissions); tmpfs is memory-backed and disappears at stop (good for secrets/scratch). In Kubernetes: emptyDir ~ per-Pod scratch (optionally tmpfs with medium: Memory), PersistentVolumeClaim ~ named volume, hostPath ~ bind mount (avoid in production).",
+  "deepDive": [
+    "Permissions are the usual pain: a bind mount keeps host UID/GID, so a non-root container user may not write. Fix with matching UID or init chown. Docker Desktop on macOS adds a file-sharing layer that is slower.",
+    "Backups: docker run --rm -v vol:/data -v $PWD:/backup alpine tar czf /backup/vol.tgz -C /data .  Do not rely on the writable layer for state."
+  ],
+  "followUps": [
+    "How do you back up a volume?",
+    "What is a volume driver?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Prove a volume outlives a container",
+      "why": "Write, remove, re-attach.",
+      "commands": [
+        "docker volume create kl-vol",
+        "docker run --rm -v kl-vol:/data alpine sh -c 'echo persisted > /data/f'",
+        "docker run --rm -v kl-vol:/data alpine cat /data/f"
+      ],
+      "expect": "persisted"
+    }
+  ],
+  "setupCommands": [
+    "docker volume create kl-vol",
+    "docker run --rm -v kl-vol:/data alpine sh -c 'echo persisted > /data/f'",
+    "docker run --rm -v kl-vol:/data alpine cat /data/f"
+  ],
+  "reproductionSteps": [
+    "Prove a volume outlives a container: `docker volume create kl-vol`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "docker volume rm kl-vol"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  }
+}

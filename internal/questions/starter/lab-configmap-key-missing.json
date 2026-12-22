@@ -1,0 +1,158 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-configmap-key-missing",
+  "version": "1.1.0",
+  "title": "CreateContainerConfigError: ConfigMap key not found",
+  "type": "troubleshooting",
+  "difficulty": "beginner",
+  "description": "A Pod never starts after someone renamed a ConfigMap key. Find it using events and repair it without deleting the Deployment.",
+  "collections": [
+    "cka",
+    "ckad",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "config",
+    "configmap",
+    "kubernetes"
+  ],
+  "estimatedMinutes": 20,
+  "points": 50,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\",\"metadata\":{\"name\":\"app-config\"},\"data\":{\"log_level\":\"debug\"}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"api\",\"labels\":{\"app\":\"api\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"api\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"api\"}},\"spec\":{\"containers\":[{\"name\":\"api\",\"image\":\"busybox:1.36\",\"env\":[{\"name\":\"LOG_LEVEL\",\"valueFrom\":{\"configMapKeyRef\":{\"name\":\"app-config\",\"key\":\"LOG_LEVEL\"}}}],\"command\":[\"sh\",\"-c\",\"echo level=$LOG_LEVEL; sleep 3600\"]}],\"terminationGracePeriodSeconds\":1}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "STATUS CreateContainerConfigError.",
+    "Event: couldn't find key LOG_LEVEL in ConfigMap kl-lab/app-config."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~12s, then confirm the broken state: `kubectl get pods -l app=api`"
+  ],
+  "setupCommands": [
+    "kubectl get pods -l app=api",
+    "kubectl describe pod -l app=api | sed -n '/Events/,$p'",
+    "kubectl get configmap app-config -o jsonpath='{.data}'",
+    "kubectl patch configmap app-config --type merge -p '{\"data\":{\"LOG_LEVEL\":\"debug\"}}'"
+  ],
+  "walkthrough": [
+    {
+      "title": "Check status",
+      "why": "CreateContainerConfigError happens before the container exists: the kubelet could not build its config.",
+      "commands": [
+        "kubectl get pods -l app=api"
+      ],
+      "expect": "CreateContainerConfigError"
+    },
+    {
+      "title": "Read the event",
+      "why": "It names the missing key and ConfigMap.",
+      "commands": [
+        "kubectl describe pod -l app=api | sed -n '/Events/,$p'"
+      ],
+      "expect": "couldn't find key LOG_LEVEL in ConfigMap"
+    },
+    {
+      "title": "Compare keys",
+      "why": "ConfigMap keys are case-sensitive.",
+      "commands": [
+        "kubectl get configmap app-config -o jsonpath='{.data}'"
+      ],
+      "expect": "{\"log_level\":\"debug\"}"
+    },
+    {
+      "title": "Fix the data",
+      "why": "Add the key the Pod expects; the kubelet retries automatically, no Pod recreation needed.",
+      "commands": [
+        "kubectl patch configmap app-config --type merge -p '{\"data\":{\"LOG_LEVEL\":\"debug\"}}'"
+      ],
+      "expect": "configmap/app-config patched"
+    }
+  ],
+  "hints": [
+    "Names are case-sensitive.",
+    "Events show the exact key."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Read the event, fix the ConfigMap key (or the reference) at its source."
+    ],
+    "inefficientApproaches": [
+      "Mark the reference optional: true.",
+      "Delete and recreate the Pod."
+    ],
+    "rootCause": "The Pod references key LOG_LEVEL but the ConfigMap only contains log_level (keys are case-sensitive)."
+  },
+  "solutionAnalysis": {
+    "optimized": "Read the event, fix the ConfigMap key (or the reference) at its source.",
+    "optimizedWhy": "One object changes; the kubelet retries the container creation on its own.",
+    "unoptimized": "Mark the reference optional: true.\nDelete and recreate the Pod.",
+    "unoptimizedWhy": "optional hides a real misconfiguration so the app starts with an empty value and fails later; recreating the Pod does not change the missing key."
+  },
+  "solutions": [
+    "Root cause: The Pod references key LOG_LEVEL but the ConfigMap only contains log_level (keys are case-sensitive).",
+    "Correct approach: Read the event, fix the ConfigMap key (or the reference) at its source."
+  ],
+  "fixCommands": [
+    "kubectl patch configmap app-config --type merge -p '{\"data\":{\"LOG_LEVEL\":\"debug\"}}'"
+  ],
+  "verifyCommands": [
+    "kubectl rollout status deployment/api",
+    "kubectl logs deploy/api   # level=debug"
+  ],
+  "interviewAnswer": "CreateContainerConfigError means the kubelet could not assemble the container config, typically a missing ConfigMap/Secret or key. The event message names it, and fixing the referenced object lets the kubelet retry without recreating the Pod.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl logs deploy/api   # expect: level=debug"
+  ],
+  "brokenStateVerification": [
+    "kubectl get pods -l app=api   # expect: CreateContainerConfigError"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl logs deploy/api"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 12,
+    "broken": {
+      "command": "kubectl get pods -l app=api",
+      "contains": "CreateContainerConfigError"
+    },
+    "fixed": {
+      "command": "kubectl logs deploy/api",
+      "contains": "level=debug"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Environment, Configuration and Security"
+  }
+}

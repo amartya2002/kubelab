@@ -1,0 +1,169 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "k8s-oomkilled-memory-limit",
+  "version": "1.0.0",
+  "title": "Container restarts with OOMKilled under load",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A worker Pod restarts every few minutes. Logs end abruptly with no stack trace. Prove the cause and choose a correct fix.",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "kubernetes",
+    "oom",
+    "resources",
+    "troubleshooting"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"hog\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"hog\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"hog\"}},\"spec\":{\"containers\":[{\"name\":\"hog\",\"image\":\"polinux/stress:1.0.4\",\"command\":[\"stress\"],\"args\":[\"--vm\",\"1\",\"--vm-bytes\",\"150M\",\"--vm-hang\",\"1\"],\"resources\":{\"requests\":{\"memory\":\"32Mi\"},\"limits\":{\"memory\":\"64Mi\"}}}],\"terminationGracePeriodSeconds\":1}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "RESTARTS counter keeps increasing.",
+    "Last State: Terminated, Reason: OOMKilled, Exit Code: 137."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab && kubectl config set-context --current --namespace kl-lab",
+    "kubectl apply -f scenario.yaml   # the manifest below allocates more memory than its limit",
+    "kubectl get pods -w"
+  ],
+  "setupCommands": [
+    "kubectl get pod -l app=hog -o jsonpath='{.items[0].status.containerStatuses[0].lastState}'",
+    "kubectl describe pod -l app=hog | grep -A5 'Last State'",
+    "kubectl top pod   # needs metrics-server"
+  ],
+  "hints": [
+    "`lastState.terminated.reason`.",
+    "Logs end abruptly.",
+    "Measure usage."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Confirm OOMKilled (exit 137) in lastState.",
+      "Measure real usage (kubectl top, or app metrics) under normal load.",
+      "Set memory request close to steady-state use and limit with headroom; or fix the leak if usage grows without bound."
+    ],
+    "inefficientApproaches": [
+      "Remove the memory limit entirely.",
+      "Raise the limit to a huge value like 8Gi without measuring.",
+      "Add more replicas."
+    ],
+    "rootCause": "The container allocates ~150Mi while its memory limit is 64Mi. The kernel cgroup OOM killer terminates the process (SIGKILL, exit 137)."
+  },
+  "solutionAnalysis": {
+    "optimized": "Confirm OOMKilled (exit 137) in lastState.\nMeasure real usage (kubectl top, or app metrics) under normal load.\nSet memory request close to steady-state use and limit with headroom; or fix the leak if usage grows without bound.",
+    "optimizedWhy": "Evidence-based sizing stops OOM kills.",
+    "unoptimized": "Remove the memory limit entirely.\nRaise the limit to a huge value like 8Gi without measuring.\nAdd more replicas.",
+    "unoptimizedWhy": "Guessing or removing limits risks node pressure."
+  },
+  "solutions": [
+    "Root cause: The container allocates ~150Mi while its memory limit is 64Mi. The kernel cgroup OOM killer terminates the process (SIGKILL, exit 137).",
+    "Correct approach: Confirm OOMKilled (exit 137) in lastState. Measure real usage (kubectl top, or app metrics) under normal load. Set memory request close to steady-state use and limit with headroom; or fix the leak if usage grows without bound."
+  ],
+  "fixCommands": [
+    "kubectl set resources deployment/hog --requests=memory=160Mi --limits=memory=256Mi"
+  ],
+  "verifyCommands": [
+    "kubectl rollout status deployment/hog",
+    "kubectl get pods -l app=hog   # RESTARTS stays 0"
+  ],
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Environment, Configuration and Security"
+  },
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Abrupt log endings with periodic restarts and `lastState.terminated.reason: OOMKilled` (exit 137) prove the kernel killed the container for exceeding its memory limit; the app gets no chance to log. Check `kubectl describe pod` and the previous container's state, and correlate with usage over time.",
+    "Choose between raising the limit (usage legitimately needs more), fixing a leak, or reducing per-request memory. Set requests near typical use and limits above the observed peak; for JVMs align heap with the limit.",
+    "Node-level memory pressure evictions appear differently (reason `Evicted`)."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Workload needs about 120M with a 64Mi limit.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: hog, labels: {app: hog}}\nspec:\n  replicas: 1\n  selector: {matchLabels: {app: hog}}\n  template:\n    metadata: {labels: {app: hog}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      containers:\n      - name: c\n        image: polinux/stress:1.0.4\n        command: [stress]\n        args: ['--vm','1','--vm-bytes','120M','--vm-hang','1']\n        resources: {requests: {memory: 32Mi}, limits: {memory: 64Mi}}\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 25",
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "Restarts and CrashLoopBackOff."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get pod -l app=hog -o jsonpath='{.items[0].status.containerStatuses[0].lastState}{\"\\n\"}'",
+        "kubectl -n kl-lab describe pod -l app=hog | grep -E 'Reason|Exit Code|Limits' | head -4"
+      ],
+      "expect": "`OOMKilled`, exit code 137, limit 64Mi."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab set resources deployment/hog --requests=memory=160Mi --limits=memory=256Mi",
+        "kubectl -n kl-lab rollout status deployment/hog --timeout=90s"
+      ],
+      "expect": "Realistic limit."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "sleep 20",
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "Running, 0 restarts."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "The terminated state shows OOMKilled with exit 137, proving the memory limit killed the container. I correlate with usage, then raise the limit with headroom, fix leaks, or reduce memory per request, aligning requests with typical use, and verify zero restarts.",
+  "commonMistakes": [
+    "Removing limits.",
+    "Ignoring leaks.",
+    "Confusing with eviction."
+  ],
+  "followUps": [
+    "QoS classes?",
+    "JVM heap flags?",
+    "VPA recommendations?"
+  ]
+}

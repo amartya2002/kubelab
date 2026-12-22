@@ -1,0 +1,167 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-deployment-paused-rollout",
+  "version": "1.0.0",
+  "title": "A Deployment update never progresses because rollout is paused",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "The Deployment is paused and does not roll out its updated Pod template. Inspect rollout state and resume only after reviewing the pending change.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "deployment"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure from the included Kubernetes manifests.",
+    "Use controller status and recent events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster with kubectl access and permission to create namespaced resources."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":1,\"paused\":true,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"name\":\"http\",\"containerPort\":80}]}]}}}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl get deployment web -n kl-question-lab -o yaml",
+    "kubectl rollout status deployment/web -n kl-question-lab"
+  ],
+  "expectedSymptoms": [
+    "Deployment has spec.paused=true and does not advance its rollout."
+  ],
+  "reproductionSteps": [
+    "Create an isolated namespace: `kubectl create namespace kl-question-lab`",
+    "Download this question’s YAML and apply it: `kubectl apply --namespace kl-question-lab --filename trouble-deployment-paused-rollout.yaml`",
+    "Observe the failure using the investigation commands shown below.",
+    "Apply the repair, verify the healthy-state checks, then remove the namespace: `kubectl delete namespace kl-question-lab`"
+  ],
+  "hints": [
+    "Check `.spec.paused`.",
+    "Replicas still scale while paused.",
+    "Review changes before resuming."
+  ],
+  "solutions": [
+    "Review the pending template, then resume with `kubectl rollout resume deployment/web -n kl-question-lab` and verify rollout status.",
+    "Root cause: The Deployment is paused and does not roll out its updated Pod template. Inspect rollout state and resume only after reviewing the pending change."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Review the pending template, then resume with `kubectl rollout resume deployment/web -n kl-question-lab` and verify rollout status.",
+    "optimizedWhy": "Resume releases all intended changes in one controlled rollout.",
+    "unoptimized": "Delete ReplicaSets or manually replace Pods while the Deployment controller remains paused.",
+    "unoptimizedWhy": "Re-applying or deleting Pods does not clear the pause."
+  },
+  "healthyStateChecks": [
+    "The controller reports the expected healthy/available state.",
+    "The scenario-specific failure condition is cleared."
+  ],
+  "brokenStateVerification": [
+    "Deployment has spec.paused=true and does not advance its rollout."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get deployment web -n kl-question-lab -o yaml",
+      "kubectl rollout status deployment/web -n kl-question-lab"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the isolated namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Deployment"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "`kubectl rollout pause` sets `spec.paused: true`: the controller keeps reconciling replicas but ignores Pod template changes until `resume`. It is used to batch several edits into one rollout, and a forgotten pause makes 'my update does nothing'.",
+    "`rollout status` reports `Waiting for deployment spec update to be observed` or `paused`; the Deployment condition shows reason `DeploymentPaused`. Review pending changes (`kubectl get deploy -o yaml`) before resuming.",
+    "Resuming triggers one rollout with every accumulated change."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Deployment paused, then the image is updated.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.26-alpine --replicas=2",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab rollout pause deployment/web",
+        "kubectl -n kl-lab set image deployment/web nginx=nginx:1.27-alpine"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 8",
+        "kubectl -n kl-lab get pods -o custom-columns=NAME:.metadata.name,IMAGE:.spec.containers[0].image",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=10s"
+      ],
+      "expect": "Pods still run 1.26; status says paused."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get deploy web -o jsonpath='{.spec.paused} {.spec.template.spec.containers[0].image}{\"\\n\"}'",
+        "kubectl -n kl-lab get deploy web -o jsonpath='{range .status.conditions[*]}{.type}={.reason}{\"\\n\"}{end}'"
+      ],
+      "expect": "`true nginx:1.27-alpine` and reason `DeploymentPaused`."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab rollout resume deployment/web",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=120s"
+      ],
+      "expect": "One rollout with the pending changes."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get pods -o custom-columns=NAME:.metadata.name,IMAGE:.spec.containers[0].image",
+        "kubectl -n kl-lab get deploy web -o jsonpath='{.spec.paused}{\"\\n\"}'"
+      ],
+      "expect": "All Pods on 1.27; paused empty/false."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "The Deployment is paused so template changes are not rolled out. I confirm spec.paused and the DeploymentPaused reason, review the pending template changes, resume, and verify the rollout and image.",
+  "commonMistakes": [
+    "Re-applying the manifest repeatedly.",
+    "Resuming without reviewing.",
+    "Forgetting a pause left by a teammate."
+  ],
+  "followUps": [
+    "When is pause useful?",
+    "Does pause affect scaling?",
+    "How to see who paused it?"
+  ]
+}

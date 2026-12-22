@@ -1,0 +1,166 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-unsatisfiable-pod-affinity",
+  "version": "1.0.0",
+  "title": "Pod remains Pending because required Pod affinity has no matching peer",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A Pod requires a colocated peer label that does not exist. Verify topology and label intent, then relax or satisfy the placement requirement.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "unsatisfiable"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure from the included Kubernetes manifests.",
+    "Use controller status and recent events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster with kubectl access and permission to create namespaced resources."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"web\",\"labels\":{\"app\":\"web\"}},\"spec\":{\"restartPolicy\":\"Always\",\"affinity\":{\"podAffinity\":{\"requiredDuringSchedulingIgnoredDuringExecution\":[{\"labelSelector\":{\"matchLabels\":{\"app\":\"database\"}},\"topologyKey\":\"kubernetes.io/hostname\"}]}},\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"name\":\"http\",\"containerPort\":80}]}]}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl describe pod web -n kl-question-lab",
+    "kubectl get pods -n kl-question-lab --show-labels",
+    "kubectl get nodes -L kubernetes.io/hostname"
+  ],
+  "expectedSymptoms": [
+    "Scheduler reports no available nodes satisfy the required Pod affinity."
+  ],
+  "reproductionSteps": [
+    "Create an isolated namespace: `kubectl create namespace kl-question-lab`",
+    "Download this question’s YAML and apply it: `kubectl apply --namespace kl-question-lab --filename trouble-unsatisfiable-pod-affinity.yaml`",
+    "Observe the failure using the investigation commands shown below.",
+    "Apply the repair, verify the healthy-state checks, then remove the namespace: `kubectl delete namespace kl-question-lab`"
+  ],
+  "hints": [
+    "Look for `didn't match pod affinity rules`.",
+    "Does the peer exist with those labels?",
+    "Check topologyKey and namespaces."
+  ],
+  "solutions": [
+    "Create the intended peer workload with the correct labels or change the affinity to the actual dependency/topology; verify the scheduler places the Pod.",
+    "Root cause: A Pod requires a colocated peer label that does not exist. Verify topology and label intent, then relax or satisfy the placement requirement."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Create the intended peer workload with the correct labels or change the affinity to the actual dependency/topology; verify the scheduler places the Pod.",
+    "optimizedWhy": "Satisfying or relaxing the rule matches placement intent.",
+    "unoptimized": "Add broad labels to random Pods or nodes without verifying the affinity selector and topology key.",
+    "unoptimizedWhy": "Removing affinity silently drops the colocation requirement."
+  },
+  "healthyStateChecks": [
+    "The controller reports the expected healthy/available state.",
+    "The scenario-specific failure condition is cleared."
+  ],
+  "brokenStateVerification": [
+    "Scheduler reports no available nodes satisfy the required Pod affinity."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl describe pod web -n kl-question-lab",
+      "kubectl get pods -n kl-question-lab --show-labels",
+      "kubectl get nodes -L kubernetes.io/hostname"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the isolated namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Workloads & Scheduling"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "Required pod affinity (`requiredDuringSchedulingIgnoredDuringExecution`) means 'only place this Pod in a topology domain that already contains a Pod matching this selector'. If no such Pod exists (typo, peer not running, different namespace), no node satisfies it and the Pod stays Pending: `didn't match pod affinity rules`.",
+    "Verify the peer exists with the exact labels, the namespaces field, and the `topologyKey` is a label present on nodes. Options: start the peer first, correct the selector, or relax to `preferred` if colocation is not mandatory.",
+    "Self-affinity (a Pod wanting its own kind) is special-cased only for the first replica in some conditions; avoid relying on it."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Pod requires co-location with a Pod labeled app=cache, which does not exist.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: web}\nspec:\n  terminationGracePeriodSeconds: 1\n  affinity:\n    podAffinity:\n      requiredDuringSchedulingIgnoredDuringExecution:\n      - labelSelector: {matchLabels: {app: cache}}\n        topologyKey: kubernetes.io/hostname\n  containers: [{name: c, image: 'nginx:1.27-alpine'}]\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 6",
+        "kubectl -n kl-lab get pod web"
+      ],
+      "expect": "`Pending`."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab describe pod web | grep -A2 FailedScheduling",
+        "kubectl -n kl-lab get pods --show-labels",
+        "kubectl get nodes -L kubernetes.io/hostname"
+      ],
+      "expect": "`didn't match pod affinity rules`; no app=cache Pod."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab run cache --image=nginx:1.27-alpine --labels=app=cache",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/cache --timeout=60s",
+        "sleep 10"
+      ],
+      "expect": "Peer created; the scheduler retries web and co-locates it."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get pods -o wide"
+      ],
+      "expect": "web and cache on the same node."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "Required pod affinity cannot be satisfied because no peer with the selected labels exists. I read the scheduling message, check peer labels, namespaces and topologyKey, then start the peer, correct the selector, or relax to preferred affinity if colocation is not mandatory, and verify placement.",
+  "commonMistakes": [
+    "Typos in labels.",
+    "Peer in another namespace without namespaces/namespaceSelector.",
+    "Required where preferred suffices."
+  ],
+  "followUps": [
+    "Affinity vs anti-affinity?",
+    "Topology spread alternative?",
+    "Required vs preferred?"
+  ]
+}

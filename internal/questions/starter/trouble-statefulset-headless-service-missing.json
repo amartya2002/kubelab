@@ -1,0 +1,169 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-statefulset-headless-service-missing",
+  "version": "1.0.0",
+  "title": "StatefulSet Pod DNS name is unavailable without its governing Service",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "StatefulSet references db-headless, but only a differently named Service exists. Add the correct headless Service and verify stable Pod DNS.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "statefulset"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the stated failure from the supplied manifests or reproduction steps.",
+    "Use Kubernetes status and Events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and kubectl access.",
+    "NetworkPolicy cases need an enforcing CNI; Ingress cases need a compatible controller."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"StatefulSet\",\"metadata\":{\"name\":\"db\"},\"spec\":{\"serviceName\":\"db-headless\",\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"db\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"db\"}},\"spec\":{\"containers\":[{\"name\":\"db\",\"image\":\"busybox:1.36\",\"command\":[\"sh\",\"-c\",\"sleep 3600\"]}]}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"database\"},\"spec\":{\"clusterIP\":\"None\",\"selector\":{\"app\":\"db\"},\"ports\":[{\"port\":5432}]}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl get statefulset,service,pods -n kl-question-lab",
+    "kubectl exec -n kl-question-lab statefulset/db -- nslookup db-0.db-headless"
+  ],
+  "expectedSymptoms": [
+    "Pod runs but its stable DNS record does not resolve because db-headless is absent."
+  ],
+  "reproductionSteps": [
+    "Create a disposable namespace: kubectl create namespace kl-question-lab",
+    "Download this question YAML and apply it: kubectl apply --namespace kl-question-lab --filename trouble-statefulset-headless-service-missing.yaml",
+    "Run the investigation commands shown below to confirm the failure.",
+    "Apply the repair and verify healthy state. Clean up with: kubectl delete namespace kl-question-lab"
+  ],
+  "hints": [
+    "Check `.spec.serviceName`.",
+    "Headless means clusterIP None.",
+    "Selector must match Pod labels."
+  ],
+  "solutions": [
+    "Create the correctly named headless Service with a matching selector; verify the Pod FQDN resolves.",
+    "Root cause: StatefulSet references db-headless, but only a differently named Service exists. Add the correct headless Service and verify stable Pod DNS."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Create the correctly named headless Service with a matching selector; verify the Pod FQDN resolves.",
+    "optimizedWhy": "The governing headless Service provides stable per-Pod identity.",
+    "unoptimized": "Restart the StatefulSet Pod before correcting its governing Service name.",
+    "unoptimizedWhy": "A normal Service load-balances and does not give per-Pod names."
+  },
+  "healthyStateChecks": [
+    "The relevant workload condition or request path recovers.",
+    "The scenario-specific unhealthy status is cleared."
+  ],
+  "brokenStateVerification": [
+    "Pod runs but its stable DNS record does not resolve because db-headless is absent."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get statefulset,service,pods -n kl-question-lab",
+      "kubectl exec -n kl-question-lab statefulset/db -- nslookup db-0.db-headless"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the disposable namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Services and Networking"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A StatefulSet's `spec.serviceName` names the governing headless Service (`clusterIP: None`) that gives Pods stable DNS names `<pod>.<service>.<ns>.svc`. If that Service does not exist, the StatefulSet still runs, but `db-0.db-headless` does not resolve.",
+    "Create the headless Service with the same name and a selector matching the Pod labels. Pod DNS records appear automatically; `publishNotReadyAddresses: true` is useful for peer discovery before readiness.",
+    "Verify with nslookup from another Pod."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "StatefulSet references db-headless; only a normal Service `db` exists.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Service\nmetadata: {name: db}\nspec:\n  selector: {app: db}\n  ports: [{port: 80}]\n---\napiVersion: apps/v1\nkind: StatefulSet\nmetadata: {name: db}\nspec:\n  serviceName: db-headless\n  replicas: 2\n  selector: {matchLabels: {app: db}}\n  template:\n    metadata: {labels: {app: db}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      containers: [{name: c, image: 'nginx:1.27-alpine'}]\nEOF",
+        "kubectl -n kl-lab rollout status statefulset/db --timeout=120s",
+        "kubectl -n kl-lab run client --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/client --timeout=60s"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab exec client -- nslookup db-0.db-headless.kl-lab.svc.cluster.local; echo rc=$?"
+      ],
+      "expect": "NXDOMAIN."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get statefulset db -o jsonpath='{.spec.serviceName}{\"\\n\"}'",
+        "kubectl -n kl-lab get svc"
+      ],
+      "expect": "serviceName `db-headless`; no such Service."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Service\nmetadata: {name: db-headless}\nspec:\n  clusterIP: None\n  selector: {app: db}\n  ports: [{port: 80, name: web}]\nEOF",
+        "sleep 5"
+      ],
+      "expect": "Headless governing Service created."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab exec client -- nslookup db-0.db-headless.kl-lab.svc.cluster.local",
+        "kubectl -n kl-lab exec client -- nslookup db-headless"
+      ],
+      "expect": "Pod A record and one A record per Pod for the service name."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "Stable Pod DNS needs the headless governing Service named in spec.serviceName. I compare serviceName with existing Services, create a clusterIP None Service with that name and a selector for the Pods, and verify per-Pod DNS records from another Pod.",
+  "commonMistakes": [
+    "Using a normal ClusterIP Service.",
+    "Wrong service name.",
+    "Wrong namespace in DNS names."
+  ],
+  "followUps": [
+    "publishNotReadyAddresses?",
+    "Peer discovery patterns?",
+    "Why not use Pod IPs?"
+  ]
+}

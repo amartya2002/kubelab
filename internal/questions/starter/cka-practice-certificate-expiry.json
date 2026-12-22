@@ -1,0 +1,133 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "cka-practice-certificate-expiry",
+  "version": "1.0.0",
+  "title": "Find an expiring kubeadm certificate",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "Control-plane API requests fail with certificate errors; identify the expiring certificate and renew safely.",
+  "collections": [
+    "cka"
+  ],
+  "tags": [
+    "kubernetes",
+    "cka",
+    "practice",
+    "cluster-architecture-installation-configuration"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "sudo kubeadm certs check-expiration"
+  ],
+  "hints": [
+    "`sudo kubeadm certs check-expiration` shows every certificate and its residual time.",
+    "kubeadm leaf certificates last one year; `kubeadm upgrade` renews them automatically.",
+    "After renewing, the static Pods must be restarted to load the new files, and admin.conf must be refreshed.",
+    "Back up /etc/kubernetes and etcd first; do HA control planes one node at a time."
+  ],
+  "solutions": [
+    "Check expiration and component ownership first; renew the affected kubeadm-managed certificate during a maintenance window and restart the owning static Pod if required."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Check expiration and component ownership first; renew the affected kubeadm-managed certificate during a maintenance window and restart the owning static Pod if required.",
+    "optimizedWhy": "Checking expiry first, backing up, renewing precisely, restarting the owning components and verifying keeps the fix minimal and recoverable.",
+    "unoptimized": "Replacing all PKI files at once can break trust relationships and make the control plane unavailable.",
+    "unoptimizedWhy": "Regenerating the PKI or deleting certificates blindly can invalidate every kubeconfig and node credential and turns an expiry into a rebuild."
+  },
+  "certificationDomains": {
+    "cka": "Cluster Architecture, Installation & Configuration"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A kubeadm cluster runs on X.509 certificates stored in `/etc/kubernetes/pki` (CA, API server serving cert, API server to kubelet client cert, front-proxy, etcd CA and peer/server/healthcheck certs, service account key pair) plus client certificates embedded in kubeconfigs (`admin.conf`, `controller-manager.conf`, `scheduler.conf`, `kubelet.conf`). Leaf certificates created by kubeadm are valid for 1 year; the cluster CAs for 10 years. kubeadm renews leaf certificates automatically during `kubeadm upgrade`, so a cluster that is never upgraded will hit expiry about a year after creation, and then the API server, kubelet and etcd fail TLS handshakes all at once.",
+    "Symptoms: `kubectl` returns `x509: certificate has expired or is not yet valid` or `Unable to connect to the server`, kubelet logs `certificate has expired`, Pods in kube-system crash, nodes go NotReady. The check is `sudo kubeadm certs check-expiration`, which lists every certificate with `EXPIRES`, `RESIDUAL TIME` and whether it is `EXTERNALLY MANAGED`. A certificate shown as `invalid` is already expired. The kubelet client certificate is usually self-rotating (`rotateCertificates`), but not if the kubelet config disabled it.",
+    "Renewal: `sudo kubeadm certs renew all` (or one name such as `apiserver`) rewrites the files and updates the kubeconfigs it manages. The control-plane static Pods load certificates at start, so they must be restarted to pick up the new files: move each manifest out of `/etc/kubernetes/manifests` and back, or restart the kubelet-managed containers with crictl. Copy the refreshed `/etc/kubernetes/admin.conf` to `~/.kube/config`. Do one control-plane node at a time in HA clusters and take an etcd snapshot first. Worker kubelet certificates are separate. Managed services (EKS, GKE, AKS) handle control-plane certificates for you."
+  ],
+  "walkthrough": [
+    {
+      "title": "Check every certificate and its residual time",
+      "why": "This is the first command to run in any certificate incident.",
+      "commands": [
+        "sudo kubeadm certs check-expiration"
+      ],
+      "expect": "A table: CERTIFICATE (admin.conf, apiserver, apiserver-etcd-client, apiserver-kubelet-client, controller-manager.conf, etcd-healthcheck-client, etcd-peer, etcd-server, front-proxy-client, scheduler.conf, super-admin.conf), EXPIRES, RESIDUAL TIME, CERTIFICATE AUTHORITY and EXTERNALLY MANAGED. Anything near 0 or `invalid` needs renewal."
+    },
+    {
+      "title": "Inspect one certificate directly",
+      "why": "Cross-check the tool's answer against the file.",
+      "commands": [
+        "sudo openssl x509 -in /etc/kubernetes/pki/apiserver.crt -noout -subject -issuer -dates",
+        "sudo openssl x509 -in /etc/kubernetes/pki/apiserver.crt -noout -ext subjectAltName"
+      ],
+      "expect": "notBefore/notAfter dates and SANs including the API server DNS names and IPs; a missing SAN is a different problem from expiry."
+    },
+    {
+      "title": "Back up before changing anything",
+      "why": "Certificates and etcd are the recovery points.",
+      "commands": [
+        "sudo cp -a /etc/kubernetes /root/kubernetes-backup-$(date +%F)",
+        "sudo ETCDCTL_API=3 etcdctl snapshot save /root/etcd-before-renew.db --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key"
+      ],
+      "expect": "A backup directory and `Snapshot saved at /root/etcd-before-renew.db`."
+    },
+    {
+      "title": "Renew the certificates",
+      "why": "Renewing `all` covers every kubeadm-managed leaf certificate and the kubeconfigs.",
+      "commands": [
+        "sudo kubeadm certs renew all",
+        "sudo kubeadm certs check-expiration"
+      ],
+      "expect": "`certificate embedded in the kubeconfig file for the admin to use and for kubeadm itself renewed` etc., and the table shows new expiry about a year ahead."
+    },
+    {
+      "title": "Restart the control-plane static Pods so they load the new files",
+      "why": "Running processes keep the old in-memory certificate until restarted.",
+      "commands": [
+        "cd /etc/kubernetes/manifests && for f in kube-apiserver kube-controller-manager kube-scheduler etcd; do sudo mv $f.yaml /tmp/; sleep 20; sudo mv /tmp/$f.yaml .; sleep 20; done",
+        "sudo crictl ps | grep -E 'kube-apiserver|etcd|scheduler|controller'"
+      ],
+      "expect": "Each component stops and starts again; wait for the API to answer in between. In HA, do one node at a time."
+    },
+    {
+      "title": "Refresh your kubeconfig and verify",
+      "why": "Client certificates in admin.conf changed too.",
+      "commands": [
+        "sudo cp /etc/kubernetes/admin.conf $HOME/.kube/config && sudo chown $(id -u):$(id -g) $HOME/.kube/config",
+        "kubectl get nodes",
+        "kubectl -n kube-system get pods",
+        "sudo kubeadm certs check-expiration | head -5"
+      ],
+      "expect": "Nodes Ready, control-plane Pods Running and updated expiry dates."
+    }
+  ],
+  "interviewAnswer": "I run kubeadm certs check-expiration to see every certificate's residual time, confirm with openssl against the file, and note which are externally managed. Before changing anything I back up /etc/kubernetes and take an etcd snapshot. Then I renew with kubeadm certs renew (all or the specific one), restart the control-plane static Pods so they load the new certificates, copy the refreshed admin.conf, and verify nodes and kube-system Pods. In an HA cluster I do one control-plane node at a time, and I prevent recurrence by upgrading regularly, monitoring expiry with an alert and enabling kubelet certificate rotation.",
+  "commonMistakes": [
+    "Renewing the files but not restarting the static Pods, so the old certificate is still served.",
+    "Forgetting to copy the refreshed admin.conf, so kubectl still fails.",
+    "Renewing without a backup or an etcd snapshot.",
+    "Confusing a SAN problem with an expiry problem.",
+    "Ignoring externally managed certificates that kubeadm will not renew."
+  ],
+  "followUps": [
+    "How does kubelet certificate rotation (`rotateCertificates`, CSR approval) work?",
+    "What is the difference between renewing leaf certificates and rotating the cluster CA?",
+    "How do you add a SAN to the API server certificate?",
+    "How would you alert on certificate expiry (blackbox exporter, kube-state-metrics, cert-manager)?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

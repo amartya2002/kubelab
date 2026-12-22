@@ -1,0 +1,175 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-ingress-path-backend-mismatch",
+  "version": "1.0.0",
+  "title": "Ingress routes a path the backend does not serve",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "Ingress routes /api to a backend that serves only /. Inspect controller events, host/path rules and endpoint readiness.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "ingress"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the stated failure from the supplied manifests or reproduction steps.",
+    "Use Kubernetes status and Events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and kubectl access.",
+    "NetworkPolicy cases need an enforcing CNI; Ingress cases need a compatible controller."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"name\":\"http\",\"containerPort\":80}]}]}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"selector\":{\"app\":\"web\"},\"ports\":[{\"port\":80,\"targetPort\":\"http\"}]}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"Ingress\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"ingressClassName\":\"nginx\",\"rules\":[{\"host\":\"shop.example.test\",\"http\":{\"paths\":[{\"path\":\"/api\",\"pathType\":\"Prefix\",\"backend\":{\"service\":{\"name\":\"web\",\"port\":{\"number\":80}}}}]}}]}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl describe ingress web -n kl-question-lab",
+    "kubectl get endpointslices -n kl-question-lab -l kubernetes.io/service-name=web"
+  ],
+  "expectedSymptoms": [
+    "Ingress and backend exist, but requests under /api fail at the application route."
+  ],
+  "reproductionSteps": [
+    "Create a disposable namespace: kubectl create namespace kl-question-lab",
+    "Download this question YAML and apply it: kubectl apply --namespace kl-question-lab --filename trouble-ingress-path-backend-mismatch.yaml",
+    "Run the investigation commands shown below to confirm the failure.",
+    "Apply the repair and verify healthy state. Clean up with: kubectl delete namespace kl-question-lab"
+  ],
+  "hints": [
+    "Compare the controller 404 page with the backend 404.",
+    "Test the backend directly from a Pod.",
+    "Rewrite is controller-specific."
+  ],
+  "solutions": [
+    "Align the Ingress path with backend routes or configure the controller rewrite; verify with an in-cluster compatible ingress controller.",
+    "Root cause: Ingress routes /api to a backend that serves only /. Inspect controller events, host/path rules and endpoint readiness."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Align the Ingress path with backend routes or configure the controller rewrite; verify with an in-cluster compatible ingress controller.",
+    "optimizedWhy": "Aligning the path seen by the backend fixes 404s at the source.",
+    "unoptimized": "Change DNS or scale healthy Pods before confirming the controller route and backend path.",
+    "unoptimizedWhy": "Changing Services or Pods does nothing when the path contract differs."
+  },
+  "healthyStateChecks": [
+    "The relevant workload condition or request path recovers.",
+    "The scenario-specific unhealthy status is cleared."
+  ],
+  "brokenStateVerification": [
+    "Ingress and backend exist, but requests under /api fail at the application route."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl describe ingress web -n kl-question-lab",
+      "kubectl get endpointslices -n kl-question-lab -l kubernetes.io/service-name=web"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the disposable namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Services and Networking"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "An Ingress forwards the request path unchanged by default. If it routes `/api` to a backend that only serves `/`, the backend receives `/api/...` and returns 404, even though routing 'works'. Fix by making the backend serve that prefix, or by a rewrite (controller-specific annotations) that strips the prefix.",
+    "Triage ladder: describe Ingress (rules/backends/endpoints), check EndpointSlices have ready addresses, then request the backend directly from a Pod to see what path it serves, and finally via the controller with a Host header.",
+    "404 from the backend (nginx page) differs from 404/503 generated by the controller (default backend or no endpoints)."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Needs an ingress controller (ingress-nginx); /api routes to nginx which serves only /.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine",
+        "kubectl -n kl-lab expose deployment web --port=80",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: web}\nspec:\n  ingressClassName: nginx\n  rules:\n  - host: app.example.test\n    http:\n      paths:\n      - {path: /api, pathType: Prefix, backend: {service: {name: web, port: {number: 80}}}}\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "CIP=$(kubectl -n ingress-nginx get svc ingress-nginx-controller -o jsonpath='{.spec.clusterIP}')",
+        "kubectl -n kl-lab run curl --image=curlimages/curl:8.10.1 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/curl --timeout=90s",
+        "kubectl -n kl-lab exec curl -- curl -s -o /dev/null -w '%{http_code}\\n' -H 'Host: app.example.test' http://$CIP/api"
+      ],
+      "expect": "`404` served by the backend."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab describe ingress web | sed -n '/Rules:/,/Events:/p'",
+        "kubectl -n kl-lab exec curl -- curl -s -o /dev/null -w '/ -> %{http_code}\\n' http://web/",
+        "kubectl -n kl-lab exec curl -- curl -s -o /dev/null -w '/api -> %{http_code}\\n' http://web/api"
+      ],
+      "expect": "Backend endpoints exist; `/` returns 200 and `/api` 404: path mismatch."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab annotate ingress web nginx.ingress.kubernetes.io/rewrite-target=/ --overwrite",
+        "kubectl -n kl-lab patch ingress web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/rules/0/http/paths/0/path\",\"value\":\"/api\"}]'",
+        "sleep 5"
+      ],
+      "expect": "With `rewrite-target: /` the controller sends `/` to the backend (use a regex capture to keep sub-paths)."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab exec curl -- curl -s -o /dev/null -w '%{http_code}\\n' -H 'Host: app.example.test' http://$CIP/api"
+      ],
+      "expect": "`200`."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "Routing reached the backend but it does not serve /api. I check the Ingress rules and endpoints, test the backend directly for / versus /api, then either serve the prefix in the app or configure a rewrite in the controller, and verify with a Host-header request through the controller.",
+  "commonMistakes": [
+    "Assuming Ingress strips prefixes.",
+    "Blaming DNS.",
+    "Rewrite rules that break sub-paths."
+  ],
+  "followUps": [
+    "How do capture groups in rewrite-target work?",
+    "What do Prefix and Exact do?",
+    "How does Gateway API handle URL rewrites?"
+  ]
+}

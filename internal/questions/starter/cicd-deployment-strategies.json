@@ -1,0 +1,153 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "cicd-deployment-strategies",
+  "version": "1.0.0",
+  "title": "Blue/green vs canary vs rolling",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Compare rolling, blue/green and canary deployments. When would you pick each, and how do you implement them on Kubernetes?",
+  "collections": [
+    "ckad",
+    "devops-cicd",
+    "interview"
+  ],
+  "tags": [
+    "deployments",
+    "kubernetes",
+    "release"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab && kubectl config set-context --current --namespace kl-lab",
+    "kubectl create deployment v1 --image=nginx:1.26-alpine",
+    "kubectl create deployment v2 --image=nginx:1.27-alpine",
+    "kubectl create service clusterip web --tcp=80:80"
+  ],
+  "setupCommands": [
+    "kubectl get endpoints web"
+  ],
+  "hints": [
+    "Capacity and rollback speed.",
+    "Backward-compatible migrations.",
+    "Observability for canary."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Rolling: default, cheap, mixed versions briefly. Blue/green: two full stacks, switch Service selector/LB atomically, instant rollback, 2x cost. Canary: small % to new version with metrics-based promotion (Argo Rollouts/Flagger, Ingress weights, service mesh)."
+    ],
+    "inefficientApproaches": [
+      "Always do big-bang Recreate.",
+      "Canary without metrics."
+    ],
+    "rootCause": "Each strategy trades cost, speed and blast radius differently."
+  },
+  "solutionAnalysis": {
+    "optimized": "Rolling: default, cheap, mixed versions briefly. Blue/green: two full stacks, switch Service selector/LB atomically, instant rollback, 2x cost. Canary: small % to new version with metrics-based promotion (Argo Rollouts/Flagger, Ingress weights, service mesh).",
+    "optimizedWhy": "Matching strategy to risk, capacity and observability limits blast radius.",
+    "unoptimized": "Always do big-bang Recreate.\nCanary without metrics.",
+    "unoptimizedWhy": "One strategy for everything either wastes capacity or risks outages."
+  },
+  "solutions": [
+    "Root cause: Each strategy trades cost, speed and blast radius differently.",
+    "Correct approach: Rolling: default, cheap, mixed versions briefly. Blue/green: two full stacks, switch Service selector/LB atomically, instant rollback, 2x cost. Canary: small % to new version with metrics-based promotion (Argo Rollouts/Flagger, Ingress weights, service mesh)."
+  ],
+  "fixCommands": [
+    "kubectl patch svc web -p '{\"spec\":{\"selector\":{\"app\":\"v2\"}}}'   # blue/green switch"
+  ],
+  "verifyCommands": [
+    "kubectl get endpoints web"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Rolling update replaces Pods gradually, is the Kubernetes default, needs no extra infrastructure and uses little extra capacity, but old and new versions run together and rollback means another rollout. Blue/green runs two full environments and switches traffic at once (Service selector or router), giving instant rollback and a testable idle environment, at the cost of double capacity and tricky database changes. Canary sends a small, growing share of traffic to the new version while watching metrics, limiting blast radius, but needs traffic splitting (ingress weights, service mesh, Argo Rollouts, Flagger) and good metrics.",
+    "Choose by risk and constraints: rolling for low-risk, backward-compatible services; blue/green for risky releases with a fast-rollback requirement and enough capacity; canary for high-traffic user-facing systems with solid observability. Database migrations must be backward compatible (expand/contract) for any strategy running two versions.",
+    "Implementation on Kubernetes: rolling via Deployment strategy; blue/green via two Deployments and a Service selector patch; canary via weighted ingress or Argo Rollouts with analysis steps and automatic abort."
+  ],
+  "walkthrough": [
+    {
+      "title": "Rolling update with safeguards",
+      "why": "maxUnavailable 0, readiness probe.",
+      "commands": [
+        "kubectl create deployment web --image=nginx:1.26-alpine --replicas=3",
+        "kubectl patch deployment web -p '{\"spec\":{\"strategy\":{\"rollingUpdate\":{\"maxUnavailable\":0,\"maxSurge\":1}}}}'",
+        "kubectl set image deployment/web nginx=nginx:1.27-alpine",
+        "kubectl rollout status deployment/web"
+      ],
+      "expect": "Gradual replacement without dropping capacity."
+    },
+    {
+      "title": "Blue/green with a Service switch",
+      "why": "Two Deployments; flip the selector.",
+      "commands": [
+        "kubectl create deployment web-blue --image=nginx:1.26-alpine --replicas=2 --dry-run=client -o yaml | kubectl label --local -f - version=blue -o yaml --overwrite | kubectl apply -f -",
+        "kubectl expose deployment web-blue --name=web --port=80 --selector=app=web-blue",
+        "kubectl create deployment web-green --image=nginx:1.27-alpine --replicas=2",
+        "kubectl patch service web -p '{\"spec\":{\"selector\":{\"app\":\"web-green\"}}}'",
+        "kubectl get endpointslices -l kubernetes.io/service-name=web"
+      ],
+      "expect": "Endpoints switch atomically to green; patch back to roll back instantly."
+    },
+    {
+      "title": "Canary with weighted traffic",
+      "why": "ingress-nginx canary annotations.",
+      "commands": [
+        "kubectl annotate ingress web-canary nginx.ingress.kubernetes.io/canary=true nginx.ingress.kubernetes.io/canary-weight=10",
+        "# watch error rate and latency; increase 10 -> 25 -> 50 -> 100 or remove the canary"
+      ],
+      "expect": "10% of traffic hits the new version."
+    },
+    {
+      "title": "Automate with analysis (Argo Rollouts)",
+      "why": "Abort on bad metrics.",
+      "commands": [
+        "kubectl argo rollouts get rollout web --watch",
+        "# steps: setWeight 10, pause, analysis(error rate < 1%), setWeight 50, ..."
+      ],
+      "expect": "Automatic promotion or rollback."
+    },
+    {
+      "title": "Compare cost and rollback",
+      "why": "Decision aid.",
+      "commands": [
+        "kubectl get deploy -o custom-columns=NAME:.metadata.name,REPLICAS:.spec.replicas",
+        "kubectl rollout undo deployment/web"
+      ],
+      "expect": "Rolling: low extra capacity, rollback = rollout. Blue/green: 2x capacity, instant switch. Canary: smallest blast radius."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove demo objects.",
+      "commands": [
+        "kubectl delete deployment web web-blue web-green --ignore-not-found",
+        "kubectl delete service web --ignore-not-found"
+      ],
+      "expect": "Clean."
+    }
+  ],
+  "interviewAnswer": "Rolling updates replace Pods gradually with no extra infrastructure; blue/green runs two environments and switches traffic at once for instant rollback at double capacity; canary shifts a small, increasing share of traffic while analyzing metrics to limit blast radius. I pick rolling for low-risk compatible changes, blue/green for risky releases needing fast rollback, canary for high-traffic services with good observability, and I make database changes backward compatible with expand/contract. On Kubernetes I implement them with Deployment strategy, Service selector switches and weighted ingress or Argo Rollouts.",
+  "commonMistakes": [
+    "Canary without metrics.",
+    "Breaking schema changes.",
+    "Blue/green without capacity."
+  ],
+  "followUps": [
+    "Feature flags vs canary?",
+    "Session stickiness?",
+    "Shadow traffic?"
+  ]
+}

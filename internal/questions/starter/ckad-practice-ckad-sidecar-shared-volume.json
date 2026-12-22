@@ -1,0 +1,136 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "ckad-practice-ckad-sidecar-shared-volume",
+  "version": "1.0.0",
+  "title": "Share generated files between app and sidecar",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "A sidecar must read files written by the application without embedding them in the image.",
+  "collections": [
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "ckad",
+    "practice",
+    "application-design-and-build"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl describe pod POD -n app; kubectl exec -n app POD -c sidecar -- ls -la /shared"
+  ],
+  "hints": [
+    "Define one `emptyDir` volume and mount it in both containers via `volumeMounts`.",
+    "Use `readOnly: true` on the consumer and atomic writes on the producer.",
+    "Verify with `kubectl exec <pod> -c sidecar -- ls -la /shared` and `logs -c`.",
+    "emptyDir lasts as long as the Pod; use a PVC for persistence."
+  ],
+  "solutions": [
+    "Mount the same appropriately scoped emptyDir at the producer and consumer paths; verify both containers see expected files."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Mount the same appropriately scoped emptyDir at the producer and consumer paths; verify both containers see expected files.",
+    "optimizedWhy": "A shared emptyDir with clear mount modes and permissions provides a simple, verifiable file exchange inside the Pod.",
+    "unoptimized": "Assuming containers share a filesystem is incorrect; container filesystems are isolated.",
+    "unoptimizedWhy": "Baking files into images or sharing via the network is heavier, and mismatched mounts or permissions silently break the sidecar."
+  },
+  "certificationDomains": {
+    "ckad": "Application Design and Build"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "Containers in a Pod share network and can share volumes. An `emptyDir` volume is created when the Pod is scheduled, lives as long as the Pod, and can be mounted by multiple containers at different paths, giving a simple file exchange between an app and a sidecar (log shippers, config reloaders, content generators, proxies). Each container mounts it via `volumeMounts` (use `readOnly: true` for the consumer to enforce one-way flow). `emptyDir.medium: Memory` uses tmpfs (counts against memory limits); `sizeLimit` caps usage, exceeding it evicts the Pod.",
+    "Design details: file ownership and permissions must work for both containers, so set `securityContext.fsGroup` or matching user IDs; the consumer must tolerate partially written files (write to a temp name and rename atomically); ordering is not guaranteed (the sidecar may start first, so handle missing files). Since Kubernetes 1.29 native sidecars (init containers with `restartPolicy: Always`) start before the app and stop after it, which is better for proxies and log shippers than a plain second container. Data in emptyDir does not survive Pod replacement; use a PVC if persistence is needed.",
+    "Verify with `kubectl exec <pod> -c sidecar -- ls -la /shared`, logs from each container (`-c`), and `kubectl describe pod` for volumes and mounts. Common failures: sidecar mounts the wrong volume name or path, the volume is defined but not mounted in one container, permissions denied due to different UIDs, and `readOnly` on the writer."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a Pod with an app writer and a sidecar reader sharing an emptyDir",
+      "why": "Writer appends lines; sidecar reads them.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: shared}\nspec:\n  terminationGracePeriodSeconds: 1\n  volumes: [{name: shared, emptyDir: {sizeLimit: 50Mi}}]\n  containers:\n  - name: app\n    image: busybox:1.36\n    command: [sh, -c, 'i=0; while true; do i=$((i+1)); echo \"event $i $(date +%T)\" >> /shared/app.log.tmp; mv /shared/app.log.tmp /shared/app.log; sleep 2; done']\n    volumeMounts: [{name: shared, mountPath: /shared}]\n  - name: sidecar\n    image: busybox:1.36\n    command: [sh, -c, 'until [ -f /shared/app.log ]; do sleep 1; done; tail -f /shared/app.log']\n    volumeMounts: [{name: shared, mountPath: /shared, readOnly: true}]\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/shared --timeout=90s",
+        "kubectl -n kl-lab get pod shared"
+      ],
+      "expect": "Pod Running 2/2."
+    },
+    {
+      "title": "Inspect the shared directory from the sidecar",
+      "why": "Confirms the volume wiring.",
+      "commands": [
+        "kubectl -n kl-lab exec shared -c sidecar -- ls -la /shared",
+        "kubectl -n kl-lab exec shared -c sidecar -- cat /shared/app.log"
+      ],
+      "expect": "The file written by the app is visible with recent timestamps."
+    },
+    {
+      "title": "Read logs per container",
+      "why": "The sidecar output is separate from the app's.",
+      "commands": [
+        "kubectl -n kl-lab logs shared -c sidecar --tail=3",
+        "kubectl -n kl-lab logs shared -c app --tail=3"
+      ],
+      "expect": "The sidecar prints the shared file content; the app prints nothing."
+    },
+    {
+      "title": "Show readOnly protecting the producer's data",
+      "why": "The consumer cannot write.",
+      "commands": [
+        "kubectl -n kl-lab exec shared -c sidecar -- sh -c 'echo tamper >> /shared/app.log' 2>&1 | head -1"
+      ],
+      "expect": "`Read-only file system`."
+    },
+    {
+      "title": "Reproduce the usual mistakes: unmounted volume in the sidecar",
+      "why": "The sidecar cannot see the files.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: wrongmount}\nspec:\n  terminationGracePeriodSeconds: 1\n  volumes: [{name: shared, emptyDir: {}}]\n  containers:\n  - {name: app, image: 'busybox:1.36', command: [sh, -c, 'echo hi > /shared/f; sleep 3600'], volumeMounts: [{name: shared, mountPath: /shared}]}\n  - {name: sidecar, image: 'busybox:1.36', command: [sleep, '3600']}\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/wrongmount --timeout=60s",
+        "kubectl -n kl-lab exec wrongmount -c sidecar -- ls /shared 2>&1 | head -1"
+      ],
+      "expect": "`ls: /shared: No such file or directory` because the volume was never mounted in the sidecar."
+    },
+    {
+      "title": "Know the data lifetime and the native sidecar option, then clean up",
+      "why": "emptyDir dies with the Pod.",
+      "commands": [
+        "kubectl -n kl-lab delete pod shared --wait=true",
+        "kubectl -n kl-lab get pods",
+        "# native sidecar (1.29+): put the sidecar under initContainers with restartPolicy: Always",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "The data is gone with the Pod. Lab removed."
+    }
+  ],
+  "interviewAnswer": "I define an emptyDir volume in the Pod, mount it in the application container where it writes and in the sidecar where it reads, with readOnly on the consumer, and make sure permissions work for both containers with matching user IDs or fsGroup. The writer should publish files atomically, and the sidecar must tolerate missing files at startup. I verify with kubectl exec -c sidecar ls and per-container logs, and I know emptyDir data ends with the Pod, so persistent data needs a PVC. For helpers that must start before and stop after the app I consider native sidecar containers.",
+  "commonMistakes": [
+    "Defining the volume but forgetting `volumeMounts` in one container.",
+    "UID or permission mismatches between the containers.",
+    "Reading half-written files.",
+    "Assuming start order between containers.",
+    "Expecting data to survive Pod replacement."
+  ],
+  "followUps": [
+    "What are native sidecar containers and how do they change startup and shutdown order?",
+    "How does `emptyDir.medium: Memory` count toward limits?",
+    "How would you share files between different Pods instead?",
+    "How do log-shipping sidecars compare with node-level agents?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

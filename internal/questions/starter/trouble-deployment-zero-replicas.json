@@ -1,0 +1,170 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-deployment-zero-replicas",
+  "version": "1.0.0",
+  "title": "Service is unavailable because its Deployment is scaled to zero",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "The Deployment template is healthy, but replicas is zero. Confirm intended desired capacity and scale it back up.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "deployment"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure from the included Kubernetes manifests.",
+    "Use controller status and recent events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster with kubectl access and permission to create namespaced resources."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":0,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"name\":\"http\",\"containerPort\":80}]}]}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"selector\":{\"app\":\"web\"},\"ports\":[{\"port\":80,\"targetPort\":80}]}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl get deployment web -n kl-question-lab -o wide",
+    "kubectl get endpointslices -n kl-question-lab -l kubernetes.io/service-name=web"
+  ],
+  "expectedSymptoms": [
+    "Deployment shows zero desired replicas and the Service has no endpoints."
+  ],
+  "reproductionSteps": [
+    "Create an isolated namespace: `kubectl create namespace kl-question-lab`",
+    "Download this question’s YAML and apply it: `kubectl apply --namespace kl-question-lab --filename trouble-deployment-zero-replicas.yaml`",
+    "Observe the failure using the investigation commands shown below.",
+    "Apply the repair, verify the healthy-state checks, then remove the namespace: `kubectl delete namespace kl-question-lab`"
+  ],
+  "hints": [
+    "`spec.replicas` is 0.",
+    "Check HPA/KEDA/GitOps ownership.",
+    "Endpoints empty because no Pods exist."
+  ],
+  "solutions": [
+    "Restore the intended replica count with `kubectl scale deployment/web -n kl-question-lab --replicas=1`; verify an Available replica and EndpointSlice address.",
+    "Root cause: The Deployment template is healthy, but replicas is zero. Confirm intended desired capacity and scale it back up."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Restore the intended replica count with `kubectl scale deployment/web -n kl-question-lab --replicas=1`; verify an Available replica and EndpointSlice address.",
+    "optimizedWhy": "Confirming intent then scaling restores capacity without surprises.",
+    "unoptimized": "Recreate the Service or change node networking while there are no backend Pods.",
+    "unoptimizedWhy": "Blind scaling may violate an intentional shutdown or be reverted."
+  },
+  "healthyStateChecks": [
+    "The controller reports the expected healthy/available state.",
+    "The scenario-specific failure condition is cleared."
+  ],
+  "brokenStateVerification": [
+    "Deployment shows zero desired replicas and the Service has no endpoints."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get deployment web -n kl-question-lab -o wide",
+      "kubectl get endpointslices -n kl-question-lab -l kubernetes.io/service-name=web"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the isolated namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Deployment"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A Deployment with `replicas: 0` is healthy but has no Pods, so the Service has no endpoints and clients get connection errors. It is often an intentional scale-down, a forgotten manual `scale`, or an HPA/KEDA minimum of 0.",
+    "Before scaling up confirm intent: check who scaled it (events, audit logs, GitOps repo), whether an autoscaler owns replicas (`kubectl get hpa`), and whether GitOps will revert a manual change.",
+    "Scale to the intended count and verify Pods, endpoints and a request."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Service backed by a Deployment scaled to zero.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine --replicas=2",
+        "kubectl -n kl-lab expose deployment web --port=80",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab scale deployment web --replicas=0"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab get deploy web",
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web"
+      ],
+      "expect": "READY 0/0 and no endpoints."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get hpa",
+        "kubectl -n kl-lab get events --sort-by=.lastTimestamp | grep -i scal | tail -3",
+        "kubectl -n kl-lab get deploy web -o jsonpath='{.spec.replicas}{\"\\n\"}'"
+      ],
+      "expect": "No HPA; a ScalingReplicaSet event to 0; spec.replicas 0."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab scale deployment web --replicas=2",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s"
+      ],
+      "expect": "Two Pods."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{range .items[0].endpoints[*]}{.addresses[0]}{\"\\n\"}{end}'",
+        "kubectl -n kl-lab run c --image=busybox:1.36 --restart=Never --rm -i -- wget -qO- -T 3 http://web | head -2"
+      ],
+      "expect": "Two endpoint addresses and an nginx response."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "Zero replicas means no Pods and no endpoints. I confirm replicas, check for an HPA or GitOps owner and recent scaling events to understand intent, scale to the intended count and verify endpoints and a real request, setting the declared source of truth so it does not revert.",
+  "commonMistakes": [
+    "Scaling up blindly against an intended shutdown.",
+    "Fighting a GitOps controller.",
+    "Debugging the Service when no Pods exist."
+  ],
+  "followUps": [
+    "How does an HPA's minReplicas interact?",
+    "What is scale-to-zero with KEDA?",
+    "How do you find who scaled it?"
+  ]
+}

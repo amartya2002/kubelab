@@ -1,0 +1,164 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-readonly-rootfs-write-failure",
+  "version": "1.0.0",
+  "title": "Application fails because it writes into a read-only root filesystem",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A hardened container has a read-only root filesystem, but the application writes temporary files under /tmp. Provide a writable temporary mount.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "readonly"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure from the included Kubernetes manifests.",
+    "Use API status, controller events, and kubectl output to find the failing dependency.",
+    "Apply a scoped repair and verify the healthy state."
+  ],
+  "prerequisites": [
+    "A disposable cluster with kubectl access and permission to create namespace-scoped workloads.",
+    "Some image-based cases require outbound registry access."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"name\":\"http\",\"containerPort\":80}],\"securityContext\":{\"readOnlyRootFilesystem\":true},\"command\":[\"/bin/sh\",\"-c\",\"echo test > /tmp/kubelab && nginx -g \\\"daemon off;\\\"\"]}],\"terminationGracePeriodSeconds\":1}}}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl describe pod -n kl-question-lab -l app=web",
+    "kubectl logs -n kl-question-lab deploy/web --previous"
+  ],
+  "expectedSymptoms": [
+    "Container logs show a read-only filesystem error while writing `/tmp/kubelab`."
+  ],
+  "reproductionSteps": [
+    "Create an isolated namespace: `kubectl create namespace kl-question-lab`",
+    "Download the setup YAML from this question, then apply it: `kubectl apply --namespace kl-question-lab --filename trouble-readonly-rootfs-write-failure.yaml`",
+    "Observe the broken state with the investigation commands shown below.",
+    "Apply the optimized repair, then check the healthy-state conditions.",
+    "Remove the scenario: `kubectl delete namespace kl-question-lab`"
+  ],
+  "hints": [
+    "Error says Read-only file system.",
+    "Mount emptyDir at the write path.",
+    "Keep the protection."
+  ],
+  "solutions": [
+    "Add an emptyDir volume mounted at `/tmp` while retaining readOnlyRootFilesystem; verify the container starts and the rest of the root filesystem remains read-only.",
+    "Root cause: A hardened container has a read-only root filesystem, but the application writes temporary files under /tmp. Provide a writable temporary mount."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Add an emptyDir volume mounted at `/tmp` while retaining readOnlyRootFilesystem; verify the container starts and the rest of the root filesystem remains read-only.",
+    "optimizedWhy": "Narrow writable mounts preserve the hardening and fix the crash.",
+    "unoptimized": "Disable all container security controls to work around one writable temporary path.",
+    "unoptimizedWhy": "Disabling read-only root removes a defence for convenience."
+  },
+  "healthyStateChecks": [
+    "The owning workload reaches its intended Available/Complete state.",
+    "The resource-specific condition described in the scenario is cleared."
+  ],
+  "brokenStateVerification": [
+    "Container logs show a read-only filesystem error while writing `/tmp/kubelab`."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl describe pod -n kl-question-lab -l app=web",
+      "kubectl logs -n kl-question-lab deploy/web --previous"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the disposable scenario namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Environment, Configuration and Security"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "`readOnlyRootFilesystem: true` makes the image layer read-only. Apps that write temp files, PID files or caches fail with `Read-only file system`. The correct fix is to mount writable `emptyDir` volumes at exactly the paths the app writes (for example `/tmp`, `/var/cache/nginx`, `/var/run`), not to turn the protection off.",
+    "Find write paths from the error messages and logs, or with `strace`/trial in a non-hardened copy. Keep volumes minimal; consider `medium: Memory` and `sizeLimit` for tmp data.",
+    "Non-root users additionally need `fsGroup` or ownership matching."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "App writes /tmp on a read-only root filesystem.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  replicas: 1\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      containers:\n      - name: c\n        image: busybox:1.36\n        command: [sh, -c, 'echo data > /tmp/work.txt && echo wrote && sleep 3600']\n        securityContext: {readOnlyRootFilesystem: true}\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 20",
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "CrashLoopBackOff."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab logs deploy/web --previous | tail -3"
+      ],
+      "expect": "`can't create /tmp/work.txt: Read-only file system`."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab patch deployment web --type=json -p '[{\"op\":\"add\",\"path\":\"/spec/template/spec/volumes\",\"value\":[{\"name\":\"tmp\",\"emptyDir\":{\"sizeLimit\":\"50Mi\"}}]},{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/volumeMounts\",\"value\":[{\"name\":\"tmp\",\"mountPath\":\"/tmp\"}]}]'",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s"
+      ],
+      "expect": "Writable /tmp, root FS still read-only."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab logs deploy/web | tail -1",
+        "kubectl -n kl-lab exec deploy/web -- sh -c 'touch /etc/x 2>&1; touch /tmp/ok && echo tmp-ok'"
+      ],
+      "expect": "`wrote`; /etc read-only; /tmp writable."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "The app writes to a read-only root filesystem. I read the previous logs for the path, mount a small emptyDir at exactly that path, and keep readOnlyRootFilesystem enabled, then verify the app runs and that only the intended path is writable.",
+  "commonMistakes": [
+    "Setting readOnlyRootFilesystem false.",
+    "Mounting emptyDir over the whole filesystem.",
+    "Missing fsGroup for non-root."
+  ],
+  "followUps": [
+    "emptyDir medium Memory?",
+    "How to find write paths?",
+    "Pod Security restricted requirements?"
+  ]
+}

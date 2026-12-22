@@ -1,0 +1,78 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-aws-vpc-networking-for-eks",
+  "version": "1.1.0",
+  "title": "AWS VPC fundamentals for EKS: subnets, routing, NAT, security groups and NACLs",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Explain public vs private subnets, route tables, internet/NAT gateways, security groups vs NACLs, and how they apply to an EKS cluster and its load balancers.",
+  "collections": [
+    "aws",
+    "cka",
+    "interview"
+  ],
+  "tags": [
+    "aws",
+    "eks",
+    "networking",
+    "vpc"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Defines public/private by routing.",
+      "Contrasts stateful SG vs stateless NACL.",
+      "Ties subnet tags and CNI IP use to EKS."
+    ],
+    "inefficientApproaches": [
+      "Placing nodes in public subnets with open security groups."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Defines public/private by routing.\nContrasts stateful SG vs stateless NACL.\nTies subnet tags and CNI IP use to EKS.",
+    "optimizedWhy": "A VPC is an isolated IP range split into subnets per AZ. A subnet is public if its route table has 0.0.0.0/0 to an Internet Gateway (and resources have public IPs); private subnets route outbound through a NAT gateway in a public subnet and are not reachable from the internet. Security groups are stateful, allow-only firewalls attached to ENIs/instances; NACLs are stateless, ordered allow/deny rules at the subnet level. For EKS: worker nodes and Pods (AWS VPC CNI gives each Pod a VPC IP) live in private subnets across at least two AZs; internet-facing load balancers sit in public subnets tagged kubernetes.io/role/elb=1 and internal ones in private subnets tagged kubernetes.io/role/internal-elb=1; the control plane ENIs need security group rules to nodes; use VPC endpoints (ECR, S3, STS) to avoid NAT costs and keep traffic private.",
+    "unoptimized": "Placing nodes in public subnets with open security groups.",
+    "unoptimizedWhy": "Exposes node ports and kubelet to the internet."
+  },
+  "solutions": [
+    "A VPC is an isolated IP range split into subnets per AZ. A subnet is public if its route table has 0.0.0.0/0 to an Internet Gateway (and resources have public IPs); private subnets route outbound through a NAT gateway in a public subnet and are not reachable from the internet. Security groups are stateful, allow-only firewalls attached to ENIs/instances; NACLs are stateless, ordered allow/deny rules at the subnet level. For EKS: worker nodes and Pods (AWS VPC CNI gives each Pod a VPC IP) live in private subnets across at least two AZs; internet-facing load balancers sit in public subnets tagged kubernetes.io/role/elb=1 and internal ones in private subnets tagged kubernetes.io/role/internal-elb=1; the control plane ENIs need security group rules to nodes; use VPC endpoints (ECR, S3, STS) to avoid NAT costs and keep traffic private."
+  ],
+  "interviewAnswer": "A VPC is an isolated IP range split into subnets per AZ. A subnet is public if its route table has 0.0.0.0/0 to an Internet Gateway (and resources have public IPs); private subnets route outbound through a NAT gateway in a public subnet and are not reachable from the internet. Security groups are stateful, allow-only firewalls attached to ENIs/instances; NACLs are stateless, ordered allow/deny rules at the subnet level. For EKS: worker nodes and Pods (AWS VPC CNI gives each Pod a VPC IP) live in private subnets across at least two AZs; internet-facing load balancers sit in public subnets tagged kubernetes.io/role/elb=1 and internal ones in private subnets tagged kubernetes.io/role/internal-elb=1; the control plane ENIs need security group rules to nodes; use VPC endpoints (ECR, S3, STS) to avoid NAT costs and keep traffic private.",
+  "deepDive": [
+    "Pod IP exhaustion: the VPC CNI consumes IPs from subnets; plan large CIDRs (/19+ per AZ), enable prefix delegation or custom networking with secondary CIDR (100.64.0.0/10) when needed.",
+    "NAT gateway cost and AZ-affinity: one NAT per AZ avoids cross-AZ charges and single-AZ failure. Security groups for Pods let you apply SGs to individual Pods.",
+    "Debugging: VPC Flow Logs, Reachability Analyzer, route table check, SG rules (inbound/outbound), NACL ephemeral ports (1024-65535) for stateless return traffic."
+  ],
+  "followUps": [
+    "Why does the AWS VPC CNI run out of IPs?",
+    "How do VPC endpoints reduce cost?",
+    "What is the difference between an ALB and an NLB?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Inspect routing from the CLI (read-only)",
+      "why": "Requires AWS credentials; skip if you have none.",
+      "commands": [
+        "aws ec2 describe-route-tables --query 'RouteTables[].Routes[].[DestinationCidrBlock,GatewayId,NatGatewayId]' --output text | head -10"
+      ],
+      "expect": "Routes with igw-/nat- targets"
+    }
+  ],
+  "setupCommands": [
+    "aws ec2 describe-route-tables --query 'RouteTables[].Routes[].[DestinationCidrBlock,GatewayId,NatGatewayId]' --output text | head -10"
+  ],
+  "reproductionSteps": [
+    "Inspect routing from the CLI (read-only): `aws ec2 describe-route-tables --query 'RouteTables[].Routes[].[DestinationCidrBlock,GatewayId,NatGatewayId]' --output text | head -10`"
+  ]
+}

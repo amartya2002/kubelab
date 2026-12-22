@@ -1,0 +1,118 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-k8s-rbac-deep-dive",
+  "version": "1.1.0",
+  "title": "RBAC: Role, ClusterRole, bindings and how to audit who can do what",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Explain the four RBAC objects, how a ClusterRole can be bound in a single namespace, aggregated roles, and commands to audit permissions.",
+  "collections": [
+    "cka",
+    "ckad",
+    "cks",
+    "interview"
+  ],
+  "tags": [
+    "kubernetes",
+    "rbac",
+    "security"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Explains RoleBinding to ClusterRole scoping.",
+      "Knows RBAC is additive.",
+      "Names risky verbs/resources.",
+      "Shows can-i --list."
+    ],
+    "inefficientApproaches": [
+      "Granting cluster-admin to 'fix' a forbidden error."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Explains RoleBinding to ClusterRole scoping.\nKnows RBAC is additive.\nNames risky verbs/resources.\nShows can-i --list.",
+    "optimizedWhy": "Role grants verbs on resources within a namespace; ClusterRole is the same but cluster-scoped or reusable. RoleBinding grants a Role or ClusterRole inside one namespace; ClusterRoleBinding grants cluster-wide. Binding a ClusterRole with a RoleBinding scopes it to that namespace, which is the idiomatic way to reuse 'view' or 'edit'. Audit with kubectl auth can-i (including --as and --list) and tools such as kubectl-who-can or rbac-lookup. RBAC is additive: there are no deny rules.",
+    "unoptimized": "Granting cluster-admin to 'fix' a forbidden error.",
+    "unoptimizedWhy": "It gives full control of the cluster; least privilege is the point of RBAC."
+  },
+  "solutions": [
+    "Role grants verbs on resources within a namespace; ClusterRole is the same but cluster-scoped or reusable. RoleBinding grants a Role or ClusterRole inside one namespace; ClusterRoleBinding grants cluster-wide. Binding a ClusterRole with a RoleBinding scopes it to that namespace, which is the idiomatic way to reuse 'view' or 'edit'. Audit with kubectl auth can-i (including --as and --list) and tools such as kubectl-who-can or rbac-lookup. RBAC is additive: there are no deny rules."
+  ],
+  "interviewAnswer": "Role grants verbs on resources within a namespace; ClusterRole is the same but cluster-scoped or reusable. RoleBinding grants a Role or ClusterRole inside one namespace; ClusterRoleBinding grants cluster-wide. Binding a ClusterRole with a RoleBinding scopes it to that namespace, which is the idiomatic way to reuse 'view' or 'edit'. Audit with kubectl auth can-i (including --as and --list) and tools such as kubectl-who-can or rbac-lookup. RBAC is additive: there are no deny rules.",
+  "deepDive": [
+    "Subjects are users, groups or ServiceAccounts; Kubernetes has no user objects, identities come from certs/OIDC/tokens. Rules combine apiGroups, resources (and subresources like pods/log, pods/exec), resourceNames and verbs (get, list, watch, create, update, patch, delete, deletecollection).",
+    "Aggregated ClusterRoles use label aggregation (rbac.authorization.k8s.io/aggregate-to-view) so CRD authors can extend built-in view/edit/admin.",
+    "Escalation prevention: you cannot create a Role granting permissions you do not hold unless you have the escalate verb; binding needs the bind verb.",
+    "Dangerous grants: * on * (cluster-admin), create pods in kube-system, get secrets cluster-wide, pods/exec, impersonate, nodes/proxy, and the ability to create RoleBindings."
+  ],
+  "followUps": [
+    "Can RBAC deny?",
+    "How do you grant access to one specific Secret?",
+    "What is the escalate/bind verb?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Create ServiceAccount and bind the built-in view ClusterRole in one namespace",
+      "why": "RoleBinding + ClusterRole.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl create serviceaccount viewer -n kl-lab",
+        "kubectl create rolebinding viewer-view -n kl-lab --clusterrole=view --serviceaccount=kl-lab:viewer"
+      ],
+      "expect": "rolebinding created"
+    },
+    {
+      "title": "List its permissions",
+      "why": "--list shows what it can do in the namespace.",
+      "commands": [
+        "kubectl auth can-i --list -n kl-lab --as=system:serviceaccount:kl-lab:viewer | head -15"
+      ],
+      "expect": "get/list/watch on pods, services, deployments..."
+    },
+    {
+      "title": "Prove the namespace boundary",
+      "why": "No access outside the bound namespace.",
+      "commands": [
+        "kubectl auth can-i list pods -n kube-system --as=system:serviceaccount:kl-lab:viewer",
+        "kubectl auth can-i delete pods -n kl-lab --as=system:serviceaccount:kl-lab:viewer"
+      ],
+      "expect": "no, no"
+    }
+  ],
+  "setupCommands": [
+    "kubectl create namespace kl-lab",
+    "kubectl create serviceaccount viewer -n kl-lab",
+    "kubectl create rolebinding viewer-view -n kl-lab --clusterrole=view --serviceaccount=kl-lab:viewer",
+    "kubectl auth can-i --list -n kl-lab --as=system:serviceaccount:kl-lab:viewer | head -15",
+    "kubectl auth can-i list pods -n kube-system --as=system:serviceaccount:kl-lab:viewer",
+    "kubectl auth can-i delete pods -n kl-lab --as=system:serviceaccount:kl-lab:viewer"
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab   # skip if you already created it",
+    "Create ServiceAccount and bind the built-in view ClusterRole in one namespace: `kubectl create namespace kl-lab`",
+    "List its permissions: `kubectl auth can-i --list -n kl-lab --as=system:serviceaccount:kl-lab:viewer | head -15`",
+    "Prove the namespace boundary: `kubectl auth can-i list pods -n kube-system --as=system:serviceaccount:kl-lab:viewer`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  },
+  "certificationDomains": {
+    "cka": "Cluster Architecture, Installation & Configuration",
+    "cks": "Cluster Hardening"
+  }
+}

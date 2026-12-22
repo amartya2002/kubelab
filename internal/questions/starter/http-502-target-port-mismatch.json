@@ -1,0 +1,201 @@
+{
+  "schemaVersion": "1.0.0",
+  "version": "1.0.0",
+  "type": "troubleshooting",
+  "collections": [
+    "http-errors-502-503-504",
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "networking",
+    "services",
+    "troubleshooting",
+    "502"
+  ],
+  "points": 100,
+  "id": "http-502-target-port-mismatch",
+  "title": "HTTP failures from a mismatched Service targetPort",
+  "difficulty": "intermediate",
+  "estimatedMinutes": 20,
+  "description": "A web Deployment is Running and Ready, but clients cannot reach it through its ClusterIP Service. Diagnose the Service-to-container port mapping and repair it. A Running Pod proves only that its container process is running; it does not prove that requests traverse the Service successfully.",
+  "objectives": [
+    "Trace a request from Service port to EndpointSlice port and container listener.",
+    "Distinguish Service port from targetPort.",
+    "Repair the Service without replacing healthy Pods."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster with the default namespace-scoped workload APIs.",
+    "kubectl access to the lab namespace."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"name\":\"http\",\"containerPort\":80}]}],\"terminationGracePeriodSeconds\":1}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"selector\":{\"app\":\"web\"},\"ports\":[{\"name\":\"http\",\"port\":80,\"targetPort\":8080}]}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl get pods -o wide",
+    "kubectl get svc web -o yaml",
+    "kubectl get endpointslices -l kubernetes.io/service-name=web -o yaml",
+    "kubectl get pods -l app=web -o jsonpath=\"{.items[0].spec.containers[0].ports[0].containerPort}\""
+  ],
+  "healthyStateChecks": [
+    "Deployment has one Available replica.",
+    "Service selects the web Pod.",
+    "EndpointSlice contains the Pod IP and port 80.",
+    "A request to http://web returns the nginx welcome page."
+  ],
+  "brokenStateVerification": [
+    "Pod is Running and Ready.",
+    "The EndpointSlice contains the Pod address but advertises port 8080.",
+    "A client request to the Service fails because nginx listens on port 80."
+  ],
+  "expectedSymptoms": [
+    "Pod readiness is green, while requests through the Service fail.",
+    "EndpointSlice shows the selected Pod with an incorrect destination port."
+  ],
+  "hints": [
+    "Test the Pod IP directly.",
+    "Compare slice port and listener.",
+    "port vs targetPort."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Check Service selector and EndpointSlice membership.",
+      "Compare spec.ports[].targetPort with the container listener.",
+      "Patch web Service targetPort to 80.",
+      "Repeat an in-namespace HTTP request and inspect the EndpointSlice."
+    ],
+    "alternativeSolutions": [
+      "Change targetPort to the named container port after assigning a stable name to that port.",
+      "If the application is intentionally configured for port 8080, change the application listener instead and keep both sides aligned."
+    ],
+    "inefficientApproaches": [
+      "Restarting or deleting the healthy Pod.",
+      "Increasing replicas before verifying the Service destination port.",
+      "Changing node or cluster networking without evidence."
+    ],
+    "rootCause": "The Service selects the Pod, but targetPort 8080 does not match nginx’s listener on port 80. Kubernetes can show the Pod as Running and Ready while forwarding traffic to a closed port."
+  },
+  "validation": {
+    "mode": "manual",
+    "checks": [
+      "kubectl get endpointslices -l kubernetes.io/service-name=web -o jsonpath=\"{.items[0].ports[0].port}\" returns 80.",
+      "kubectl run probe --rm -i --restart=Never --image=curlimages/curl:8.12.1 -- curl -fsS --max-time 5 http://web returns HTTP content."
+    ],
+    "automated": false
+  },
+  "cleanup": {
+    "mode": "delete-lab-session",
+    "instructions": "Delete the KubeLab lab session; its owned namespace contains all scenario resources.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "contentStatus": "draft-unverified",
+  "solutions": [
+    "Efficient approach: Check Service selector and EndpointSlice membership. Compare spec.ports[].targetPort with the container listener. Patch web Service targetPort to 80. Repeat an in-namespace HTTP request and inspect the EndpointSlice.",
+    "Root cause: The Service selects the Pod, but targetPort 8080 does not match nginx’s listener on port 80. Kubernetes can show the Pod as Running and Ready while forwarding traffic to a closed port.",
+    "Alternative valid solutions: Change targetPort to the named container port after assigning a stable name to that port. If the application is intentionally configured for port 8080, change the application listener instead and keep both sides aligned.",
+    "Inefficient approaches to avoid: Restarting or deleting the healthy Pod. Increasing replicas before verifying the Service destination port. Changing node or cluster networking without evidence."
+  ],
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Services and Networking"
+  },
+  "reproductionSteps": [
+    "Create an isolated namespace: kubectl create namespace kl-question-lab",
+    "Save each setup manifest shown below into one file named scenario.yaml, separated by a line containing --- .",
+    "Apply the broken scenario: kubectl apply --namespace kl-question-lab --filename scenario.yaml",
+    "Wait for workloads: kubectl --namespace kl-question-lab get pods --watch",
+    "Run the verification commands below to confirm the stated failure before changing resources."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Check Service selector and EndpointSlice membership.\nCompare spec.ports[].targetPort with the container listener.\nPatch web Service targetPort to 80.\nRepeat an in-namespace HTTP request and inspect the EndpointSlice.",
+    "optimizedWhy": "Fixing the first wrong hop resolves it with one change.",
+    "unoptimized": "Restarting or deleting the healthy Pod.\nIncreasing replicas before verifying the Service destination port.\nChanging node or cluster networking without evidence.",
+    "unoptimizedWhy": "Changing unrelated objects wastes time."
+  },
+  "deepDive": [
+    "Running and Ready Pods do not guarantee the Service maps to the right port. If clients reach the ClusterIP but get refused or reset connections, `targetPort` likely differs from the container's listener. The distinction matters between `port` (clients), `targetPort` (container) and `containerPort` (documentation).",
+    "Procedure: Pod ready -> Service selector and endpoints -> endpoint port -> listener -> request through the Service. Fix the first mismatching hop.",
+    "Use `kubectl port-forward` to test the Pod directly and bypass the Service."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "nginx on 80; Service targetPort 9000.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab expose deployment web --port=80 --target-port=9000",
+        "kubectl -n kl-lab run c --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/c --timeout=60s"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab get pods -o wide",
+        "kubectl -n kl-lab exec c -- wget -qO- -T 3 http://web; echo rc=$?"
+      ],
+      "expect": "Pod Ready; request refused."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get svc web -o jsonpath='{.spec.ports}{\"\\n\"}'",
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{.items[0].ports}{\"\\n\"}'",
+        "kubectl -n kl-lab exec c -- wget -qO- -T 3 http://$(kubectl -n kl-lab get pod -l app=web -o jsonpath='{.items[0].status.podIP}') | head -1"
+      ],
+      "expect": "Mapping to 9000; direct Pod IP on 80 works."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab patch svc web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":80}]'"
+      ],
+      "expect": "Mapping fixed."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab exec c -- wget -qO- -T 3 http://web | head -2"
+      ],
+      "expect": "nginx page."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "I walk the path: Pod Ready, selector and endpoints, endpoint port, real listener, then a request through the Service. Direct Pod IP access works while the Service fails, which points at targetPort, so I correct it and verify through the Service.",
+  "commonMistakes": [
+    "Changing the Deployment.",
+    "Testing from outside only.",
+    "Confusing port and targetPort."
+  ],
+  "followUps": [
+    "Named ports?",
+    "Multi-port Services?",
+    "port-forward diagnostics?"
+  ]
+}

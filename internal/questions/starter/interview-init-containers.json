@@ -1,0 +1,133 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-init-containers",
+  "version": "1.0.0",
+  "title": "When should an init container be used, and how does it affect Pod startup?",
+  "type": "interview",
+  "difficulty": "beginner",
+  "description": "Init containers run to successful completion before app containers start, in declared order. They can perform bounded setup such as waiting for a dependency or preparing shared files, but should not contain long-running application processes. A failing init container is retried according to Pod restart behavior and prevents app containers from starting; inspect its logs and status separately.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "ckad"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes control-plane or workload behavior.",
+    "Name the evidence that distinguishes likely causes.",
+    "Choose a safe, scoped remediation and describe how to verify it."
+  ],
+  "hints": [
+    "Look at `.status.initContainerStatuses` and run `kubectl logs <pod> -c <init-container>`; the app container may have no logs yet.",
+    "`Init:CrashLoopBackOff` means an init container keeps failing; the app container is not started at all.",
+    "Init containers rerun on Pod restart, so make them idempotent and bounded.",
+    "Init container requests affect scheduling: effective request is max(init, sum of app containers)."
+  ],
+  "solutions": [
+    "Make initialization bounded, observable, and safe to retry; avoid using it to hide a dependency that should be handled by application resilience."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "ckad": "Application Design and Build"
+  },
+  "solutionAnalysis": {
+    "optimized": "Make initialization bounded, observable, and safe to retry; avoid using it to hide a dependency that should be handled by application resilience.",
+    "optimizedWhy": "Keeping init work bounded, observable and retry-safe means a failure shows up in a specific init container's logs and does not hide application resilience problems.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Using init containers as an infinite dependency wait or running non-idempotent work makes rollouts and restarts fail silently behind Init: statuses, with no application logs to explain it."
+  },
+  "deepDive": [
+    "Init containers are listed in `spec.initContainers` and run one at a time, in order, each to successful completion (exit 0), before any regular container starts. They share the Pod's volumes and network namespace but have their own image, so they are the place for setup that should not live in the application image: waiting for a dependency, downloading or templating configuration into an `emptyDir`, running database migrations, setting file permissions, or registering with a service.",
+    "Startup consequences: while an init container runs or retries, the Pod stays `Init:0/N` and its main containers do not exist, so there are no logs from them and readiness cannot pass. If an init container fails with `restartPolicy: Always` (the Pod default for Deployments), the kubelet restarts it with back-off, and you see `Init:CrashLoopBackOff`; for Jobs with `Never`, the Pod fails. Init containers rerun on every Pod restart (not on container restart), and again if the sandbox is recreated, so they must be idempotent.",
+    "Resource accounting: the Pod's effective request is the larger of the biggest init container and the sum of regular containers, so one heavy migration step can make a Pod unschedulable on small nodes. Since Kubernetes 1.28/1.33 a native sidecar is an init container with `restartPolicy: Always`: it starts in order, keeps running, and does not block the next container once it is started (and ready, if it has a startup probe).",
+    "Misuse patterns: an init container that waits forever for a dependency hides an outage inside Pod startup and blocks rollouts, while a resilient app would retry and report not-ready. Use init containers for bounded, deterministic work; use readiness and application retry logic for ongoing dependency health."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a Pod whose init container prepares a file",
+      "why": "The main container reads a file produced by the init container through a shared volume.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: init-demo}\nspec:\n  terminationGracePeriodSeconds: 1\n  volumes: [{name: work, emptyDir: {}}]\n  initContainers:\n  - name: prepare\n    image: busybox:1.36\n    command: [sh, -c, 'echo preparing; echo ready-at-$(date +%s) > /work/status; sleep 5']\n    volumeMounts: [{name: work, mountPath: /work}]\n  containers:\n  - name: app\n    image: busybox:1.36\n    command: [sh, -c, 'cat /work/status; sleep 3600']\n    volumeMounts: [{name: work, mountPath: /work}]\nEOF",
+        "kubectl -n kl-lab get pod init-demo -w   # Ctrl-C when Running"
+      ],
+      "expect": "STATUS goes Init:0/1, then PodInitializing, then Running."
+    },
+    {
+      "title": "Read init container logs and status separately",
+      "why": "Init containers have their own logs and statuses.",
+      "commands": [
+        "kubectl -n kl-lab logs init-demo -c prepare",
+        "kubectl -n kl-lab logs init-demo -c app",
+        "kubectl -n kl-lab get pod init-demo -o jsonpath='{.status.initContainerStatuses[0].state}{\"\\n\"}'"
+      ],
+      "expect": "`preparing`; `ready-at-<epoch>`; state terminated with exitCode 0 and reason Completed."
+    },
+    {
+      "title": "Make the init container fail and observe the blocked startup",
+      "why": "A failing init container prevents app containers from existing.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: init-fail}\nspec:\n  terminationGracePeriodSeconds: 1\n  initContainers:\n  - name: check\n    image: busybox:1.36\n    command: [sh, -c, 'echo \"dependency not reachable\" >&2; exit 1']\n  containers:\n  - name: app\n    image: busybox:1.36\n    command: [sleep, '3600']\nEOF",
+        "sleep 25",
+        "kubectl -n kl-lab get pod init-fail"
+      ],
+      "expect": "STATUS `Init:Error` or `Init:CrashLoopBackOff`, READY 0/1."
+    },
+    {
+      "title": "Diagnose it from the right container",
+      "why": "The app container has no logs because it never started.",
+      "commands": [
+        "kubectl -n kl-lab logs init-fail -c check",
+        "kubectl -n kl-lab logs init-fail -c app || true",
+        "kubectl -n kl-lab describe pod init-fail | sed -n '/Init Containers/,/Containers:/p'"
+      ],
+      "expect": "The init log shows the message. Logging the app container gives `container \"app\" in pod ... is waiting to start: PodInitializing`."
+    },
+    {
+      "title": "See the init request affecting scheduling",
+      "why": "A heavy init container raises the Pod's effective request.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: init-big}\nspec:\n  terminationGracePeriodSeconds: 1\n  initContainers:\n  - name: migrate\n    image: busybox:1.36\n    command: [sleep, '1']\n    resources: {requests: {cpu: '1000'}}\n  containers:\n  - name: app\n    image: busybox:1.36\n    command: [sleep, '3600']\n    resources: {requests: {cpu: 10m}}\nEOF",
+        "sleep 5",
+        "kubectl -n kl-lab describe pod init-big | grep -A2 -i 'FailedScheduling'"
+      ],
+      "expect": "`Insufficient cpu`: the short-lived init container's request decides placement."
+    },
+    {
+      "title": "Fix forward and clean up",
+      "why": "Bound the init work, make it retry-safe and keep dependencies handled by the app as well.",
+      "commands": [
+        "kubectl -n kl-lab delete pod init-fail init-big --wait=false",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "Init containers run sequentially to completion before the app containers start, so I use them for bounded, repeatable setup such as preparing files in a shared volume, running a migration step or waiting briefly for a dependency. While one runs or fails, the Pod is Init:N/M or Init:CrashLoopBackOff and the app container has no logs, so I read init container logs with -c and check initContainerStatuses. They rerun when the Pod restarts, so they must be idempotent, and their requests count in scheduling. I avoid using them to hide an unreliable dependency; the application should retry and report readiness instead.",
+  "commonMistakes": [
+    "Looking for logs in the app container when an init container is the one failing.",
+    "Putting an unbounded wait-for-dependency loop in an init container so a dependency outage blocks every rollout.",
+    "Non-idempotent init work (migrations without locks) that breaks when the Pod restarts.",
+    "Forgetting init container resource requests when sizing nodes.",
+    "Running long-lived processes in classic init containers; use native sidecars for that."
+  ],
+  "followUps": [
+    "What is a native sidecar (init container with restartPolicy Always) and what problem does it solve?",
+    "How do init containers interact with Job completion and with Pod restart policy?",
+    "How would you run database migrations safely across multiple replicas?",
+    "How do you debug a Pod stuck in Init:0/1 when logs are empty?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

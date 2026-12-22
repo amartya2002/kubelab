@@ -1,0 +1,165 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-pod-dns-search-missing",
+  "version": "1.0.0",
+  "title": "Pod DNS configuration omits the cluster search domains",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "Pod uses dnsPolicy None with an incomplete DNS configuration, preventing short Service names from resolving. Restore cluster DNS behavior or configure the cluster resolver and search domains.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "pod"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the stated failure from the supplied manifests or reproduction steps.",
+    "Use Kubernetes status and Events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and kubectl access.",
+    "NetworkPolicy cases need an enforcing CNI; Ingress cases need a compatible controller."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"client\",\"labels\":{\"app\":\"client\"}},\"spec\":{\"containers\":[{\"name\":\"client\",\"image\":\"busybox:1.36\",\"command\":[\"sh\",\"-c\",\"sleep 3600\"]}],\"dnsPolicy\":\"None\",\"dnsConfig\":{\"nameservers\":[\"1.1.1.1\"]}}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl exec -n kl-question-lab client -- cat /etc/resolv.conf",
+    "kubectl exec -n kl-question-lab client -- nslookup kubernetes.default.svc.cluster.local"
+  ],
+  "expectedSymptoms": [
+    "Pod resolver points outside the cluster and omits cluster search domains."
+  ],
+  "reproductionSteps": [
+    "Create a disposable namespace: kubectl create namespace kl-question-lab",
+    "Download this question YAML and apply it: kubectl apply --namespace kl-question-lab --filename trouble-pod-dns-search-missing.yaml",
+    "Run the investigation commands shown below to confirm the failure.",
+    "Apply the repair and verify healthy state. Clean up with: kubectl delete namespace kl-question-lab"
+  ],
+  "hints": [
+    "Read resolv.conf.",
+    "None means only dnsConfig applies.",
+    "Recreate; not editable."
+  ],
+  "solutions": [
+    "Use ClusterFirst unless custom DNS is required; if using None, configure the cluster DNS server and search domains. Verify short and fully qualified Service names.",
+    "Root cause: Pod uses dnsPolicy None with an incomplete DNS configuration, preventing short Service names from resolving. Restore cluster DNS behavior or configure the cluster resolver and search domains."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Use ClusterFirst unless custom DNS is required; if using None, configure the cluster DNS server and search domains. Verify short and fully qualified Service names.",
+    "optimizedWhy": "ClusterFirst restores the cluster resolver and search path by default.",
+    "unoptimized": "Change the Service selector or restart CoreDNS when this Pod explicitly bypasses cluster DNS.",
+    "unoptimizedWhy": "Custom None configs easily omit what cluster DNS needs."
+  },
+  "healthyStateChecks": [
+    "The relevant workload condition or request path recovers.",
+    "The scenario-specific unhealthy status is cleared."
+  ],
+  "brokenStateVerification": [
+    "Pod resolver points outside the cluster and omits cluster search domains."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl exec -n kl-question-lab client -- cat /etc/resolv.conf",
+      "kubectl exec -n kl-question-lab client -- nslookup kubernetes.default.svc.cluster.local"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the disposable namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Services and Networking"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "With `dnsPolicy: None`, the Pod's resolv.conf comes only from `dnsConfig`. If it lacks the cluster nameserver and search domains (`<ns>.svc.cluster.local`, `svc.cluster.local`, `cluster.local`) and `ndots:5`, short names like `kubernetes.default` or `web` do not resolve, though FQDNs may if the nameserver is right.",
+    "Best fix is `dnsPolicy: ClusterFirst`. If you need custom settings, use ClusterFirst with `dnsConfig` additions, which merge with the generated config instead of replacing it.",
+    "dnsPolicy/dnsConfig are immutable on running Pods: recreate."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "dnsPolicy None with only a public nameserver.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: client}\nspec:\n  terminationGracePeriodSeconds: 1\n  dnsPolicy: None\n  dnsConfig: {nameservers: [8.8.8.8]}\n  containers: [{name: c, image: 'busybox:1.36', command: [sleep, '3600']}]\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/client --timeout=60s"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab exec client -- nslookup kubernetes.default; echo rc=$?"
+      ],
+      "expect": "Fails: the public resolver cannot resolve cluster names."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab exec client -- cat /etc/resolv.conf",
+        "kubectl -n kl-lab get pod client -o jsonpath='{.spec.dnsPolicy}{\"\\n\"}'"
+      ],
+      "expect": "Only `nameserver 8.8.8.8`, no search domains."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab delete pod client --wait=true",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: client}\nspec:\n  terminationGracePeriodSeconds: 1\n  dnsPolicy: ClusterFirst\n  containers: [{name: c, image: 'busybox:1.36', command: [sleep, '3600']}]\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/client --timeout=60s"
+      ],
+      "expect": "Pod recreated with cluster DNS."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab exec client -- nslookup kubernetes.default",
+        "kubectl -n kl-lab exec client -- cat /etc/resolv.conf"
+      ],
+      "expect": "Resolves; search list and kube-dns nameserver present."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "dnsPolicy None replaced the generated resolv.conf with a config that lacks the cluster resolver and search domains. I compare resolv.conf with the expected values, recreate the Pod with ClusterFirst (adding dnsConfig extras only if needed), and verify short names resolve.",
+  "commonMistakes": [
+    "Restarting CoreDNS.",
+    "Using FQDNs as a permanent workaround.",
+    "Forgetting ndots."
+  ],
+  "followUps": [
+    "ClusterFirst with dnsConfig merge semantics?",
+    "ndots impact?",
+    "hostNetwork DNS?"
+  ]
+}

@@ -1,0 +1,129 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-rollingupdate-strategy",
+  "version": "1.0.0",
+  "title": "How do maxSurge and maxUnavailable affect a Deployment rolling update?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "The RollingUpdate strategy bounds how many extra Pods can be created above the desired count and how many may be unavailable during an update. Values interact with replica count and rounding rules. A zero-surge, zero-unavailable configuration can stall if capacity or readiness prevents progress. The scheduler still needs room for surge Pods, and readiness gates availability.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Compute the bounds: with N replicas, surge adds Pods above N and unavailable removes capacity below N; percentages round differently.",
+    "A stalled rollout usually means surge Pods are Pending (capacity, quota) or new Pods never become Ready.",
+    "Look at both ReplicaSets (`kubectl get rs`) and the events of the new one.",
+    "For single-writer volumes use `maxSurge: 0` or `Recreate`."
+  ],
+  "solutions": [
+    "Choose disruption bounds that preserve required availability and fit cluster capacity; verify both the new ReplicaSet and old ReplicaSet progress."
+  ],
+  "contentStatus": "draft-unverified",
+  "solutionAnalysis": {
+    "optimized": "Choose disruption bounds that preserve required availability and fit cluster capacity; verify both the new ReplicaSet and old ReplicaSet progress.",
+    "optimizedWhy": "Bounds chosen from required availability and real spare capacity make rollouts predictable, and verifying both ReplicaSets shows that old Pods are only removed once new ones are Ready.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Defaults applied blindly, or bounds that need capacity the cluster does not have, produce stalled rollouts, capacity dips or deadlocks with exclusive volumes."
+  },
+  "deepDive": [
+    "With `strategy.type: RollingUpdate`, the Deployment controller replaces old Pods gradually. `maxSurge` is how many Pods above `spec.replicas` may exist during the update; `maxUnavailable` is how many Pods below `spec.replicas` may be unavailable. Both accept an integer or a percentage (default 25% each). Percentages round differently: surge rounds up, unavailable rounds down. With 10 replicas and defaults, surge is 3 and unavailable is 2, so between 8 and 13 Pods exist during the rollout. With 3 replicas, surge rounds up to 1 and unavailable rounds down to 0.",
+    "Progress depends on availability, which depends on readiness. The controller scales the new ReplicaSet up within the surge bound, waits for new Pods to be Ready (and stay Ready for `minReadySeconds`), then scales the old ReplicaSet down within the unavailable bound. `maxSurge: 0, maxUnavailable: 0` is invalid because it can never make progress. `maxSurge: 0, maxUnavailable: 1` means replace in place with a capacity dip and does not need extra node capacity. `maxSurge: 100%, maxUnavailable: 0` is blue/green-like: bring up a full new set, then drop the old, needing double capacity.",
+    "Failure modes: surge Pods are Pending because the cluster has no room or quota (`kubectl describe rs`), new Pods never become Ready so the old set cannot scale down (with unavailable 0 the rollout stops while old Pods keep serving), `progressDeadlineSeconds` exceeded (reported, not rolled back), and quotas that count surge Pods. For stateful or single-instance workloads (such as RWO volumes) the default surge can deadlock: the new Pod cannot mount the volume still held by the old Pod, so use `maxSurge: 0` or the `Recreate` strategy.",
+    "Choose bounds from availability needs and capacity: critical services `maxUnavailable: 0` with a surge of at least 1, large fleets use percentages to speed up, and always pair with readiness probes, `minReadySeconds` and a PDB awareness (rollouts are not governed by PDBs but node drains during rollouts are)."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a Deployment with explicit bounds",
+      "why": "Choose numbers you can reason about.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  replicas: 4\n  minReadySeconds: 3\n  strategy:\n    type: RollingUpdate\n    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      containers:\n      - name: web\n        image: nginx:1.27-alpine\n        readinessProbe: {httpGet: {path: /, port: 80}, periodSeconds: 2}\nEOF",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s"
+      ],
+      "expect": "4/4 Ready."
+    },
+    {
+      "title": "Watch an update obey the bounds",
+      "why": "Count Pods over time: never more than 5, never fewer than 4 available.",
+      "commands": [
+        "kubectl -n kl-lab set image deployment/web web=nginx:1.27.1-alpine",
+        "for i in $(seq 1 12); do kubectl -n kl-lab get deploy web -o jsonpath='{.status.replicas} total, {.status.readyReplicas} ready, {.status.updatedReplicas} updated{\"\\n\"}'; sleep 2; done",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s"
+      ],
+      "expect": "total never exceeds 5 and ready never drops below 4."
+    },
+    {
+      "title": "Make surge impossible and see the rollout stall",
+      "why": "A ResourceQuota that has no room for the surge Pod blocks it, with unavailable 0 the rollout cannot proceed.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: ResourceQuota\nmetadata: {name: pods}\nspec: {hard: {pods: '4'}}\nEOF",
+        "kubectl -n kl-lab set image deployment/web web=nginx:1.27.2-alpine",
+        "sleep 15",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=15s || true",
+        "kubectl -n kl-lab describe rs -l app=web | grep -i -A2 'exceeded quota' | head -4"
+      ],
+      "expect": "`Waiting for rollout to finish: 0 out of 4 new replicas have been updated` and `exceeded quota: pods`."
+    },
+    {
+      "title": "Fix the stall by allowing one unavailable Pod",
+      "why": "Trading a little capacity for progress when surge is impossible.",
+      "commands": [
+        "kubectl -n kl-lab patch deployment web --type merge -p '{\"spec\":{\"strategy\":{\"rollingUpdate\":{\"maxSurge\":0,\"maxUnavailable\":1}}}}'",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=120s"
+      ],
+      "expect": "The rollout completes by replacing one Pod at a time without extra Pods."
+    },
+    {
+      "title": "Check the arithmetic for percentages",
+      "why": "Rounding differs: surge up, unavailable down.",
+      "commands": [
+        "# replicas=10, 25%/25%: surge=ceil(2.5)=3, unavailable=floor(2.5)=2 => 8..13 Pods",
+        "# replicas=3, 25%/25%: surge=1, unavailable=0 => 3..4 Pods",
+        "kubectl -n kl-lab get deploy web -o jsonpath='{.spec.strategy}{\"\\n\"}'"
+      ],
+      "expect": "Use these to predict capacity during rollouts."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove the lab and quota.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "maxSurge bounds how many Pods above the desired count may exist during an update and maxUnavailable bounds how many may be unavailable; both can be integers or percentages, with surge rounding up and unavailable rounding down. The controller adds new Pods within surge, waits for them to be Ready, then removes old Pods within the unavailable bound, so readiness gates progress. Zero surge with zero unavailable can never progress, and surge needs spare node capacity and quota. I choose bounds from availability requirements and capacity, use minReadySeconds and readiness probes, use maxSurge 0 or Recreate for workloads that cannot run two copies such as RWO volumes, and diagnose stalls by checking both ReplicaSets and their Pod events.",
+  "commonMistakes": [
+    "Setting `maxSurge: 0` and `maxUnavailable: 0` together.",
+    "Assuming surge is free when quotas or node capacity cannot hold extra Pods.",
+    "Using defaults for a stateful single-instance app and deadlocking on a volume.",
+    "Skipping readiness probes, so the controller thinks new Pods are available immediately.",
+    "Setting maxUnavailable high on small replica counts and dropping below needed capacity."
+  ],
+  "followUps": [
+    "What does `minReadySeconds` add to rollout safety?",
+    "How does `Recreate` differ and when is it appropriate?",
+    "How would you implement canary or blue-green on top of Deployments?",
+    "How does `progressDeadlineSeconds` report a stalled rollout?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

@@ -1,0 +1,123 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-admission-webhook",
+  "version": "1.0.0",
+  "title": "A create request hangs or fails during admission. How do you investigate safely?",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "Inspect the API error for the webhook name, operation, resource, timeout, and failure policy. Check the webhook configuration rules, service reference, endpoints, certificates, logs, and recent deployments. A fail-closed webhook can block matching requests when unavailable; a fail-open policy has different risk. Avoid deleting a security webhook as a first response.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Read the error text: it names the webhook and the reason (connection, TLS, timeout or policy denial).",
+    "Run `kubectl get validatingwebhookconfigurations,mutatingwebhookconfigurations` and read failurePolicy, timeoutSeconds, namespaceSelector and clientConfig.service for the webhook in the error.",
+    "Check the Service behind the webhook: `kubectl get endpointslices` and the Pod logs. No ready endpoints means a fail-closed webhook blocks every matching request.",
+    "If the webhook Pod cannot start because its own webhook blocks it, you need a narrow, temporary exemption (namespace label or objectSelector), not a deletion of the configuration."
+  ],
+  "solutions": [
+    "Restore the webhook service or correct its configuration. Change failure policy only through an authorized risk review and a narrow, temporary mitigation if necessary."
+  ],
+  "contentStatus": "draft-unverified",
+  "solutionAnalysis": {
+    "optimized": "Restore the webhook service or correct its configuration. Change failure policy only through an authorized risk review and a narrow, temporary mitigation if necessary.",
+    "optimizedWhy": "The webhook enforces a policy. Restoring its Pods, certificate or Service keeps that policy active and fixes the actual blocker, so the next request is evaluated normally and nothing is left bypassed.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Deleting the configuration or flipping failurePolicy to Ignore unblocks you immediately but removes enforcement for every matching request in the cluster, usually without anyone noticing or reverting it later."
+  },
+  "deepDive": [
+    "Every write request (create, update, delete) travels API server -> authentication -> authorization -> mutating admission -> schema validation -> validating admission -> etcd. Admission webhooks are HTTPS callbacks the API server makes during the two admission phases. Because the call happens inline, a slow or dead webhook makes `kubectl apply` hang or fail even though the API server itself is healthy.",
+    "Two settings decide how bad a broken webhook is. `failurePolicy: Fail` rejects matching requests when the webhook cannot be reached (fail closed, safe for security policy, dangerous for availability). `failurePolicy: Ignore` lets requests through (fail open, available but the policy is silently bypassed). `timeoutSeconds` (default 10, max 30) bounds the hang. `namespaceSelector` and `objectSelector` decide which requests are even sent. The classic outage: a webhook Pod runs in a namespace that its own webhook matches, so after a restart the Pod cannot be recreated because creating it needs the webhook that is not running.",
+    "The error message from the API server names the webhook, for example `failed calling webhook \"validate.example.com\": Post \"https://svc.ns.svc:443/validate?timeout=10s\": dial tcp ... connection refused`. Read it literally. `connection refused` or `no endpoints available` means the backing Service has no ready Pods. `x509: certificate signed by unknown authority` means `caBundle` does not match the serving certificate. `context deadline exceeded` means the webhook is up but slow. A response that says `denied the request: <reason>` is not an outage at all: the policy is working and your object violates it.",
+    "Deleting the webhook configuration is the fastest way to unblock, and also the fastest way to disable a security control for the whole cluster, including for requests you have not seen yet. Prefer restoring the backing Pods. If you must bypass, scope the bypass narrowly (add an `objectSelector` exemption or a namespace label), record it, and revert it."
+  ],
+  "walkthrough": [
+    {
+      "title": "Read the exact API error",
+      "why": "The error names the webhook, the URL it called and why the call failed. That tells you which of connection, TLS, timeout or policy denial you are dealing with before you touch anything.",
+      "commands": [
+        "kubectl --namespace kl-lab create deployment probe --image=nginx:1.27-alpine --dry-run=server -o name"
+      ],
+      "expect": "Success prints deployment.apps/probe. On a broken webhook you see `failed calling webhook \"<name>\": ...` with the reason after the colon."
+    },
+    {
+      "title": "List the webhook configurations that can match",
+      "why": "You need the rules (operations, resources), failurePolicy, timeout, selectors and the service reference of every webhook, not only the one in the error.",
+      "commands": [
+        "kubectl get validatingwebhookconfigurations,mutatingwebhookconfigurations",
+        "kubectl get validatingwebhookconfiguration <name> -o jsonpath='{range .webhooks[*]}{.name}{\"  policy=\"}{.failurePolicy}{\"  timeout=\"}{.timeoutSeconds}{\"  svc=\"}{.clientConfig.service.namespace}/{.clientConfig.service.name}{\"\\n\"}{end}'"
+      ],
+      "expect": "One line per webhook, for example `validate.example.com  policy=Fail  timeout=10  svc=policy-system/policy-webhook`."
+    },
+    {
+      "title": "Check the backing Service has ready endpoints",
+      "why": "No ready endpoints is the most common cause: the webhook Pods crashed, are Pending, or the selector is wrong.",
+      "commands": [
+        "kubectl -n <webhook-namespace> get svc,endpointslices,pods -o wide",
+        "kubectl -n <webhook-namespace> logs deploy/<webhook-deployment> --tail=50"
+      ],
+      "expect": "EndpointSlice with at least one ready address and Pods Running 1/1. Empty endpoints means the webhook cannot answer."
+    },
+    {
+      "title": "Check the TLS chain",
+      "why": "The API server verifies the webhook certificate against `caBundle`. An expired or rotated certificate breaks every call at once.",
+      "commands": [
+        "kubectl get validatingwebhookconfiguration <name> -o jsonpath='{.webhooks[0].clientConfig.caBundle}' | base64 -d | openssl x509 -noout -subject -enddate",
+        "kubectl -n <webhook-namespace> get secret <tls-secret> -o jsonpath='{.data.tls\\.crt}' | base64 -d | openssl x509 -noout -subject -enddate -ext subjectAltName"
+      ],
+      "expect": "The CA is still valid and the serving certificate lists `<service>.<namespace>.svc` in its SANs and is not expired."
+    },
+    {
+      "title": "Fix the cause, not the symptom",
+      "why": "Restoring the webhook keeps the policy enforced. Changing failurePolicy or deleting the configuration is a risk decision that needs an owner and an expiry.",
+      "commands": [
+        "kubectl -n <webhook-namespace> rollout restart deploy/<webhook-deployment>",
+        "kubectl -n <webhook-namespace> rollout status deploy/<webhook-deployment>"
+      ],
+      "expect": "Rollout completes and the dry-run from step 1 succeeds again."
+    },
+    {
+      "title": "Emergency, narrow and temporary bypass (only if the webhook cannot be restored)",
+      "why": "When the webhook Pod itself is blocked, exempt only the webhook's own namespace instead of removing the policy for everyone.",
+      "commands": [
+        "kubectl label namespace <webhook-namespace> admission.example.com/ignore=true",
+        "# remove the label as soon as the webhook is healthy: kubectl label namespace <webhook-namespace> admission.example.com/ignore-"
+      ],
+      "expect": "Only objects in that namespace skip the webhook. Everything else stays enforced. This works only if the webhook's namespaceSelector honors that label."
+    }
+  ],
+  "interviewAnswer": "First I read the API error because it names the webhook and the failure type: connection refused or no endpoints means the backing Pods are down, x509 means the caBundle or serving cert is wrong, deadline exceeded means it is slow, and 'denied the request' means the policy worked. Then I check the webhook configuration's rules, failurePolicy, timeout and selectors, and the backing Service's endpoints and logs. I restore the webhook rather than delete it, because deleting disables a security control cluster-wide. If I must unblock urgently, I use a narrow, time-boxed exemption for the webhook's own namespace and revert it after the fix. Long term I would set a short timeout, exclude kube-system and the webhook's namespace via namespaceSelector, and run at least two replicas with a PodDisruptionBudget.",
+  "commonMistakes": [
+    "Deleting the ValidatingWebhookConfiguration to get unblocked and forgetting to restore it, which silently turns off security policy.",
+    "Switching failurePolicy to Ignore cluster-wide without a risk decision, so policies fail open during the next outage.",
+    "Letting the webhook match its own namespace or kube-system, which creates a deadlock where the webhook cannot restart.",
+    "Setting a long timeoutSeconds (30) so every `kubectl apply` hangs for half a minute during an incident.",
+    "Forgetting that expired or rotated serving certificates and an outdated caBundle break all webhook calls at once."
+  ],
+  "followUps": [
+    "How would you design a webhook so that its own outage does not block the cluster?",
+    "What is the difference between mutating and validating webhooks and in which order do they run?",
+    "How does ValidatingAdmissionPolicy (CEL) reduce the need for webhooks, and what can it not do?",
+    "How do you test a new webhook safely before enforcing it (dry-run, audit-only mode, `failurePolicy: Ignore` during rollout)?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "# this question is conceptual; nothing was created unless you ran your own demo"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

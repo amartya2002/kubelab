@@ -1,0 +1,157 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-nodeselector-no-match",
+  "version": "1.1.0",
+  "title": "Pod Pending: node selector matches no node",
+  "type": "troubleshooting",
+  "difficulty": "beginner",
+  "description": "After copy-pasting a manifest from another cluster, the Pod stays Pending. Identify the unsatisfiable nodeSelector.",
+  "collections": [
+    "cka",
+    "ckad",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "kubernetes",
+    "nodeselector",
+    "scheduling"
+  ],
+  "estimatedMinutes": 20,
+  "points": 50,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"cache\",\"labels\":{\"app\":\"cache\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"cache\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"cache\"}},\"spec\":{\"containers\":[{\"name\":\"cache\",\"image\":\"nginx:1.27-alpine\"}],\"terminationGracePeriodSeconds\":1,\"nodeSelector\":{\"disktype\":\"ssd\"}}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "Pod Pending.",
+    "Event: 0/1 nodes are available: 1 node(s) didn't match Pod's node affinity/selector."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~8s, then confirm the broken state: `kubectl describe pod -l app=cache`"
+  ],
+  "setupCommands": [
+    "kubectl get pods -l app=cache -o wide",
+    "kubectl describe pod -l app=cache | sed -n '/Events/,$p'",
+    "kubectl get deploy cache -o jsonpath='{.spec.template.spec.nodeSelector}'",
+    "kubectl get nodes --show-labels",
+    "kubectl patch deployment cache --type=json -p '[{\"op\":\"remove\",\"path\":\"/spec/template/spec/nodeSelector\"}]'"
+  ],
+  "walkthrough": [
+    {
+      "title": "Confirm Pending",
+      "why": "No node assigned yet.",
+      "commands": [
+        "kubectl get pods -l app=cache -o wide"
+      ],
+      "expect": "Pending, NODE <none>"
+    },
+    {
+      "title": "Read events",
+      "why": "The scheduler lists the failing predicate.",
+      "commands": [
+        "kubectl describe pod -l app=cache | sed -n '/Events/,$p'"
+      ],
+      "expect": "didn't match Pod's node affinity/selector"
+    },
+    {
+      "title": "Inspect selector and node labels",
+      "why": "A selector only matches nodes carrying exactly that label.",
+      "commands": [
+        "kubectl get deploy cache -o jsonpath='{.spec.template.spec.nodeSelector}'",
+        "kubectl get nodes --show-labels"
+      ],
+      "expect": "disktype=ssd is absent from the node labels."
+    },
+    {
+      "title": "Choose the right fix",
+      "why": "Either label a node (infra change: only if the node really has SSDs) or remove the selector from the Pod template. In this lab remove it.",
+      "commands": [
+        "kubectl patch deployment cache --type=json -p '[{\"op\":\"remove\",\"path\":\"/spec/template/spec/nodeSelector\"}]'"
+      ],
+      "expect": "deployment.apps/cache patched"
+    }
+  ],
+  "hints": [
+    "kubectl get nodes --show-labels",
+    "The fix can be on either side of the match."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Compare nodeSelector with node labels; remove the selector or label the genuinely-matching node."
+    ],
+    "inefficientApproaches": [
+      "Label every node disktype=ssd without checking hardware.",
+      "Delete the Pod."
+    ],
+    "rootCause": "The Pod template requires label disktype=ssd, which no node has, so every node is filtered out."
+  },
+  "solutionAnalysis": {
+    "optimized": "Compare nodeSelector with node labels; remove the selector or label the genuinely-matching node.",
+    "optimizedWhy": "Labels describe node facts, so only add them if true; otherwise the Pod spec is wrong.",
+    "unoptimized": "Label every node disktype=ssd without checking hardware.\nDelete the Pod.",
+    "unoptimizedWhy": "False labels send workloads to the wrong hardware; deleting does not change the selector."
+  },
+  "solutions": [
+    "Root cause: The Pod template requires label disktype=ssd, which no node has, so every node is filtered out.",
+    "Correct approach: Compare nodeSelector with node labels; remove the selector or label the genuinely-matching node."
+  ],
+  "fixCommands": [
+    "kubectl patch deployment cache --type=json -p '[{\"op\":\"remove\",\"path\":\"/spec/template/spec/nodeSelector\"}]'"
+  ],
+  "verifyCommands": [
+    "kubectl rollout status deployment/cache",
+    "kubectl get pods -l app=cache -o wide"
+  ],
+  "interviewAnswer": "nodeSelector is a hard constraint: a Pod stays Pending if no node has all the labels. I read the FailedScheduling event, compare against kubectl get nodes --show-labels, and fix the Pod spec or label a node that truly qualifies.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl rollout status deployment/cache --timeout=90s   # expect: successfully rolled out"
+  ],
+  "brokenStateVerification": [
+    "kubectl describe pod -l app=cache   # expect: didn't match Pod's node affinity"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl rollout status deployment/cache --timeout=90s"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 8,
+    "broken": {
+      "command": "kubectl describe pod -l app=cache",
+      "contains": "didn't match Pod's node affinity"
+    },
+    "fixed": {
+      "command": "kubectl rollout status deployment/cache --timeout=90s",
+      "contains": "successfully rolled out"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling",
+    "ckad": "Application Deployment"
+  }
+}

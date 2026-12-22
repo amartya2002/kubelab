@@ -1,0 +1,118 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-docker-image-layers-cache",
+  "version": "1.1.0",
+  "title": "How do Docker image layers and the build cache work?",
+  "type": "interview",
+  "difficulty": "beginner",
+  "description": "Explain image layers, copy-on-write, and why the order of Dockerfile instructions changes build time. Show how you would restructure a Dockerfile that reinstalls dependencies on every code change.",
+  "collections": [
+    "devops-docker",
+    "interview"
+  ],
+  "tags": [
+    "build-cache",
+    "docker",
+    "images"
+  ],
+  "estimatedMinutes": 15,
+  "points": 50,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Explains read-only layers + writable layer.",
+      "Knows cache invalidation cascades.",
+      "Describes dependency-first ordering and .dockerignore.",
+      "Mentions multi-stage builds and BuildKit cache mounts."
+    ],
+    "inefficientApproaches": [
+      "COPY . . as the first instruction.",
+      "Using rm in a later RUN to 'shrink' the image."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Explains read-only layers + writable layer.\nKnows cache invalidation cascades.\nDescribes dependency-first ordering and .dockerignore.\nMentions multi-stage builds and BuildKit cache mounts.",
+    "optimizedWhy": "An image is a stack of read-only layers, one per filesystem-changing instruction (RUN, COPY, ADD), identified by content digest; a container adds a thin writable copy-on-write layer on top. The builder caches a layer if the instruction and its inputs are unchanged, but once one layer is invalidated every later layer is rebuilt. So put rarely-changing steps (base image, OS packages, dependency manifests + install) first and frequently-changing steps (application source) last.",
+    "unoptimized": "COPY . . as the first instruction.\nUsing rm in a later RUN to 'shrink' the image.",
+    "unoptimizedWhy": "Any source change reinstalls dependencies; deleted files remain in earlier layers and still count toward image size."
+  },
+  "solutions": [
+    "An image is a stack of read-only layers, one per filesystem-changing instruction (RUN, COPY, ADD), identified by content digest; a container adds a thin writable copy-on-write layer on top. The builder caches a layer if the instruction and its inputs are unchanged, but once one layer is invalidated every later layer is rebuilt. So put rarely-changing steps (base image, OS packages, dependency manifests + install) first and frequently-changing steps (application source) last."
+  ],
+  "interviewAnswer": "An image is a stack of read-only layers, one per filesystem-changing instruction (RUN, COPY, ADD), identified by content digest; a container adds a thin writable copy-on-write layer on top. The builder caches a layer if the instruction and its inputs are unchanged, but once one layer is invalidated every later layer is rebuilt. So put rarely-changing steps (base image, OS packages, dependency manifests + install) first and frequently-changing steps (application source) last.",
+  "deepDive": [
+    "COPY invalidation is by file content checksum. If you COPY . . before installing dependencies, any source edit invalidates the dependency layer. Copy only package.json/requirements.txt/go.mod first, install, then copy the rest.",
+    "Layers are shared between images (same base layers are stored once) and between containers. Deleting a file in a later layer does not shrink the image; the data stays in the earlier layer. Combine steps (install and remove caches in one RUN) or use multi-stage builds.",
+    "BuildKit adds cache mounts (RUN --mount=type=cache,target=/root/.cache/pip), secret mounts (never baked into layers), and parallel stage execution. In CI export/import cache (--cache-to/--cache-from type=registry) because runners are ephemeral.",
+    ".dockerignore keeps node_modules, .git and local env files out of the build context, which speeds up context upload and prevents secrets leaking into layers."
+  ],
+  "followUps": [
+    "How do multi-stage builds reduce size and attack surface?",
+    "How do you pass a private token to a build without leaving it in the image? (--mount=type=secret)",
+    "What is the difference between ADD and COPY?"
+  ],
+  "commonMistakes": [
+    "Using ADD for local files.",
+    "Baking secrets via ARG/ENV (they remain in image metadata/history)."
+  ],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Write a bad and a good Dockerfile",
+      "why": "Same app, different ordering.",
+      "commands": [
+        "mkdir -p /tmp/kl-docker && cd /tmp/kl-docker",
+        "printf 'flask==3.0.3\\n' > requirements.txt && printf 'print(1)\\n' > app.py",
+        "printf 'FROM python:3.12-slim\\nCOPY . /app\\nWORKDIR /app\\nRUN pip install -r requirements.txt\\n' > Dockerfile.bad",
+        "printf 'FROM python:3.12-slim\\nWORKDIR /app\\nCOPY requirements.txt .\\nRUN pip install -r requirements.txt\\nCOPY . .\\n' > Dockerfile.good"
+      ],
+      "expect": "Two Dockerfiles"
+    },
+    {
+      "title": "Build, change code, rebuild",
+      "why": "Watch which steps say CACHED.",
+      "commands": [
+        "docker build -q -f Dockerfile.good -t kl-good . && echo 'print(2)' > app.py && docker build -f Dockerfile.good -t kl-good . 2>&1 | grep -E 'CACHED|pip install'",
+        "docker build -q -f Dockerfile.bad -t kl-bad . && echo 'print(3)' > app.py && docker build -f Dockerfile.bad -t kl-bad . 2>&1 | grep -E 'CACHED|pip install'"
+      ],
+      "expect": "good: pip install CACHED; bad: pip install runs again"
+    },
+    {
+      "title": "Inspect layers",
+      "why": "Each instruction is a layer with a size.",
+      "commands": [
+        "docker history kl-good"
+      ],
+      "expect": "Layers with sizes"
+    }
+  ],
+  "setupCommands": [
+    "mkdir -p /tmp/kl-docker && cd /tmp/kl-docker",
+    "printf 'flask==3.0.3\\n' > requirements.txt && printf 'print(1)\\n' > app.py",
+    "printf 'FROM python:3.12-slim\\nCOPY . /app\\nWORKDIR /app\\nRUN pip install -r requirements.txt\\n' > Dockerfile.bad",
+    "printf 'FROM python:3.12-slim\\nWORKDIR /app\\nCOPY requirements.txt .\\nRUN pip install -r requirements.txt\\nCOPY . .\\n' > Dockerfile.good",
+    "docker build -q -f Dockerfile.good -t kl-good . && echo 'print(2)' > app.py && docker build -f Dockerfile.good -t kl-good . 2>&1 | grep -E 'CACHED|pip install'",
+    "docker build -q -f Dockerfile.bad -t kl-bad . && echo 'print(3)' > app.py && docker build -f Dockerfile.bad -t kl-bad . 2>&1 | grep -E 'CACHED|pip install'",
+    "docker history kl-good"
+  ],
+  "reproductionSteps": [
+    "Write a bad and a good Dockerfile: `mkdir -p /tmp/kl-docker && cd /tmp/kl-docker`",
+    "Build, change code, rebuild: `docker build -q -f Dockerfile.good -t kl-good . && echo 'print(2)' > app.py && docker build -f Dockerfile.good -t kl-good . 2>&1 | grep -E 'CACHED|pip install'`",
+    "Inspect layers: `docker history kl-good`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "docker rmi -f kl-good kl-bad",
+      "rm -rf /tmp/kl-docker"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  }
+}

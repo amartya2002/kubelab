@@ -1,0 +1,143 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "ckad-practice-ckad-service-port-mapping",
+  "version": "1.0.0",
+  "title": "Expose a container through a Service",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "A web container listens on TCP 8080 and clients need stable in-cluster access on port 80.",
+  "collections": [
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "ckad",
+    "practice",
+    "services-and-networking"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl get svc web -n app -o yaml; kubectl get endpointslices -n app -l kubernetes.io/service-name=web"
+  ],
+  "hints": [
+    "`port` is what clients use; `targetPort` is the container's port; the selector chooses the Pods.",
+    "Check EndpointSlices for the resolved Pod addresses and ports.",
+    "Test from another Pod with `wget` or `curl` using the Service name.",
+    "`Connection refused` means the wrong port or listen address; no endpoints means selector or readiness."
+  ],
+  "solutions": [
+    "Set Service port 80 and targetPort 8080 (prefer a named container port); verify EndpointSlice port and request from a client Pod."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Set Service port 80 and targetPort 8080 (prefer a named container port); verify EndpointSlice port and request from a client Pod.",
+    "optimizedWhy": "The three-part mapping validated against endpoints and a real in-cluster request gives a stable, verified entry point.",
+    "unoptimized": "Changing containerPort alone does not configure a Service targetPort or open a process listener.",
+    "unoptimizedWhy": "Guessing ports or skipping the endpoint check leaves refused connections or empty backends undiagnosed."
+  },
+  "certificationDomains": {
+    "ckad": "Services and Networking"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A Service port mapping has three numbers: `port` (what clients call on the Service's ClusterIP), `targetPort` (the container's port on the Pod; default equals `port`) and, for NodePort/LoadBalancer, `nodePort`. A web container listening on 8080 with clients using port 80 is `port: 80, targetPort: 8080`. `targetPort` may be a name defined in the container's `ports[].name`, which lets the container port change without editing the Service. The Service selects Pods by labels, and traffic goes only to ready endpoints.",
+    "Validation order: (1) the container really listens on 8080 (`kubectl exec ... netstat -ltn` or app logs), (2) the Service selector matches the Pod labels (otherwise no endpoints), (3) EndpointSlices list Pod IPs with port 8080, (4) request through the Service from another Pod: `curl http://web` (port 80) works. Failure modes: `connection refused` (wrong targetPort, app not listening, listening only on 127.0.0.1 rather than 0.0.0.0), timeouts (no endpoints, policy), or a name mismatch for a named targetPort.",
+    "Create with `kubectl expose deployment web --port=80 --target-port=8080` or declaratively. Remember that the container's `containerPort` is documentation (informational) and does not open or restrict ports. For multiple ports, each needs a `name`. DNS: `web.<namespace>.svc.cluster.local`."
+  ],
+  "walkthrough": [
+    {
+      "title": "Deploy a container that listens on 8080",
+      "why": "Use an image that listens on 8080 on all interfaces.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=hashicorp/http-echo:1.0 --replicas=2 -- /http-echo -text=hello -listen=:8080",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab logs deploy/web --tail=2",
+        "kubectl -n kl-lab get pods -o wide"
+      ],
+      "expect": "Pods Running; the log shows `Server is listening on :8080`."
+    },
+    {
+      "title": "Create the Service with port 80 and targetPort 8080",
+      "why": "The mapping is the whole point.",
+      "commands": [
+        "kubectl -n kl-lab expose deployment web --port=80 --target-port=8080",
+        "kubectl -n kl-lab get svc web -o jsonpath='{.spec.ports}{\"\\n\"}'",
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{.items[0].ports}{\"\\n\"}'"
+      ],
+      "expect": "Service port 80 to targetPort 8080; the EndpointSlice shows port 8080 and two Pod addresses."
+    },
+    {
+      "title": "Test from another Pod on port 80",
+      "why": "Clients use the Service port, not 8080.",
+      "commands": [
+        "kubectl -n kl-lab run client --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/client --timeout=60s",
+        "kubectl -n kl-lab exec client -- wget -qO- -T 3 http://web",
+        "kubectl -n kl-lab exec client -- wget -qO- -T 3 http://web.kl-lab.svc.cluster.local:80"
+      ],
+      "expect": "`hello` both times."
+    },
+    {
+      "title": "Reproduce a wrong targetPort",
+      "why": "Endpoints exist but connections are refused.",
+      "commands": [
+        "kubectl -n kl-lab patch svc web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":9090}]'",
+        "kubectl -n kl-lab exec client -- wget -qO- -T 3 http://web; echo rc=$?",
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{.items[0].ports}{\"\\n\"}'"
+      ],
+      "expect": "`wget: can't connect to remote host: Connection refused` and the slice lists port 9090."
+    },
+    {
+      "title": "Use a named port to decouple the Service from the number",
+      "why": "Name the container port and reference it.",
+      "commands": [
+        "kubectl -n kl-lab patch deployment web --type=json -p '[{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/ports\",\"value\":[{\"name\":\"http\",\"containerPort\":8080}]}]'",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab patch svc web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":\"http\"}]'",
+        "kubectl -n kl-lab exec client -- wget -qO- -T 3 http://web"
+      ],
+      "expect": "`hello` again; the Service follows the named port."
+    },
+    {
+      "title": "Reproduce a selector mismatch and clean up",
+      "why": "Empty endpoints, a different failure.",
+      "commands": [
+        "kubectl -n kl-lab patch svc web -p '{\"spec\":{\"selector\":{\"app\":\"wrong\"}}}'",
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web",
+        "kubectl -n kl-lab exec client -- wget -qO- -T 3 http://web; echo rc=$?",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "No endpoints and a timeout or refusal. Lab removed."
+    }
+  ],
+  "interviewAnswer": "I create a ClusterIP Service with port 80 and targetPort 8080 (or a named port defined on the container), whose selector matches the Pod labels, for example with kubectl expose --port=80 --target-port=8080. I verify that the container listens on 8080 on all interfaces, that the EndpointSlice lists the Pod IPs and port 8080, and that a request to http://web on port 80 from another Pod succeeds. I recognize the failure modes: refused connections mean the wrong targetPort or listening address, empty endpoints mean a selector or readiness problem.",
+  "commonMistakes": [
+    "Using the Service port as `targetPort` when the app listens elsewhere.",
+    "An app listening only on 127.0.0.1.",
+    "Assuming `containerPort` opens or restricts ports.",
+    "Selector mismatch leaving no endpoints.",
+    "Testing from the node instead of from a Pod."
+  ],
+  "followUps": [
+    "How do named ports help during upgrades?",
+    "How do you expose multiple ports in one Service?",
+    "How does a headless Service differ?",
+    "When do you need NodePort or LoadBalancer instead of ClusterIP?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

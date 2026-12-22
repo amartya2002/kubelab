@@ -1,0 +1,168 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-missing-configmap-key",
+  "version": "1.0.0",
+  "title": "Container configuration fails because a referenced ConfigMap key is absent",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "The Pod consumes key `server.conf` from an existing ConfigMap that contains a different key. Compare the volume key mapping with ConfigMap data.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "missing"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure from the included Kubernetes manifests.",
+    "Use controller status and recent events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster with kubectl access and permission to create namespaced resources."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\",\"metadata\":{\"name\":\"web-config\"},\"data\":{\"settings.conf\":\"mode=prod\"}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"web\",\"labels\":{\"app\":\"web\"}},\"spec\":{\"restartPolicy\":\"Always\",\"volumes\":[{\"name\":\"config\",\"configMap\":{\"name\":\"web-config\",\"items\":[{\"key\":\"server.conf\",\"path\":\"server.conf\"}]}}],\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"volumeMounts\":[{\"name\":\"config\",\"mountPath\":\"/etc/web\",\"readOnly\":true}]}]}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl get configmap web-config -n kl-question-lab -o yaml",
+    "kubectl describe pod web -n kl-question-lab"
+  ],
+  "expectedSymptoms": [
+    "Pod volume setup reports that ConfigMap key server.conf does not exist."
+  ],
+  "reproductionSteps": [
+    "Create an isolated namespace: `kubectl create namespace kl-question-lab`",
+    "Download this question’s YAML and apply it: `kubectl apply --namespace kl-question-lab --filename trouble-missing-configmap-key.yaml`",
+    "Observe the failure using the investigation commands shown below.",
+    "Apply the repair, verify the healthy-state checks, then remove the namespace: `kubectl delete namespace kl-question-lab`"
+  ],
+  "hints": [
+    "Event names the missing key.",
+    "List `.data` keys.",
+    "Mind dots, dashes and case."
+  ],
+  "solutions": [
+    "Align the ConfigMap `items[].key` with an actual data key, or add the intended key to the ConfigMap; verify the volume mounts and Pod starts.",
+    "Root cause: The Pod consumes key `server.conf` from an existing ConfigMap that contains a different key. Compare the volume key mapping with ConfigMap data."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Align the ConfigMap `items[].key` with an actual data key, or add the intended key to the ConfigMap; verify the volume mounts and Pod starts.",
+    "optimizedWhy": "Aligning key names fixes the mount with the file the app expects.",
+    "unoptimized": "Recreate the entire namespace or remove the volume without checking the key mismatch.",
+    "unoptimizedWhy": "Existence checks miss key mismatches."
+  },
+  "healthyStateChecks": [
+    "The controller reports the expected healthy/available state.",
+    "The scenario-specific failure condition is cleared."
+  ],
+  "brokenStateVerification": [
+    "Pod volume setup reports that ConfigMap key server.conf does not exist."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get configmap web-config -n kl-question-lab -o yaml",
+      "kubectl describe pod web -n kl-question-lab"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the isolated namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Environment, Configuration and Security"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A volume item (`items: [{key: server.conf, path: ...}]`) or `configMapKeyRef` referencing a key that the ConfigMap lacks fails at mount/creation time: `references non-existent config key: server.conf` for volumes, `couldn't find key` for env. The ConfigMap exists, so `get configmap` alone looks fine.",
+    "Compare keys precisely (`kubectl get cm -o jsonpath='{.data}'` or `describe`); typos, dots vs dashes and case matter. Fix the reference or add the key to the ConfigMap.",
+    "Check what the application expects, not just what makes the Pod start."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "ConfigMap has `server-conf`; Pod asks for `server.conf`.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create configmap web-config --from-literal=server-conf='listen 80;'",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: web}\nspec:\n  terminationGracePeriodSeconds: 1\n  volumes:\n  - name: cfg\n    configMap:\n      name: web-config\n      items: [{key: server.conf, path: server.conf}]\n  containers: [{name: c, image: 'nginx:1.27-alpine', volumeMounts: [{name: cfg, mountPath: /etc/web}]}]\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 10",
+        "kubectl -n kl-lab get pod web"
+      ],
+      "expect": "`ContainerCreating`."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab describe pod web | grep -i -E 'non-existent|FailedMount' | head -2",
+        "kubectl -n kl-lab get configmap web-config -o jsonpath='{.data}{\"\\n\"}'"
+      ],
+      "expect": "Event names key `server.conf`; ConfigMap data has `server-conf`."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab delete pod web --wait=true",
+        "kubectl -n kl-lab create configmap web-config --from-literal=server.conf='listen 80;' --dry-run=client -o yaml | kubectl -n kl-lab apply -f -",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: web}\nspec:\n  terminationGracePeriodSeconds: 1\n  volumes:\n  - name: cfg\n    configMap:\n      name: web-config\n      items: [{key: server.conf, path: server.conf}]\n  containers: [{name: c, image: 'nginx:1.27-alpine', volumeMounts: [{name: cfg, mountPath: /etc/web}]}]\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/web --timeout=60s"
+      ],
+      "expect": "Pod starts once key and reference agree."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab exec web -- cat /etc/web/server.conf"
+      ],
+      "expect": "`listen 80;`."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "The ConfigMap exists but not with the referenced key. I read the FailedMount event, compare the exact keys in the ConfigMap with the Pod's items, and align them by fixing the reference or the ConfigMap data, then verify the mounted file content.",
+  "commonMistakes": [
+    "Checking only that the ConfigMap exists.",
+    "Marking the item optional.",
+    "Renaming keys without updating consumers."
+  ],
+  "followUps": [
+    "What does optional do?",
+    "How are binaryData keys handled?",
+    "How do you generate ConfigMaps from files?"
+  ]
+}

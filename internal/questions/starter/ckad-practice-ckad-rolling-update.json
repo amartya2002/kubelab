@@ -1,0 +1,135 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "ckad-practice-ckad-rolling-update",
+  "version": "1.0.0",
+  "title": "Roll out a new image with availability safeguards",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "Deploy image v2 while keeping at least one available replica and checking rollout progress.",
+  "collections": [
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "ckad",
+    "practice",
+    "application-deployment"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl rollout status deploy/web -n app; kubectl describe deploy/web -n app"
+  ],
+  "hints": [
+    "`maxUnavailable` and `maxSurge` control how many Pods can be down or extra during the update.",
+    "A readiness probe is what defines availability; without it Pods count as ready immediately.",
+    "Watch with `kubectl rollout status`, `get rs` and `get pods -w`.",
+    "Test zero downtime with a request loop during the rollout."
+  ],
+  "solutions": [
+    "Use a rolling strategy with suitable maxUnavailable/maxSurge, update the image, observe status, and rollback only if verification fails."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Use a rolling strategy with suitable maxUnavailable/maxSurge, update the image, observe status, and rollback only if verification fails.",
+    "optimizedWhy": "Explicit surge and unavailability settings with real readiness checks and graceful shutdown deliver verifiable zero-downtime updates.",
+    "unoptimized": "Deleting all Pods before changing the image creates avoidable downtime and loses rollout history.",
+    "unoptimizedWhy": "Default settings without readiness or shutdown handling can drop capacity or requests during the update."
+  },
+  "certificationDomains": {
+    "ckad": "Application Deployment"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A RollingUpdate replaces Pods gradually using a new ReplicaSet. Two knobs control availability: `maxUnavailable` (how many Pods below the desired count may be unavailable during the update; absolute or percentage, default 25%) and `maxSurge` (how many extra Pods above the desired count may be created, default 25%). To keep at least one available replica of, say, 3, set `maxUnavailable: 1` (or 0) and `maxSurge: 1`. With `maxUnavailable: 0` the controller creates a new Pod first and removes an old one only after the new one is Ready, giving zero reduced capacity but needing room for the surge.",
+    "Availability depends on readiness: a Pod counts as available only after its readiness probe passes (and `minReadySeconds` elapse). Without a readiness probe, Kubernetes considers the Pod ready the moment the container starts, so broken versions roll out quickly. Also graceful shutdown matters: `terminationGracePeriodSeconds`, a `preStop` sleep and SIGTERM handling let in-flight requests finish while endpoint removal propagates. PodDisruptionBudgets do not govern rolling updates (they govern evictions), so use the strategy settings.",
+    "Execute and verify: `kubectl set image` or edit the manifest, `kubectl rollout status deployment/web`, watch Pods and ReplicaSets, check `kubectl rollout history`, and keep the undo option. For zero-downtime verification, run a continuous request loop from a client Pod during the update and count failures."
+  ],
+  "walkthrough": [
+    {
+      "title": "Deploy v1 with explicit strategy and readiness",
+      "why": "Three replicas, maxUnavailable 0, maxSurge 1.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  replicas: 3\n  minReadySeconds: 3\n  strategy:\n    type: RollingUpdate\n    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n    spec:\n      terminationGracePeriodSeconds: 10\n      containers:\n      - name: c\n        image: nginx:1.26-alpine\n        readinessProbe: {httpGet: {path: /, port: 80}, periodSeconds: 2}\n        lifecycle: {preStop: {exec: {command: [sh, -c, 'sleep 5']}}}\nEOF",
+        "kubectl -n kl-lab expose deployment web --port=80",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s"
+      ],
+      "expect": "3/3 ready."
+    },
+    {
+      "title": "Start a continuous request loop from a client",
+      "why": "Measures availability during the update.",
+      "commands": [
+        "kubectl -n kl-lab run client --image=busybox:1.36 --restart=Never -- sh -c 'ok=0; fail=0; while true; do if wget -qO- -T 1 http://web >/dev/null; then ok=$((ok+1)); else fail=$((fail+1)); fi; echo ok=$ok fail=$fail > /tmp/result; sleep 0.2; done'",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/client --timeout=60s"
+      ],
+      "expect": "The loop runs in the background of the client Pod."
+    },
+    {
+      "title": "Roll out v2 and watch progress",
+      "why": "Surge Pod first, old Pods removed as new ones become available.",
+      "commands": [
+        "kubectl -n kl-lab set image deployment/web c=nginx:1.27-alpine",
+        "kubectl -n kl-lab annotate deployment web kubernetes.io/change-cause='nginx 1.27' --overwrite",
+        "kubectl -n kl-lab get pods -w --request-timeout=40s | head -20",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=120s"
+      ],
+      "expect": "At most 4 Pods exist and 3 stay available; `successfully rolled out`."
+    },
+    {
+      "title": "Check the ReplicaSets and history",
+      "why": "Old ReplicaSet scaled to zero but kept for rollback.",
+      "commands": [
+        "kubectl -n kl-lab get rs",
+        "kubectl -n kl-lab rollout history deployment/web",
+        "kubectl -n kl-lab get deployment web -o jsonpath='{.spec.template.spec.containers[0].image}{\"\\n\"}'"
+      ],
+      "expect": "New RS 3/3, old RS 0/0, two revisions, image 1.27."
+    },
+    {
+      "title": "Read the availability result",
+      "why": "Zero failures is the goal.",
+      "commands": [
+        "kubectl -n kl-lab exec client -- cat /tmp/result"
+      ],
+      "expect": "`fail=0` thanks to readiness, maxUnavailable 0 and the preStop delay. Try again without the readiness probe or preStop to see failures."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove the lab.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "I set the Deployment's RollingUpdate strategy with maxUnavailable 0 (or 1) and maxSurge 1 so capacity never drops below the target, make sure there is a real readiness probe and optionally minReadySeconds so new Pods count as available only when they can serve, and add graceful shutdown with a preStop delay and SIGTERM handling. Then I update the image, watch kubectl rollout status, ReplicaSets and Pods, verify with a continuous request loop that no requests fail, and keep rollout undo available. PodDisruptionBudgets do not govern rolling updates, so the strategy settings are what protect availability.",
+  "commonMistakes": [
+    "No readiness probe, so traffic reaches Pods that are not ready.",
+    "Setting both `maxUnavailable` and `maxSurge` to zero (invalid).",
+    "Ignoring graceful shutdown, dropping in-flight requests.",
+    "Assuming a PDB controls rolling updates.",
+    "Not leaving capacity headroom for the surge."
+  ],
+  "followUps": [
+    "How do percentages round for `maxUnavailable` and `maxSurge`?",
+    "What does `minReadySeconds` add?",
+    "When is the `Recreate` strategy appropriate?",
+    "How would you do a canary release with plain Kubernetes objects?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

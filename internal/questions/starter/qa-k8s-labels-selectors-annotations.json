@@ -1,0 +1,106 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-k8s-labels-selectors-annotations",
+  "version": "1.1.0",
+  "title": "Labels, selectors and annotations: how objects find each other",
+  "type": "interview",
+  "difficulty": "beginner",
+  "description": "Explain how Services, ReplicaSets, NetworkPolicies and kubectl use labels and selectors, and when you would use an annotation instead.",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview"
+  ],
+  "tags": [
+    "kubernetes",
+    "labels",
+    "selectors"
+  ],
+  "estimatedMinutes": 8,
+  "points": 50,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Gives the four selector users.",
+      "Differentiates annotations.",
+      "Mentions Deployment selector immutability."
+    ],
+    "inefficientApproaches": [
+      "Using labels to store long text or configuration."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Gives the four selector users.\nDifferentiates annotations.\nMentions Deployment selector immutability.",
+    "optimizedWhy": "Labels are indexed key/value metadata used by selectors to group objects: a Service selects Pods to build endpoints, a ReplicaSet selects Pods it owns, a NetworkPolicy selects Pods to protect, and kubectl -l filters. Annotations are non-identifying metadata for tools (ingress rewrite rules, build info, checksum triggers) and are not selectable. Equality selectors (app=web) and set-based selectors (env in (prod,stage)) are supported; matchLabels is AND of equalities.",
+    "unoptimized": "Using labels to store long text or configuration.",
+    "unoptimizedWhy": "Labels are limited to 63 chars per value, are indexed, and exist for selection."
+  },
+  "solutions": [
+    "Labels are indexed key/value metadata used by selectors to group objects: a Service selects Pods to build endpoints, a ReplicaSet selects Pods it owns, a NetworkPolicy selects Pods to protect, and kubectl -l filters. Annotations are non-identifying metadata for tools (ingress rewrite rules, build info, checksum triggers) and are not selectable. Equality selectors (app=web) and set-based selectors (env in (prod,stage)) are supported; matchLabels is AND of equalities."
+  ],
+  "interviewAnswer": "Labels are indexed key/value metadata used by selectors to group objects: a Service selects Pods to build endpoints, a ReplicaSet selects Pods it owns, a NetworkPolicy selects Pods to protect, and kubectl -l filters. Annotations are non-identifying metadata for tools (ingress rewrite rules, build info, checksum triggers) and are not selectable. Equality selectors (app=web) and set-based selectors (env in (prod,stage)) are supported; matchLabels is AND of equalities.",
+  "deepDive": [
+    "A Deployment's spec.selector is immutable and must match the Pod template labels; changing template labels later orphans nothing but changing the selector is rejected. Services with no selector are valid (you manage Endpoints yourself).",
+    "Recommended labels: app.kubernetes.io/name, instance, version, component, part-of, managed-by. Use annotations for large or non-queryable data."
+  ],
+  "followUps": [
+    "What happens to a ReplicaSet's Pods if you relabel one? (the RS creates a replacement and the relabeled Pod is orphaned)",
+    "How do you debug a Pod without it receiving traffic?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Label and filter",
+      "why": "Create Pods with labels and select them.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl run a --image=nginx:1.27-alpine -n kl-lab --labels=app=web,tier=frontend",
+        "kubectl run b --image=nginx:1.27-alpine -n kl-lab --labels=app=web,tier=backend",
+        "kubectl get pods -n kl-lab -l 'app=web,tier!=backend' --show-labels",
+        "kubectl get pods -n kl-lab -l 'tier in (frontend,backend)'"
+      ],
+      "expect": "a only, then both"
+    },
+    {
+      "title": "Relabel at runtime",
+      "why": "Overwriting a label moves a Pod out of a selector.",
+      "commands": [
+        "kubectl label pod a -n kl-lab tier=backend --overwrite",
+        "kubectl get pods -n kl-lab -L tier"
+      ],
+      "expect": "a now backend"
+    }
+  ],
+  "setupCommands": [
+    "kubectl create namespace kl-lab",
+    "kubectl run a --image=nginx:1.27-alpine -n kl-lab --labels=app=web,tier=frontend",
+    "kubectl run b --image=nginx:1.27-alpine -n kl-lab --labels=app=web,tier=backend",
+    "kubectl get pods -n kl-lab -l 'app=web,tier!=backend' --show-labels",
+    "kubectl get pods -n kl-lab -l 'tier in (frontend,backend)'",
+    "kubectl label pod a -n kl-lab tier=backend --overwrite",
+    "kubectl get pods -n kl-lab -L tier"
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab   # skip if you already created it",
+    "Label and filter: `kubectl create namespace kl-lab`",
+    "Relabel at runtime: `kubectl label pod a -n kl-lab tier=backend --overwrite`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  },
+  "certificationDomains": {
+    "ckad": "Application Design and Build"
+  }
+}

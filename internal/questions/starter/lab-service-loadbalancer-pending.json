@@ -1,0 +1,154 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-service-loadbalancer-pending",
+  "version": "1.1.0",
+  "title": "Service type LoadBalancer stays <pending> on a local cluster",
+  "type": "troubleshooting",
+  "difficulty": "beginner",
+  "description": "On kind/minikube a LoadBalancer Service never gets an external IP. Understand who provides load balancers and pick a local-friendly alternative.",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview"
+  ],
+  "tags": [
+    "kubernetes",
+    "loadbalancer",
+    "services"
+  ],
+  "estimatedMinutes": 20,
+  "points": 50,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\",\"labels\":{\"app\":\"web\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"containerPort\":80}]}],\"terminationGracePeriodSeconds\":1}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"selector\":{\"app\":\"web\"},\"ports\":[{\"port\":80,\"targetPort\":80}],\"type\":\"LoadBalancer\"}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "EXTERNAL-IP shows <pending> indefinitely."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~5s, then confirm the broken state: `kubectl get svc web`"
+  ],
+  "setupCommands": [
+    "kubectl get svc web",
+    "kubectl get pods -A | grep -i -E 'metallb|cloud-controller' || echo none",
+    "kubectl patch service web -p '{\"spec\":{\"type\":\"NodePort\"}}'",
+    "kubectl port-forward svc/web 8080:80 &"
+  ],
+  "walkthrough": [
+    {
+      "title": "Observe",
+      "why": "Kubernetes only requests a load balancer; a cloud-controller or add-on creates it.",
+      "commands": [
+        "kubectl get svc web"
+      ],
+      "expect": "EXTERNAL-IP <pending>"
+    },
+    {
+      "title": "Check for a provider",
+      "why": "No cloud provider or MetalLB means nobody answers the request.",
+      "commands": [
+        "kubectl get pods -A | grep -i -E 'metallb|cloud-controller' || echo none"
+      ],
+      "expect": "none"
+    },
+    {
+      "title": "Use NodePort or port-forward locally",
+      "why": "NodePort exposes the Service on every node IP; port-forward is simplest for dev.",
+      "commands": [
+        "kubectl patch service web -p '{\"spec\":{\"type\":\"NodePort\"}}'",
+        "kubectl port-forward svc/web 8080:80 &"
+      ],
+      "expect": "service/web patched"
+    },
+    {
+      "title": "Production note",
+      "why": "On cloud clusters the LB is provisioned by the cloud provider (AWS ELB, GCP LB). On bare metal install MetalLB or kube-vip.",
+      "commands": [],
+      "expect": ""
+    }
+  ],
+  "hints": [
+    "Who implements type=LoadBalancer?"
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Use NodePort/port-forward locally, or install MetalLB when you need real LoadBalancer semantics."
+    ],
+    "inefficientApproaches": [
+      "Wait longer.",
+      "Delete and recreate the Service repeatedly."
+    ],
+    "rootCause": "No load-balancer implementation exists in this cluster, so the Service's status.loadBalancer is never populated."
+  },
+  "solutionAnalysis": {
+    "optimized": "Use NodePort/port-forward locally, or install MetalLB when you need real LoadBalancer semantics.",
+    "optimizedWhy": "Matches what the environment supports.",
+    "unoptimized": "Wait longer.\nDelete and recreate the Service repeatedly.",
+    "unoptimizedWhy": "Nothing will ever allocate an IP."
+  },
+  "solutions": [
+    "Root cause: No load-balancer implementation exists in this cluster, so the Service's status.loadBalancer is never populated.",
+    "Correct approach: Use NodePort/port-forward locally, or install MetalLB when you need real LoadBalancer semantics."
+  ],
+  "fixCommands": [
+    "kubectl patch service web -p '{\"spec\":{\"type\":\"NodePort\"}}'"
+  ],
+  "verifyCommands": [
+    "kubectl get svc web   # TYPE NodePort, PORT(S) 80:3xxxx/TCP"
+  ],
+  "interviewAnswer": "type=LoadBalancer asks the cloud-controller-manager (or MetalLB on bare metal) to create an external LB. Without one the Service stays <pending>; locally I use NodePort or port-forward.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl get svc web   # expect: NodePort"
+  ],
+  "brokenStateVerification": [
+    "kubectl get svc web   # expect: <pending>"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get svc web"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 5,
+    "broken": {
+      "command": "kubectl get svc web",
+      "contains": "<pending>"
+    },
+    "fixed": {
+      "command": "kubectl get svc web",
+      "contains": "NodePort"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "cka": "Services & Networking",
+    "ckad": "Services and Networking"
+  }
+}

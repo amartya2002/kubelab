@@ -1,0 +1,165 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-service-targetport-no-listener",
+  "version": "1.0.0",
+  "title": "Service forwards to a port the application does not listen on",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "The Service selects a healthy Pod but forwards to TCP 8080 while nginx listens on 80. Correct targetPort and validate the request path.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "service"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure from the included Kubernetes manifests.",
+    "Use controller status and recent events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster with kubectl access and permission to create namespaced resources."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"name\":\"http\",\"containerPort\":80}]}]}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"selector\":{\"app\":\"web\"},\"ports\":[{\"port\":80,\"targetPort\":8080}]}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl get endpointslices -n kl-question-lab -l kubernetes.io/service-name=web -o yaml",
+    "kubectl get pods -n kl-question-lab -o wide"
+  ],
+  "expectedSymptoms": [
+    "EndpointSlice contains the Pod but routes to port 8080, where no process listens."
+  ],
+  "reproductionSteps": [
+    "Create an isolated namespace: `kubectl create namespace kl-question-lab`",
+    "Download this question’s YAML and apply it: `kubectl apply --namespace kl-question-lab --filename trouble-service-targetport-no-listener.yaml`",
+    "Observe the failure using the investigation commands shown below.",
+    "Apply the repair, verify the healthy-state checks, then remove the namespace: `kubectl delete namespace kl-question-lab`"
+  ],
+  "hints": [
+    "Refused vs timeout.",
+    "Check listeners in the Pod.",
+    "Endpoints present does not mean port correct."
+  ],
+  "solutions": [
+    "Set Service targetPort to 80 (or the named `http` port) and confirm the EndpointSlice port and an in-cluster HTTP request succeed.",
+    "Root cause: The Service selects a healthy Pod but forwards to TCP 8080 while nginx listens on 80. Correct targetPort and validate the request path."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Set Service targetPort to 80 (or the named `http` port) and confirm the EndpointSlice port and an in-cluster HTTP request succeed.",
+    "optimizedWhy": "Aligning targetPort with the actual listener fixes refused connections.",
+    "unoptimized": "Restart the healthy Pod or scale replicas before confirming the destination port mismatch.",
+    "unoptimizedWhy": "Restarting Pods or recreating the Service does not change the port mapping."
+  },
+  "healthyStateChecks": [
+    "The controller reports the expected healthy/available state.",
+    "The scenario-specific failure condition is cleared."
+  ],
+  "brokenStateVerification": [
+    "EndpointSlice contains the Pod but routes to port 8080, where no process listens."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get endpointslices -n kl-question-lab -l kubernetes.io/service-name=web -o yaml",
+      "kubectl get pods -n kl-question-lab -o wide"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the isolated namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Services and Networking"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A Service can have healthy ready endpoints and still fail if `targetPort` points to a port the app does not listen on: connections get `Connection refused`. Readiness probes on another port can mask this.",
+    "Verify the real listener (`netstat -ltn`, `ss -ltn`, app logs, image docs), the EndpointSlice ports, then fix `targetPort`. Also check the app binds to 0.0.0.0, not 127.0.0.1.",
+    "Always validate with a request through the Service from another Pod."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "nginx listens on 80; Service forwards to 8080.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine --replicas=2",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab expose deployment web --port=80 --target-port=8080"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab run c --image=busybox:1.36 --restart=Never --rm -i -- wget -qO- -T 3 http://web; echo rc=$?"
+      ],
+      "expect": "`Connection refused`."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{.items[0].ports}{\"\\n\"}'",
+        "kubectl -n kl-lab exec deploy/web -- sh -c 'netstat -ltn 2>/dev/null || ss -ltn'"
+      ],
+      "expect": "Slice port 8080; the Pod listens on 80."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab patch svc web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":80}]'"
+      ],
+      "expect": "targetPort corrected."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab run c --image=busybox:1.36 --restart=Never --rm -i -- wget -qO- -T 3 http://web | head -2"
+      ],
+      "expect": "nginx welcome page."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "Endpoints exist but the targetPort does not match the real listener. I compare EndpointSlice ports with what the container listens on, correct targetPort, and verify with a request through the Service.",
+  "commonMistakes": [
+    "Blaming the network.",
+    "App bound to localhost.",
+    "Trusting containerPort as truth."
+  ],
+  "followUps": [
+    "Named ports?",
+    "Probes on the real port?",
+    "Debug with ephemeral containers?"
+  ]
+}

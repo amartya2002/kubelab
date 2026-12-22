@@ -1,0 +1,162 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "k8s-imagepullbackoff-private-registry",
+  "version": "1.0.0",
+  "title": "ImagePullBackOff for an image in a private registry",
+  "type": "troubleshooting",
+  "difficulty": "beginner",
+  "description": "A new Deployment points at an image in a private registry. Pods show ImagePullBackOff. Explain how you diagnose and fix this safely.",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview"
+  ],
+  "tags": [
+    "images",
+    "kubernetes",
+    "secrets",
+    "troubleshooting"
+  ],
+  "estimatedMinutes": 15,
+  "points": 50,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "Pod status ErrImagePull then ImagePullBackOff.",
+    "Events: pull access denied / unauthorized / manifest unknown."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab && kubectl config set-context --current --namespace kl-lab",
+    "kubectl create deployment private --image=ghcr.io/example/does-not-exist:1.0",
+    "kubectl get pods -w"
+  ],
+  "setupCommands": [
+    "kubectl describe pod -l app=private | sed -n '/Events/,$p'",
+    "kubectl get deploy private -o jsonpath='{.spec.template.spec.imagePullSecrets}'"
+  ],
+  "hints": [
+    "Read the event text.",
+    "Secret in same namespace and matching server.",
+    "Attach to ServiceAccount for all Pods."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Read the exact pull error: 'not found' means wrong name/tag, 'unauthorized' means credentials.",
+      "For credentials: create a docker-registry Secret and reference it via imagePullSecrets (or attach it to the ServiceAccount).",
+      "Pin images by tag or digest; never rely on :latest."
+    ],
+    "inefficientApproaches": [
+      "Make the registry repository public.",
+      "Log in with docker on each node manually.",
+      "Set imagePullPolicy: Never."
+    ],
+    "rootCause": "The kubelet cannot pull the image: either the reference is wrong or no imagePullSecret grants access to the registry."
+  },
+  "solutionAnalysis": {
+    "optimized": "Read the exact pull error: 'not found' means wrong name/tag, 'unauthorized' means credentials.\nFor credentials: create a docker-registry Secret and reference it via imagePullSecrets (or attach it to the ServiceAccount).\nPin images by tag or digest; never rely on :latest.",
+    "optimizedWhy": "Correct, scoped pull credentials fix authentication cleanly.",
+    "unoptimized": "Make the registry repository public.\nLog in with docker on each node manually.\nSet imagePullPolicy: Never.",
+    "unoptimizedWhy": "Making the registry public or baking credentials is unsafe."
+  },
+  "solutions": [
+    "Root cause: The kubelet cannot pull the image: either the reference is wrong or no imagePullSecret grants access to the registry.",
+    "Correct approach: Read the exact pull error: 'not found' means wrong name/tag, 'unauthorized' means credentials. For credentials: create a docker-registry Secret and reference it via imagePullSecrets (or attach it to the ServiceAccount). Pin images by tag or digest; never rely on :latest."
+  ],
+  "fixCommands": [
+    "kubectl create secret docker-registry regcred --docker-server=ghcr.io --docker-username=USER --docker-password=TOKEN",
+    "kubectl patch serviceaccount default -p '{\"imagePullSecrets\":[{\"name\":\"regcred\"}]}'",
+    "kubectl set image deployment/private does-not-exist=ghcr.io/ORG/IMAGE:TAG"
+  ],
+  "verifyCommands": [
+    "kubectl rollout status deployment/private",
+    "kubectl get pods -l app=private"
+  ],
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Environment, Configuration and Security"
+  },
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "For a private registry the node's runtime needs credentials: an `imagePullSecret` (type `kubernetes.io/dockerconfigjson`) in the Pod's namespace, referenced in the Pod spec or attached to its ServiceAccount, or node-level cloud IAM (ECR, ACR, GCR). Symptoms: `pull access denied`, `unauthorized`, `no basic auth credentials`, or 403.",
+    "Diagnosis order: event text, image name (registry host, repo, tag), Secret existence and type in the right namespace, whether the Secret's server matches the image host, token expiry (ECR tokens last 12h), then connectivity/DNS from the node.",
+    "Keep credentials out of manifests and logs."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Image from a fictional private registry (the event differs from a real 401 but the workflow is identical).",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment private --image=registry.example.invalid/team/app:1.0"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 15",
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "`ErrImagePull` / `ImagePullBackOff`."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab describe pod -l app=private | sed -n '/Events/,$p' | tail -5",
+        "kubectl -n kl-lab get deploy private -o jsonpath='{.spec.template.spec.imagePullSecrets}{\"\\n\"}'",
+        "kubectl -n kl-lab get secret"
+      ],
+      "expect": "Failed pull; no imagePullSecrets; no Secrets."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab create secret docker-registry regcred --docker-server=registry.example.invalid --docker-username=lab-user --docker-password=\"$(head -c 12 /dev/urandom | base64)\"",
+        "kubectl -n kl-lab patch deployment private -p '{\"spec\":{\"template\":{\"spec\":{\"imagePullSecrets\":[{\"name\":\"regcred\"}]}}}}'"
+      ],
+      "expect": "Pull secret referenced (use real credentials from your secret store)."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab describe pod -l app=private | grep -i -E 'pull|secret' | tail -3"
+      ],
+      "expect": "The error changes from unauthorized to a connection error for the fictional host; with a real registry the image pulls."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "I read the pull event to classify it as authentication, name or network, verify the image host, create a dockerconfigjson Secret in the Pod's namespace from credentials in a secret store, reference it on the Pod or ServiceAccount, and verify the pull succeeds. On clouds I prefer IAM-based registry access and watch token expiry.",
+  "commonMistakes": [
+    "Secret in the wrong namespace.",
+    "Expired tokens.",
+    "Credentials in manifests."
+  ],
+  "followUps": [
+    "ECR login token rotation?",
+    "Pull-through caches?",
+    "imagePullPolicy?"
+  ]
+}

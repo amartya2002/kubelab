@@ -1,0 +1,137 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-deployment-rollout",
+  "version": "1.0.0",
+  "title": "What does a Deployment rollout do, and how do you safely investigate a rollout that stalls?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "A Deployment controller creates or scales ReplicaSets toward the declared Pod template. Inspect rollout status/history, Deployment conditions, ReplicaSets, Pod scheduling and events, image pull state, readiness, quotas, and admission errors. A stalled rollout does not imply the old ReplicaSet has disappeared; availability depends on the update strategy and configured readiness.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka",
+    "ckad"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes control-plane or workload behavior.",
+    "Name the evidence that distinguishes likely causes.",
+    "Choose a safe, scoped remediation and describe how to verify it."
+  ],
+  "hints": [
+    "Trace desired template to ReplicaSet to Pod, and find the first object that stops progressing.",
+    "`kubectl rollout status` and the Deployment's `Progressing` and `Available` conditions show whether the controller thinks it is stuck.",
+    "Read Pod events (image pull, scheduling, probes) and ReplicaSet events (`FailedCreate` from quota or admission).",
+    "Use `kubectl rollout undo` only when the new template is bad; otherwise fix the environmental cause."
+  ],
+  "solutions": [
+    "Correct the underlying scheduling, image, admission, or readiness issue; use rollout undo only when reverting to the previous known-good template is the intended action."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling",
+    "ckad": "Application Deployment"
+  },
+  "solutionAnalysis": {
+    "optimized": "Correct the underlying scheduling, image, admission, or readiness issue; use rollout undo only when reverting to the previous known-good template is the intended action.",
+    "optimizedWhy": "Following Deployment, ReplicaSet and Pod state finds the first failing stage and the event that explains it, so you either revert a bad template or correct the environmental blocker with a verified rollout.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Rolling back or deleting Pods without reading the failure may repeat the same stall, hide the evidence in a new ReplicaSet, and leaves quota, image or probe causes untouched."
+  },
+  "deepDive": [
+    "A Deployment manages ReplicaSets. Changing the Pod template (image, env, resources, labels in the template) creates a new ReplicaSet and the controller shifts replicas from old to new according to the strategy: `RollingUpdate` with `maxSurge` (extra Pods allowed above desired, default 25%) and `maxUnavailable` (Pods allowed below desired, default 25%). Scaling or changing only `replicas` does not create a revision.",
+    "A rollout makes progress only when the new Pods become Ready: the controller scales the new ReplicaSet up as Pods become available, then scales the old one down. If new Pods never become Ready, the rollout stalls but the old ReplicaSet keeps serving, bounded by `maxUnavailable`. `progressDeadlineSeconds` (default 600) turns a stall into condition `Progressing=False, reason ProgressDeadlineExceeded`; it does not roll back automatically.",
+    "Trace the chain: Deployment (conditions) -> ReplicaSet (desired/current/ready) -> Pod (status, events). The first break in the chain is the cause: Pods Pending (resources, quota, taints, PVC), `ImagePullBackOff` (bad tag or credentials), `CrashLoopBackOff` (app failure), Running but 0/1 Ready (readiness probe), or no Pods at all while the ReplicaSet reports `FailedCreate` (admission webhook, ResourceQuota, missing ServiceAccount, PodSecurity).",
+    "Recovery: `kubectl rollout undo` returns to the previous template and is right when the new version is bad. If the cause is environmental (quota, node capacity), undo is not the fix. Use `kubectl rollout history` to see revisions and `--record`-free annotations such as `kubernetes.io/change-cause` to explain them."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a healthy Deployment",
+      "why": "Start from a successful rollout so you can compare.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine --replicas=3",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab get rs -l app=web"
+      ],
+      "expect": "One ReplicaSet with 3/3 ready."
+    },
+    {
+      "title": "Start a bad rollout",
+      "why": "A non-existent image tag creates a new ReplicaSet whose Pods never start.",
+      "commands": [
+        "kubectl -n kl-lab set image deployment/web nginx=nginx:does-not-exist",
+        "sleep 15",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=20s || true"
+      ],
+      "expect": "`Waiting for deployment \"web\" rollout to finish: 1 out of 3 new replicas have been updated...` and then a timeout."
+    },
+    {
+      "title": "Walk the chain: Deployment, ReplicaSets, Pods",
+      "why": "The first object that stops progressing is where the cause is reported.",
+      "commands": [
+        "kubectl -n kl-lab get deploy web",
+        "kubectl -n kl-lab get rs -l app=web",
+        "kubectl -n kl-lab get pods -l app=web"
+      ],
+      "expect": "Old ReplicaSet still has Ready Pods (availability preserved by maxUnavailable). The new ReplicaSet has 1 Pod in ErrImagePull or ImagePullBackOff."
+    },
+    {
+      "title": "Read conditions and events",
+      "why": "The Deployment conditions tell you whether the controller considers it progressing. The Pod events give the root cause.",
+      "commands": [
+        "kubectl -n kl-lab get deploy web -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{\"\\n\"}{end}'",
+        "kubectl -n kl-lab describe pod -l app=web | grep -E 'Failed|Back-off|manifest' | head"
+      ],
+      "expect": "`Available=True`, `Progressing=True ReplicaSetUpdated` (until the deadline). Events: `manifest for nginx:does-not-exist not found`."
+    },
+    {
+      "title": "Roll back to the known-good template",
+      "why": "Undo is appropriate because the new template itself is the defect.",
+      "commands": [
+        "kubectl -n kl-lab rollout history deployment/web",
+        "kubectl -n kl-lab rollout undo deployment/web",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s"
+      ],
+      "expect": "`deployment \"web\" successfully rolled out`. The bad ReplicaSet is scaled to 0."
+    },
+    {
+      "title": "Fix forward correctly and annotate the change",
+      "why": "A deliberate fix with a recorded reason keeps history useful.",
+      "commands": [
+        "kubectl -n kl-lab set image deployment/web nginx=nginx:1.27.1-alpine",
+        "kubectl -n kl-lab annotate deployment/web kubernetes.io/change-cause='bump nginx to 1.27.1-alpine' --overwrite",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab rollout history deployment/web"
+      ],
+      "expect": "A new revision with the change cause appears in history."
+    }
+  ],
+  "interviewAnswer": "A Deployment rollout creates a new ReplicaSet for the changed Pod template and shifts replicas according to maxSurge and maxUnavailable, advancing only as new Pods become Ready. When it stalls I walk the chain Deployment, ReplicaSet, Pod, reading conditions and events at each level: scheduling and quota, image pull, crash, readiness probe, or admission errors on ReplicaSet creation. The old ReplicaSet keeps serving within maxUnavailable, so it is usually not an outage yet. I use rollout undo when the new template is the defect, and fix the cause directly when it is environmental, like quota or capacity, and I set progressDeadlineSeconds so a stall is visible.",
+  "commonMistakes": [
+    "Assuming a stalled rollout means an outage; the old ReplicaSet usually keeps serving within maxUnavailable.",
+    "Running `rollout undo` when the real problem is quota or node capacity, so the retry fails the same way.",
+    "Deleting new Pods repeatedly instead of fixing the template that creates them.",
+    "Setting maxUnavailable too high or readiness probes missing, so bad Pods take traffic.",
+    "Expecting `ProgressDeadlineExceeded` to roll back automatically; it only reports the stall."
+  ],
+  "followUps": [
+    "How do maxSurge and maxUnavailable change rollout speed and capacity?",
+    "What triggers a new revision and what does not (scaling, annotations on the Deployment)?",
+    "How would you do canary or blue/green with plain Deployments and Services?",
+    "How do `rollout pause` and `resume` help with batching changes?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

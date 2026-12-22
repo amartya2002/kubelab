@@ -1,0 +1,166 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-deployment-readiness-gates-stale",
+  "version": "1.0.0",
+  "title": "Deployment rollout stalls on a readiness gate no controller sets",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A custom readiness gate is added to the Deployment template, but no controller writes that Pod condition. Remove the unmanaged gate or install its owner.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "deployment"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the stated failure from the supplied manifests or reproduction steps.",
+    "Use Kubernetes status and Events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and kubectl access.",
+    "NetworkPolicy cases need an enforcing CNI; Ingress cases need a compatible controller."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"name\":\"http\",\"containerPort\":80}]}],\"readinessGates\":[{\"conditionType\":\"delivery.example/Ready\"}]}}}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl rollout status deployment/web -n kl-question-lab",
+    "kubectl get pods -n kl-question-lab -o yaml",
+    "kubectl describe deployment web -n kl-question-lab"
+  ],
+  "expectedSymptoms": [
+    "Container is healthy but the custom readiness condition is missing and rollout has no Available replacement."
+  ],
+  "reproductionSteps": [
+    "Create a disposable namespace: kubectl create namespace kl-question-lab",
+    "Download this question YAML and apply it: kubectl apply --namespace kl-question-lab --filename trouble-deployment-readiness-gates-stale.yaml",
+    "Run the investigation commands shown below to confirm the failure.",
+    "Apply the repair and verify healthy state. Clean up with: kubectl delete namespace kl-question-lab"
+  ],
+  "hints": [
+    "ContainersReady True but Ready False.",
+    "Compare readinessGates with status.conditions.",
+    "Who is supposed to set the condition?"
+  ],
+  "solutions": [
+    "Remove the unmanaged readiness gate or deploy its owning controller; verify Pod Ready=True and rollout completion.",
+    "Root cause: A custom readiness gate is added to the Deployment template, but no controller writes that Pod condition. Remove the unmanaged gate or install its owner."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Remove the unmanaged readiness gate or deploy its owning controller; verify Pod Ready=True and rollout completion.",
+    "optimizedWhy": "Removing the unmanaged gate restores normal readiness semantics.",
+    "unoptimized": "Increase maxUnavailable or restart Pods while the required condition stays absent.",
+    "unoptimizedWhy": "Tuning probes cannot satisfy a gate nobody sets."
+  },
+  "healthyStateChecks": [
+    "The relevant workload condition or request path recovers.",
+    "The scenario-specific unhealthy status is cleared."
+  ],
+  "brokenStateVerification": [
+    "Container is healthy but the custom readiness condition is missing and rollout has no Available replacement."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl rollout status deployment/web -n kl-question-lab",
+      "kubectl get pods -n kl-question-lab -o yaml",
+      "kubectl describe deployment web -n kl-question-lab"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the disposable namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Observability and Maintenance"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "`readinessGates` add extra conditions that must be True for the Pod to be Ready. They are meant for controllers (load balancer integrations) that patch Pod status conditions. If no controller sets the condition, the container runs but the Pod never becomes Ready, so the rollout stalls and the Pod stays out of endpoints.",
+    "Diagnose with `kubectl get pod -o yaml`: `spec.readinessGates` lists the conditionType, and `status.conditions` lacks it or shows False. Fix by removing the unmanaged gate or installing/fixing the controller that owns it.",
+    "For a quick test you may patch the condition via the status subresource, but that only simulates a controller."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Deployment with a readiness gate nobody manages.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  replicas: 1\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      readinessGates: [{conditionType: example.com/ready}]\n      containers: [{name: c, image: 'nginx:1.27-alpine'}]\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 15",
+        "kubectl -n kl-lab get pods",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=15s"
+      ],
+      "expect": "Container Running but READY 0/1; rollout waits."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get pod -l app=web -o jsonpath='{.items[0].spec.readinessGates}{\"\\n\"}'",
+        "kubectl -n kl-lab get pod -l app=web -o jsonpath='{range .items[0].status.conditions[*]}{.type}={.status}{\"\\n\"}{end}'"
+      ],
+      "expect": "Gate `example.com/ready` is listed but absent from conditions; ContainersReady True, Ready False."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab patch deployment web --type=json -p '[{\"op\":\"remove\",\"path\":\"/spec/template/spec/readinessGates\"}]'",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s"
+      ],
+      "expect": "New Pod without the gate."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "READY 1/1."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "A readiness gate needs a controller to set its condition. I list spec.readinessGates, see the condition is missing from status.conditions while ContainersReady is true, and remove the unmanaged gate (or install the owning controller), then verify the new Pod becomes Ready and the rollout completes.",
+  "commonMistakes": [
+    "Debugging probes when containers are ready.",
+    "Patching conditions by hand permanently.",
+    "Copying gates from another cluster without the controller."
+  ],
+  "followUps": [
+    "Which controllers use readiness gates?",
+    "How does the AWS LB controller use them?",
+    "Can you patch Pod conditions?"
+  ]
+}

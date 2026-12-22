@@ -1,0 +1,156 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-pending-insufficient-memory",
+  "version": "1.1.0",
+  "title": "Pod stays Pending: Insufficient memory",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A Deployment's Pod stays Pending forever although the node looks idle. See how the scheduler decides using requests, not usage.",
+  "collections": [
+    "cka",
+    "interview",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "kubernetes",
+    "resources",
+    "scheduling"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"big\",\"labels\":{\"app\":\"big\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"big\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"big\"}},\"spec\":{\"containers\":[{\"name\":\"big\",\"image\":\"nginx:1.27-alpine\",\"resources\":{\"requests\":{\"memory\":\"500Gi\"}}}],\"terminationGracePeriodSeconds\":1}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "Pod phase Pending with no node assigned.",
+    "Event: 0/1 nodes are available: 1 Insufficient memory."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~10s, then confirm the broken state: `kubectl describe pod -l app=big`"
+  ],
+  "setupCommands": [
+    "kubectl get pods -l app=big -o wide",
+    "kubectl describe pod -l app=big | sed -n '/Events/,$p'",
+    "kubectl get nodes -o custom-columns=NAME:.metadata.name,MEM:.status.allocatable.memory",
+    "kubectl describe node | grep -A8 'Allocated resources'",
+    "kubectl set resources deployment/big --requests=memory=64Mi --limits=memory=128Mi"
+  ],
+  "walkthrough": [
+    {
+      "title": "List pods",
+      "why": "Pending with <none> NODE means the scheduler has not bound it.",
+      "commands": [
+        "kubectl get pods -l app=big -o wide"
+      ],
+      "expect": "STATUS Pending, NODE <none>"
+    },
+    {
+      "title": "Read scheduler events",
+      "why": "FailedScheduling events explain every filter that rejected the node.",
+      "commands": [
+        "kubectl describe pod -l app=big | sed -n '/Events/,$p'"
+      ],
+      "expect": "0/1 nodes are available: 1 Insufficient memory"
+    },
+    {
+      "title": "Compare request vs allocatable",
+      "why": "The scheduler adds up requests, never live usage.",
+      "commands": [
+        "kubectl get nodes -o custom-columns=NAME:.metadata.name,MEM:.status.allocatable.memory",
+        "kubectl describe node | grep -A8 'Allocated resources'"
+      ],
+      "expect": "Node allocatable is a few GiB, request is 500Gi."
+    },
+    {
+      "title": "Right-size the request",
+      "why": "Base requests on measured usage plus headroom.",
+      "commands": [
+        "kubectl set resources deployment/big --requests=memory=64Mi --limits=memory=128Mi"
+      ],
+      "expect": "Pod is scheduled and starts."
+    }
+  ],
+  "hints": [
+    "Look at Allocated resources on the node.",
+    "Monitoring shows usage; the scheduler uses requests."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Read FailedScheduling events, compare requests with node allocatable, right-size requests from measured usage."
+    ],
+    "inefficientApproaches": [
+      "Remove requests altogether.",
+      "Delete other workloads to free memory."
+    ],
+    "rootCause": "The Pod requests 500Gi of memory, more than any node's allocatable memory, so no node passes the scheduler's resource filter."
+  },
+  "solutionAnalysis": {
+    "optimized": "Read FailedScheduling events, compare requests with node allocatable, right-size requests from measured usage.",
+    "optimizedWhy": "Scheduling is request-based, so only changing the request (or adding capacity) can fix it.",
+    "unoptimized": "Remove requests altogether.\nDelete other workloads to free memory.",
+    "unoptimizedWhy": "No requests makes the Pod BestEffort (first evicted, unpredictable); deleting others' Pods causes unrelated incidents."
+  },
+  "solutions": [
+    "Root cause: The Pod requests 500Gi of memory, more than any node's allocatable memory, so no node passes the scheduler's resource filter.",
+    "Correct approach: Read FailedScheduling events, compare requests with node allocatable, right-size requests from measured usage."
+  ],
+  "fixCommands": [
+    "kubectl set resources deployment/big --requests=memory=64Mi --limits=memory=128Mi"
+  ],
+  "verifyCommands": [
+    "kubectl rollout status deployment/big",
+    "kubectl get pods -l app=big -o wide"
+  ],
+  "interviewAnswer": "The scheduler places Pods by summing resource requests against node allocatable. A Pending Pod with Insufficient memory/cpu means no node has enough unrequested capacity, regardless of actual usage. Fix by right-sizing requests or adding nodes.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl rollout status deployment/big --timeout=90s   # expect: successfully rolled out"
+  ],
+  "brokenStateVerification": [
+    "kubectl describe pod -l app=big   # expect: Insufficient memory"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl rollout status deployment/big --timeout=90s"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 10,
+    "broken": {
+      "command": "kubectl describe pod -l app=big",
+      "contains": "Insufficient memory"
+    },
+    "fixed": {
+      "command": "kubectl rollout status deployment/big --timeout=90s",
+      "contains": "successfully rolled out"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling"
+  }
+}

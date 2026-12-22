@@ -1,0 +1,140 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "cka-practice-node-drain-pdb",
+  "version": "1.0.0",
+  "title": "Safely drain a worker node",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "A worker needs maintenance. Evict movable workloads, keep DaemonSets, and respect PodDisruptionBudgets.",
+  "collections": [
+    "cka"
+  ],
+  "tags": [
+    "kubernetes",
+    "cka",
+    "practice",
+    "workloads-scheduling"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl drain NODE --ignore-daemonsets --delete-emptydir-data"
+  ],
+  "hints": [
+    "Look at `kubectl get pods -A -o wide --field-selector spec.nodeName=<node>` and `kubectl get pdb -A` first.",
+    "Typical flags are `--ignore-daemonsets` and `--delete-emptydir-data`; avoid `--force` and `--disable-eviction`.",
+    "A PDB with no allowed disruptions makes drain retry until the timeout.",
+    "Finish with `kubectl uncordon` and verify workload health."
+  ],
+  "solutions": [
+    "Inspect PDBs and node workloads first; drain with the flags that preserve DaemonSets and explicitly accept emptyDir loss only after confirming it is safe."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Inspect PDBs and node workloads first; drain with the flags that preserve DaemonSets and explicitly accept emptyDir loss only after confirming it is safe.",
+    "optimizedWhy": "Inspecting PDBs and workloads first and using only the flags that preserve protections keeps maintenance safe and reversible.",
+    "unoptimized": "Deleting Pods directly bypasses graceful eviction and disruption budgets.",
+    "unoptimizedWhy": "Forcing a drain bypasses the protections the PDB and controllers provide and can cause an outage or data loss."
+  },
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "Maintenance on a node requires moving workloads away safely. `kubectl drain <node>` first cordons (marks unschedulable) and then evicts Pods through the Eviction API, so PodDisruptionBudgets are honored and each Pod is terminated gracefully. DaemonSet Pods are not evicted (they would be recreated immediately), so `--ignore-daemonsets` is required. Pods with `emptyDir` volumes need `--delete-emptydir-data` because the data is lost when the Pod is evicted. Pods without a controller (bare Pods) are refused unless `--force`, because nothing will recreate them. Static (mirror) Pods are ignored.",
+    "PDBs determine the pace: an eviction is allowed only if `disruptionsAllowed` stays above zero after it. Drain retries blocked evictions every 5 seconds until `--timeout`. Before draining, list the PDBs and the Pods on the node: `kubectl get pdb -A`, `kubectl get pods -A -o wide --field-selector spec.nodeName=<node>`. A PDB with `minAvailable` equal to the replicas makes a drain hang forever; fix the budget or add replicas, not `--disable-eviction`. Make sure other nodes have capacity for the evicted Pods, or they stay Pending.",
+    "After maintenance, `kubectl uncordon <node>` returns the node to service. Evicted Pods do not move back automatically. Verify the node, workload health and PDB status after the operation. In a task setting, state the exact flags you used and verify that DaemonSet Pods remained and that no Pod violated its PDB."
+  ],
+  "walkthrough": [
+    {
+      "title": "Pick a worker and inspect what runs on it",
+      "why": "You must know what drain will touch.",
+      "commands": [
+        "kubectl get nodes",
+        "NODE=$(kubectl get nodes -o jsonpath='{.items[-1:].metadata.name}')",
+        "kubectl get pods -A -o wide --field-selector spec.nodeName=$NODE",
+        "kubectl get pdb -A"
+      ],
+      "expect": "A list of Pods including DaemonSet Pods (CNI, kube-proxy) and any PDBs."
+    },
+    {
+      "title": "Create a workload with a PDB across the cluster",
+      "why": "Gives the drain something to protect.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine --replicas=3",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab create poddisruptionbudget web --selector=app=web --min-available=2",
+        "kubectl -n kl-lab get pdb web",
+        "kubectl -n kl-lab get pods -o wide"
+      ],
+      "expect": "ALLOWED DISRUPTIONS 1; Pods spread over nodes."
+    },
+    {
+      "title": "Try a plain drain and read the refusals",
+      "why": "Without flags drain explains what blocks it.",
+      "commands": [
+        "kubectl drain $NODE",
+        "# if it complains about DaemonSets or emptyDir, note the exact flag it suggests"
+      ],
+      "expect": "`cannot delete DaemonSet-managed Pods (use --ignore-daemonsets ...)` and possibly `cannot delete Pods with local storage (use --delete-emptydir-data ...)`."
+    },
+    {
+      "title": "Drain with the correct flags",
+      "why": "Ignore DaemonSet Pods and accept emptyDir loss only after confirming it is safe.",
+      "commands": [
+        "kubectl drain $NODE --ignore-daemonsets --delete-emptydir-data --timeout=180s",
+        "kubectl get nodes",
+        "kubectl -n kl-lab get pods -o wide",
+        "kubectl -n kl-lab get pdb web"
+      ],
+      "expect": "`node/<node> drained`, node STATUS `Ready,SchedulingDisabled`, web Pods running on other nodes and the PDB still satisfied."
+    },
+    {
+      "title": "Confirm what remained on the node",
+      "why": "Only DaemonSet and static Pods should be left.",
+      "commands": [
+        "kubectl get pods -A -o wide --field-selector spec.nodeName=$NODE"
+      ],
+      "expect": "Only DaemonSet-managed Pods (and static Pods) remain."
+    },
+    {
+      "title": "Return the node to service and clean up",
+      "why": "Uncordon, verify, remove the lab.",
+      "commands": [
+        "kubectl uncordon $NODE",
+        "kubectl get nodes",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Node Ready with no SchedulingDisabled; lab removed. Workloads do not return automatically; new Pods can be scheduled there again."
+    }
+  ],
+  "interviewAnswer": "I first inspect the Pods on the node and the PodDisruptionBudgets, and check that other nodes have capacity. Then I drain with --ignore-daemonsets so DaemonSet Pods are left alone and --delete-emptydir-data only after confirming emptyDir data is disposable, avoiding --force and --disable-eviction so PDBs are honored. Drain cordons the node and evicts Pods gradually; I verify that workloads are running elsewhere and PDBs are satisfied, do the maintenance, then uncordon and confirm the node and workloads are healthy.",
+  "commonMistakes": [
+    "Using `--force` to evict bare Pods that have no controller and losing them.",
+    "Using `--disable-eviction` to bypass a PDB.",
+    "Forgetting to uncordon after maintenance.",
+    "Draining without checking capacity so evicted Pods stay Pending.",
+    "Losing emptyDir data that was not disposable."
+  ],
+  "followUps": [
+    "What is the difference between cordon, drain and taint-based eviction?",
+    "How does drain interact with StatefulSets and volumes?",
+    "How do you drain safely during a kubeadm upgrade?",
+    "What happens to Pods with long `terminationGracePeriodSeconds` during drain?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

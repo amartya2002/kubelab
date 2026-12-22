@@ -1,0 +1,141 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "cka-practice-kube-proxy-service-path",
+  "version": "1.0.0",
+  "title": "Debug ClusterIP reachability on one node",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "A ClusterIP works from some nodes but fails for Pods on one worker.",
+  "collections": [
+    "cka"
+  ],
+  "tags": [
+    "kubernetes",
+    "cka",
+    "practice",
+    "services-networking"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl -n kube-system get pods -o wide; kubectl get svc SVC -n NS -o yaml; kubectl get endpointslices -n NS -l kubernetes.io/service-name=SVC"
+  ],
+  "hints": [
+    "Test from clients on each node; the failing node points at a node-local dataplane problem.",
+    "Check EndpointSlices and direct Pod IP reachability to separate Service from CNI problems.",
+    "Inspect the kube-proxy Pod on the affected node and its logs.",
+    "Look for the Service's ClusterIP in `iptables-save` or `ipvsadm -Ln` on that node."
+  ],
+  "solutions": [
+    "Compare endpoints and kube-proxy/CNI state on affected and healthy nodes; inspect node-local logs and rules before changing dataplane configuration."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Compare endpoints and kube-proxy/CNI state on affected and healthy nodes; inspect node-local logs and rules before changing dataplane configuration.",
+    "optimizedWhy": "Comparing the affected node with a healthy one and fixing the node-local kube-proxy or kernel problem restores service without touching working nodes.",
+    "unoptimized": "Recreating the Service changes the API object but does not repair a node-local dataplane failure.",
+    "unoptimizedWhy": "Changing cluster-wide dataplane settings for one node's fault risks breaking all Services and hides the real node-local cause."
+  },
+  "certificationDomains": {
+    "cka": "Services & Networking"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "kube-proxy runs on every node (a DaemonSet in kube-system) and turns Services into local forwarding rules. In iptables mode it programs chains `KUBE-SERVICES`, `KUBE-SVC-*` and `KUBE-SEP-*` that DNAT a ClusterIP:port to one of the ready endpoints; in IPVS mode it programs virtual servers; some CNIs (Cilium) replace kube-proxy with eBPF. Because the rules are node-local, a Service can work on most nodes and fail on one: that node's kube-proxy is unhealthy, behind on EndpointSlice watches, crashed, or the node's kernel modules/iptables are broken.",
+    "When a ClusterIP fails only for Pods on one worker, compare that node with a healthy one. (1) Confirm the Service itself is healthy: EndpointSlices have ready endpoints and a client on a healthy node can connect. (2) `kubectl -n kube-system get pods -l k8s-app=kube-proxy -o wide` to find the kube-proxy Pod on the bad node; check Ready, restarts and logs (`Failed to execute iptables-restore`, `Failed to sync`, conntrack errors). (3) On the node, `iptables-save | grep <svc-clusterIP>` (or `ipvsadm -Ln`) shows whether rules for the Service exist; missing rules mean kube-proxy has not synced. (4) Check the CNI Pod on that node and Pod-to-Pod traffic (can that node's Pods reach the endpoint Pod IP directly?). If Pod IP traffic also fails, the problem is the CNI/overlay and not kube-proxy.",
+    "Fix at the narrowest scope: restart the kube-proxy Pod on that node (`kubectl -n kube-system delete pod <name>`, the DaemonSet recreates it), fix kernel/iptables issues (`modprobe br_netfilter ip_vs`, sysctls `net.bridge.bridge-nf-call-iptables=1`, `net.ipv4.ip_forward=1`), correct the kube-proxy ConfigMap only if it affects all nodes, and as a last resort cordon and replace the node. Do not change dataplane configuration cluster-wide for a single-node fault."
+  ],
+  "walkthrough": [
+    {
+      "title": "Set up a Service and test from every node",
+      "why": "A client Pod on each node reveals which node fails.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine --replicas=2",
+        "kubectl -n kl-lab expose deployment web --port=80",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: DaemonSet\nmetadata: {name: probe}\nspec:\n  selector: {matchLabels: {app: probe}}\n  template:\n    metadata: {labels: {app: probe}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      containers: [{name: c, image: 'busybox:1.36', command: [sleep, '3600']}]\nEOF",
+        "kubectl -n kl-lab rollout status ds/probe --timeout=90s",
+        "for p in $(kubectl -n kl-lab get pods -l app=probe -o name); do echo -n \"$(kubectl -n kl-lab get $p -o jsonpath='{.spec.nodeName}'): \"; kubectl -n kl-lab exec $p -- wget -qO- -T 3 http://web >/dev/null && echo ok || echo FAIL; done"
+      ],
+      "expect": "`ok` for every node in a healthy cluster. A `FAIL` identifies the affected node."
+    },
+    {
+      "title": "Confirm the Service has endpoints and Pod IP traffic works",
+      "why": "Separates a Service-level problem from a node-local dataplane problem.",
+      "commands": [
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{range .items[0].endpoints[*]}{.addresses[0]}{\" \"}{.conditions.ready}{\"\\n\"}{end}'",
+        "POD=$(kubectl -n kl-lab get pods -l app=probe -o name | head -1); IP=$(kubectl -n kl-lab get pod -l app=web -o jsonpath='{.items[0].status.podIP}'); kubectl -n kl-lab exec $POD -- wget -qO- -T 3 http://$IP | head -2"
+      ],
+      "expect": "Ready endpoints and a response from the Pod IP directly. If direct Pod IP fails, suspect the CNI instead."
+    },
+    {
+      "title": "Inspect kube-proxy on the affected node",
+      "why": "Status, restarts and logs.",
+      "commands": [
+        "kubectl -n kube-system get pods -l k8s-app=kube-proxy -o wide",
+        "kubectl -n kube-system logs <kube-proxy-pod-on-bad-node> --tail=50",
+        "kubectl -n kube-system get cm kube-proxy -o jsonpath='{.data.config\\.conf}' | grep -E 'mode|clusterCIDR'"
+      ],
+      "expect": "A kube-proxy Pod per node; on the bad node, restarts or errors such as `Failed to execute iptables-restore` or `conntrack`."
+    },
+    {
+      "title": "Check the node-local rules",
+      "why": "Is there a rule for the Service ClusterIP?",
+      "commands": [
+        "CIP=$(kubectl -n kl-lab get svc web -o jsonpath='{.spec.clusterIP}')",
+        "# on the node (kind/podman: podman exec <node> ...):",
+        "sudo iptables-save -t nat | grep $CIP",
+        "# IPVS mode: sudo ipvsadm -Ln | grep -A3 $CIP",
+        "sysctl net.ipv4.ip_forward net.bridge.bridge-nf-call-iptables"
+      ],
+      "expect": "Lines like `-A KUBE-SERVICES -d <ClusterIP>/32 -p tcp --dport 80 -j KUBE-SVC-...`. Missing lines mean kube-proxy has not programmed the Service on this node."
+    },
+    {
+      "title": "Repair the node-local component",
+      "why": "Restart only kube-proxy on the affected node first.",
+      "commands": [
+        "kubectl -n kube-system delete pod <kube-proxy-pod-on-bad-node>",
+        "kubectl -n kube-system rollout status ds/kube-proxy --timeout=120s",
+        "for p in $(kubectl -n kl-lab get pods -l app=probe -o name); do echo -n \"$(kubectl -n kl-lab get $p -o jsonpath='{.spec.nodeName}'): \"; kubectl -n kl-lab exec $p -- wget -qO- -T 3 http://web >/dev/null && echo ok || echo FAIL; done"
+      ],
+      "expect": "The recreated kube-proxy resyncs rules; every node reports `ok`."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove the lab objects.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "Since kube-proxy programs Service rules node by node, I compare an affected node with a healthy one. I first confirm the Service has ready EndpointSlices and that a client on a healthy node works, then test Pod IP traffic from the affected node to separate CNI problems from kube-proxy ones. Then I check the kube-proxy Pod on that node for restarts and sync errors, inspect the node's iptables or IPVS rules for the ClusterIP and the kernel settings it needs, and repair the node-local component, for example by recreating that kube-proxy Pod, before considering broader dataplane changes.",
+  "commonMistakes": [
+    "Changing cluster-wide kube-proxy configuration for a single node's fault.",
+    "Blaming kube-proxy when Pod-to-Pod traffic itself is broken by the CNI.",
+    "Forgetting the kernel prerequisites (`br_netfilter`, `ip_forward`, bridge-nf-call sysctls).",
+    "Not checking whether the cluster runs kube-proxy replacement (Cilium) which needs different tools.",
+    "Testing only from one node."
+  ],
+  "followUps": [
+    "How do iptables and IPVS modes differ in scale and behavior?",
+    "How does `externalTrafficPolicy: Local` change the rules?",
+    "How do you debug with `conntrack -L` and `tcpdump` on the node?",
+    "How does Cilium's eBPF kube-proxy replacement change troubleshooting?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

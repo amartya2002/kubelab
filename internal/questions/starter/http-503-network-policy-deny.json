@@ -1,0 +1,201 @@
+{
+  "schemaVersion": "1.0.0",
+  "version": "1.0.0",
+  "type": "troubleshooting",
+  "collections": [
+    "http-errors-502-503-504",
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "networking",
+    "services",
+    "troubleshooting",
+    "503"
+  ],
+  "points": 100,
+  "id": "http-503-network-policy-deny",
+  "title": "NetworkPolicy blocks otherwise healthy Service traffic",
+  "difficulty": "advanced",
+  "estimatedMinutes": 30,
+  "description": "Pods are Running and Ready, and the Service has an endpoint, but a client Pod cannot connect. Determine whether an ingress NetworkPolicy selects the destination and blocks the source. NetworkPolicy behavior requires a CNI plugin that enforces policies.",
+  "objectives": [
+    "Check policy enforcement prerequisites.",
+    "Identify policy-selected Pods and allowed sources/ports.",
+    "Restore least-privilege client-to-web traffic."
+  ],
+  "prerequisites": [
+    "A disposable cluster with a NetworkPolicy-enforcing CNI.",
+    "A temporary client Pod using curlimages/curl:8.12.1."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"name\":\"http\",\"containerPort\":80}]}],\"terminationGracePeriodSeconds\":1}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"selector\":{\"app\":\"web\"},\"ports\":[{\"name\":\"http\",\"port\":80,\"targetPort\":80}]}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"NetworkPolicy\",\"metadata\":{\"name\":\"deny-web-ingress\"},\"spec\":{\"podSelector\":{\"matchLabels\":{\"app\":\"web\"}},\"policyTypes\":[\"Ingress\"],\"ingress\":[]}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl get networkpolicy -o yaml",
+    "kubectl describe networkpolicy deny-web-ingress",
+    "kubectl get pods --show-labels",
+    "kubectl get endpointslices -l kubernetes.io/service-name=web -o yaml"
+  ],
+  "healthyStateChecks": [
+    "The Service has a ready endpoint.",
+    "A client Pod labeled app=client can connect to tcp/80 on the web Pod."
+  ],
+  "brokenStateVerification": [
+    "The web Pod is Running and Ready, and the Service has an endpoint.",
+    "The NetworkPolicy selects app=web and allows no ingress sources.",
+    "A connection from the client Pod times out when policy enforcement is active."
+  ],
+  "expectedSymptoms": [
+    "DNS resolution succeeds and the Service has an endpoint, but TCP traffic from the client is blocked.",
+    "Clusters without policy-enforcing CNI may not reproduce the failure; verify enforcement before interpreting results."
+  ],
+  "hints": [
+    "Timeouts, not refusals.",
+    "Policies that select the destination.",
+    "Allow narrowly."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Confirm the CNI enforces NetworkPolicy.",
+      "Verify the endpoint exists and the client resolves the Service.",
+      "Inspect policies selecting app=web.",
+      "Add a narrowly scoped ingress rule from app=client to TCP/80.",
+      "Retest from the same client Pod."
+    ],
+    "alternativeSolutions": [
+      "Use a namespaceSelector plus podSelector when clients are in a designated namespace; make sure the namespace labels are intentional."
+    ],
+    "inefficientApproaches": [
+      "Deleting every NetworkPolicy in the cluster.",
+      "Adding an unrestricted 0.0.0.0/0 ingress allow.",
+      "Changing DNS when name resolution already succeeds."
+    ],
+    "rootCause": "An ingress policy selects the web Pod and contains no allow rules. In a policy-enforcing CNI, selected Pods deny ingress except traffic explicitly allowed by policy."
+  },
+  "validation": {
+    "mode": "manual",
+    "checks": [
+      "Client Pod can establish TCP/HTTP connectivity to Service web on port 80.",
+      "Unrelated ingress remains denied."
+    ],
+    "automated": false
+  },
+  "cleanup": {
+    "mode": "delete-lab-session",
+    "instructions": "Delete the KubeLab lab session to remove the namespace and its policy.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "contentStatus": "draft-unverified",
+  "solutions": [
+    "Efficient approach: Confirm the CNI enforces NetworkPolicy. Verify the endpoint exists and the client resolves the Service. Inspect policies selecting app=web. Add a narrowly scoped ingress rule from app=client to TCP/80. Retest from the same client Pod.",
+    "Root cause: An ingress policy selects the web Pod and contains no allow rules. In a policy-enforcing CNI, selected Pods deny ingress except traffic explicitly allowed by policy.",
+    "Alternative valid solutions: Use a namespaceSelector plus podSelector when clients are in a designated namespace; make sure the namespace labels are intentional.",
+    "Inefficient approaches to avoid: Deleting every NetworkPolicy in the cluster. Adding an unrestricted 0.0.0.0/0 ingress allow. Changing DNS when name resolution already succeeds."
+  ],
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Services and Networking"
+  },
+  "reproductionSteps": [
+    "Create an isolated namespace: kubectl create namespace kl-question-lab",
+    "Save each setup manifest shown below into one file named scenario.yaml, separated by a line containing --- .",
+    "Apply the broken scenario: kubectl apply --namespace kl-question-lab --filename scenario.yaml",
+    "Wait for workloads: kubectl --namespace kl-question-lab get pods --watch",
+    "Run the verification commands below to confirm the stated failure before changing resources."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Confirm the CNI enforces NetworkPolicy.\nVerify the endpoint exists and the client resolves the Service.\nInspect policies selecting app=web.\nAdd a narrowly scoped ingress rule from app=client to TCP/80.\nRetest from the same client Pod.",
+    "optimizedWhy": "A narrow allow rule restores traffic while keeping isolation.",
+    "unoptimized": "Deleting every NetworkPolicy in the cluster.\nAdding an unrestricted 0.0.0.0/0 ingress allow.\nChanging DNS when name resolution already succeeds.",
+    "unoptimizedWhy": "Deleting policies drops the protection."
+  },
+  "deepDive": [
+    "NetworkPolicy drops look like timeouts (not refusals) from clients even when Pods are Ready and endpoints exist. List policies that select the destination Pods, check their ingress rules against the client's labels/namespace, and test from allowed and denied clients.",
+    "Fix with a narrow allow rule rather than deleting the policy. Requires an enforcing CNI.",
+    "Remember policies are additive and selecting a Pod isolates it for the listed policy types."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Ingress denied to web (enforcing CNI required).",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab run web --image=nginx:1.27-alpine --labels=app=web --port=80",
+        "kubectl -n kl-lab expose pod web --port=80",
+        "kubectl -n kl-lab run client --image=busybox:1.36 --labels=app=client -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod --all --timeout=90s",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: {name: deny-web-ingress}\nspec:\n  podSelector: {matchLabels: {app: web}}\n  policyTypes: [Ingress]\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab exec client -- wget -qO- -T 3 http://web; echo rc=$?"
+      ],
+      "expect": "Timeout."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get networkpolicy",
+        "kubectl -n kl-lab describe networkpolicy deny-web-ingress",
+        "kubectl -n kl-lab get pods --show-labels"
+      ],
+      "expect": "A policy selects web with no ingress rules."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: {name: allow-client-to-web}\nspec:\n  podSelector: {matchLabels: {app: web}}\n  policyTypes: [Ingress]\n  ingress:\n  - from: [{podSelector: {matchLabels: {app: client}}}]\n    ports: [{protocol: TCP, port: 80}]\nEOF"
+      ],
+      "expect": "Allow rule for the client."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab exec client -- wget -qO- -T 3 http://web | head -2"
+      ],
+      "expect": "nginx page."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "Timeouts with healthy endpoints point at NetworkPolicy. I list the policies selecting the destination Pods, compare their rules with the client's labels and namespace, add a narrow additive allow rule, and verify allowed and denied clients, on a CNI that enforces policy.",
+  "commonMistakes": [
+    "Deleting the policy.",
+    "Wrong labels.",
+    "Testing on a non-enforcing CNI."
+  ],
+  "followUps": [
+    "Egress policies?",
+    "Namespace selectors?",
+    "Policy logging?"
+  ]
+}

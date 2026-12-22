@@ -1,0 +1,154 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "docker-image-size-multistage",
+  "version": "1.0.0",
+  "title": "Docker image is 1.2 GB for a Go binary",
+  "type": "interview",
+  "difficulty": "beginner",
+  "description": "A Go service image is 1.2 GB and takes minutes to pull on autoscaling. Reduce it.",
+  "collections": [
+    "devops-docker",
+    "interview"
+  ],
+  "tags": [
+    "docker",
+    "images",
+    "optimization"
+  ],
+  "estimatedMinutes": 15,
+  "points": 50,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "docker images shows ~1.2GB.",
+    "Slow node scale-up due to image pull time."
+  ],
+  "reproductionSteps": [
+    "mkdir demo && cd demo && printf 'package main\\nfunc main(){println(\"hi\")}\\n' > main.go && go mod init demo",
+    "printf 'FROM golang:1.23\\nWORKDIR /src\\nCOPY . .\\nRUN go build -o app .\\nCMD [\"./app\"]\\n' > Dockerfile && docker build -t fat ."
+  ],
+  "setupCommands": [
+    "docker images fat",
+    "docker history fat"
+  ],
+  "hints": [
+    "docker history shows layers.",
+    "Static binary for scratch/distroless.",
+    "Copy only artifacts."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Multi-stage build: compile in golang image, copy only the static binary into distroless/static or scratch. Add .dockerignore."
+    ],
+    "inefficientApproaches": [
+      "Use alpine golang image as the runtime.",
+      "docker export | import to flatten."
+    ],
+    "rootCause": "The final image is the build image, including the Go toolchain and module cache."
+  },
+  "solutionAnalysis": {
+    "optimized": "Multi-stage build: compile in golang image, copy only the static binary into distroless/static or scratch. Add .dockerignore.",
+    "optimizedWhy": "Multi-stage separates build from runtime, shrinking size and attack surface.",
+    "unoptimized": "Use alpine golang image as the runtime.\ndocker export | import to flatten.",
+    "unoptimizedWhy": "Shipping toolchains inflates pulls and CVE exposure."
+  },
+  "solutions": [
+    "Root cause: The final image is the build image, including the Go toolchain and module cache.",
+    "Correct approach: Multi-stage build: compile in golang image, copy only the static binary into distroless/static or scratch. Add .dockerignore."
+  ],
+  "fixCommands": [
+    "printf 'FROM golang:1.23 AS build\\nWORKDIR /src\\nCOPY . .\\nRUN CGO_ENABLED=0 go build -o /app .\\nFROM gcr.io/distroless/static\\nCOPY --from=build /app /app\\nUSER nonroot\\nENTRYPOINT [\"/app\"]\\n' > Dockerfile",
+    "docker build -t slim ."
+  ],
+  "verifyCommands": [
+    "docker images slim   # ~5-10MB",
+    "docker run --rm slim"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "A Go service image of 1.2 GB usually ships the whole toolchain (golang base ~800MB), source, module cache and build artifacts. Multi-stage builds compile in a builder stage and copy only the binary into a minimal runtime stage (`scratch`, `distroless/static`, `alpine`).",
+    "For Go: `CGO_ENABLED=0` yields a static binary; add `-ldflags='-s -w'` to strip symbols; copy CA certificates and timezone data if needed; run as non-root. Final images of 10-30 MB pull in seconds. Check layers with `docker history` and `dive`.",
+    "Also use `.dockerignore`, pin base images by digest, and order layers for cache efficiency; scan the final image."
+  ],
+  "walkthrough": [
+    {
+      "title": "Build the fat image and inspect it",
+      "why": "Baseline.",
+      "commands": [
+        "mkdir -p /tmp/gosvc && cd /tmp/gosvc && printf 'package main\\nimport (\"fmt\";\"net/http\")\\nfunc main(){http.HandleFunc(\"/\",func(w http.ResponseWriter,r *http.Request){fmt.Fprint(w,\"ok\")});http.ListenAndServe(\":8080\",nil)}\\n' > main.go && printf 'module svc\\ngo 1.22\\n' > go.mod",
+        "cd /tmp/gosvc && printf 'FROM golang:1.22\\nWORKDIR /src\\nCOPY . .\\nRUN go build -o /app .\\nCMD [\"/app\"]\\n' > Dockerfile.fat && docker build -f Dockerfile.fat -t fat .",
+        "docker images fat",
+        "docker history fat | head -8"
+      ],
+      "expect": "An image around 800MB-1GB; large golang base layers."
+    },
+    {
+      "title": "Write the multi-stage Dockerfile",
+      "why": "Build stage plus minimal runtime.",
+      "commands": [
+        "cd /tmp/gosvc && cat > Dockerfile <<'EOF'\nFROM golang:1.22 AS build\nWORKDIR /src\nCOPY go.mod ./\nRUN go mod download\nCOPY . .\nRUN CGO_ENABLED=0 go build -ldflags='-s -w' -o /app .\n\nFROM gcr.io/distroless/static-debian12:nonroot\nCOPY --from=build /app /app\nUSER nonroot\nEXPOSE 8080\nENTRYPOINT [\"/app\"]\nEOF",
+        "docker build -t slim ."
+      ],
+      "expect": "Build succeeds."
+    },
+    {
+      "title": "Compare sizes and layers",
+      "why": "Prove the reduction.",
+      "commands": [
+        "docker images | grep -E '^(fat|slim) '",
+        "docker history slim"
+      ],
+      "expect": "slim is a few MB to ~15MB."
+    },
+    {
+      "title": "Run and verify",
+      "why": "Functionality unchanged.",
+      "commands": [
+        "docker run -d --name svc -p 18080:8080 slim",
+        "sleep 2; curl -s localhost:18080; echo",
+        "docker exec svc /app 2>&1 | head -1 || true"
+      ],
+      "expect": "`ok`; no shell exists in the image (hence the exec failure is expected)."
+    },
+    {
+      "title": "Add .dockerignore and scan",
+      "why": "Smaller context, fewer CVEs.",
+      "commands": [
+        "cd /tmp/gosvc && printf '.git\\n*.md\\nDockerfile*\\n' > .dockerignore",
+        "trivy image --severity HIGH,CRITICAL slim 2>/dev/null | tail -5 || echo 'trivy not installed'"
+      ],
+      "expect": "Few or no findings on a minimal base."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove containers, images and files.",
+      "commands": [
+        "docker rm -f svc; docker rmi fat slim; rm -rf /tmp/gosvc"
+      ],
+      "expect": "Clean."
+    }
+  ],
+  "interviewAnswer": "The image is large because it ships the Go toolchain and sources. I use a multi-stage build: compile a static binary with CGO_ENABLED=0 and stripped symbols in a builder stage, and copy only the binary into a distroless or scratch final stage, run as non-root, add .dockerignore, order layers for caching, pin base digests and scan. Typical sizes drop from about 1GB to 10-30MB, making pulls and autoscaling much faster.",
+  "commonMistakes": [
+    "Missing CA certificates.",
+    "CGO dependencies in scratch.",
+    "No .dockerignore."
+  ],
+  "followUps": [
+    "distroless vs alpine?",
+    "BuildKit cache mounts?",
+    "Image signing?"
+  ]
+}

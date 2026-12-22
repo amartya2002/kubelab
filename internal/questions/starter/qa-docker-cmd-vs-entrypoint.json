@@ -1,0 +1,96 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-docker-cmd-vs-entrypoint",
+  "version": "1.1.0",
+  "title": "ENTRYPOINT vs CMD, shell form vs exec form, and signal handling",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "What is the difference between ENTRYPOINT and CMD? Why does `docker stop` take 10 seconds for some images and how do Kubernetes command/args map onto this?",
+  "collections": [
+    "ckad",
+    "devops-docker",
+    "interview"
+  ],
+  "tags": [
+    "cmd",
+    "docker",
+    "entrypoint",
+    "signals"
+  ],
+  "estimatedMinutes": 12,
+  "points": 100,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Explains the override rules.",
+      "Explains exec vs shell form and PID 1.",
+      "Maps to Kubernetes command/args."
+    ],
+    "inefficientApproaches": [
+      "Believing CMD and ENTRYPOINT are interchangeable."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Explains the override rules.\nExplains exec vs shell form and PID 1.\nMaps to Kubernetes command/args.",
+    "optimizedWhy": "ENTRYPOINT is the executable that always runs; CMD supplies default arguments (or the default command if there is no ENTRYPOINT) and is replaced by anything after the image name in docker run. Exec form (JSON array) runs the process directly as PID 1; shell form (a string) runs /bin/sh -c, so the shell is PID 1 and does not forward SIGTERM, which is why docker stop waits the full timeout and then sends SIGKILL. In Kubernetes, command overrides ENTRYPOINT and args overrides CMD.",
+    "unoptimized": "Believing CMD and ENTRYPOINT are interchangeable.",
+    "unoptimizedWhy": "Overriding behaves differently, and shell-form ENTRYPOINT ignores CMD arguments."
+  },
+  "solutions": [
+    "ENTRYPOINT is the executable that always runs; CMD supplies default arguments (or the default command if there is no ENTRYPOINT) and is replaced by anything after the image name in docker run. Exec form (JSON array) runs the process directly as PID 1; shell form (a string) runs /bin/sh -c, so the shell is PID 1 and does not forward SIGTERM, which is why docker stop waits the full timeout and then sends SIGKILL. In Kubernetes, command overrides ENTRYPOINT and args overrides CMD."
+  ],
+  "interviewAnswer": "ENTRYPOINT is the executable that always runs; CMD supplies default arguments (or the default command if there is no ENTRYPOINT) and is replaced by anything after the image name in docker run. Exec form (JSON array) runs the process directly as PID 1; shell form (a string) runs /bin/sh -c, so the shell is PID 1 and does not forward SIGTERM, which is why docker stop waits the full timeout and then sends SIGKILL. In Kubernetes, command overrides ENTRYPOINT and args overrides CMD.",
+  "deepDive": [
+    "PID 1 in a container has special signal semantics: the kernel does not apply default signal actions to PID 1, so a process that has not installed a SIGTERM handler ignores it. Use exec form, `exec` in wrapper scripts (exec \"$@\"), or an init like tini (--init / ENTRYPOINT [\"/sbin/tini\", \"--\"]).",
+    "A common pattern: ENTRYPOINT [\"app\"] and CMD [\"--port=8080\"], so users can override only arguments. Wrapper entrypoint scripts must end with exec \"$@\" to hand over PID 1.",
+    "Kubernetes terminationGracePeriodSeconds (default 30) is how long kubelet waits between SIGTERM and SIGKILL; apps should handle SIGTERM by finishing in-flight requests."
+  ],
+  "followUps": [
+    "What does tini do?",
+    "How do you trap SIGTERM in a shell script?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Compare shell and exec form",
+      "why": "Measure the stop time.",
+      "commands": [
+        "mkdir -p /tmp/kl-entry && cd /tmp/kl-entry",
+        "printf 'FROM alpine:3.20\\nCMD sleep 300\\n' > Dockerfile.shell",
+        "printf 'FROM alpine:3.20\\nCMD [\"sleep\",\"300\"]\\n' > Dockerfile.exec",
+        "docker build -q -f Dockerfile.shell -t kl-shell . && docker build -q -f Dockerfile.exec -t kl-exec .",
+        "docker run -d --name kl-s kl-shell && docker run -d --name kl-e kl-exec",
+        "time docker stop kl-e; time docker stop kl-s"
+      ],
+      "expect": "exec form stops in ~0s; shell form takes ~10s (SIGKILL after timeout)"
+    }
+  ],
+  "setupCommands": [
+    "mkdir -p /tmp/kl-entry && cd /tmp/kl-entry",
+    "printf 'FROM alpine:3.20\\nCMD sleep 300\\n' > Dockerfile.shell",
+    "printf 'FROM alpine:3.20\\nCMD [\"sleep\",\"300\"]\\n' > Dockerfile.exec",
+    "docker build -q -f Dockerfile.shell -t kl-shell . && docker build -q -f Dockerfile.exec -t kl-exec .",
+    "docker run -d --name kl-s kl-shell && docker run -d --name kl-e kl-exec",
+    "time docker stop kl-e; time docker stop kl-s"
+  ],
+  "reproductionSteps": [
+    "Compare shell and exec form: `mkdir -p /tmp/kl-entry && cd /tmp/kl-entry`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "docker rm -f kl-s kl-e",
+      "docker rmi -f kl-shell kl-exec",
+      "rm -rf /tmp/kl-entry"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  }
+}

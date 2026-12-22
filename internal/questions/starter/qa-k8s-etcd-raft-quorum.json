@@ -1,0 +1,82 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-k8s-etcd-raft-quorum",
+  "version": "1.1.0",
+  "title": "etcd, Raft and quorum: how many members and what happens when you lose some?",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "Why are control planes run with 3 or 5 etcd members, never 2 or 4? What happens at each failure count?",
+  "collections": [
+    "cka",
+    "interview"
+  ],
+  "tags": [
+    "etcd",
+    "ha",
+    "kubernetes",
+    "raft"
+  ],
+  "estimatedMinutes": 12,
+  "points": 150,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Calculates quorum for 3,4,5.",
+      "Explains why even sizes are pointless.",
+      "Describes backup/restore commands and disk sensitivity."
+    ],
+    "inefficientApproaches": [
+      "'More members is always more reliable.'"
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Calculates quorum for 3,4,5.\nExplains why even sizes are pointless.\nDescribes backup/restore commands and disk sensitivity.",
+    "optimizedWhy": "etcd uses Raft which needs a majority (quorum = floor(n/2)+1) to commit writes. 3 members tolerate 1 failure, 5 tolerate 2. 2 members tolerate 0 (quorum 2) and 4 tolerate 1 (quorum 3), so even numbers add cost without more tolerance and increase split-brain risk. Losing quorum makes the cluster unable to write (API server fails requests); workloads keep running. Recover by restoring a snapshot or force-new-cluster from the surviving member.",
+    "unoptimized": "'More members is always more reliable.'",
+    "unoptimizedWhy": "More members slow writes (more acks) and above 7 harms performance."
+  },
+  "solutions": [
+    "etcd uses Raft which needs a majority (quorum = floor(n/2)+1) to commit writes. 3 members tolerate 1 failure, 5 tolerate 2. 2 members tolerate 0 (quorum 2) and 4 tolerate 1 (quorum 3), so even numbers add cost without more tolerance and increase split-brain risk. Losing quorum makes the cluster unable to write (API server fails requests); workloads keep running. Recover by restoring a snapshot or force-new-cluster from the surviving member."
+  ],
+  "interviewAnswer": "etcd uses Raft which needs a majority (quorum = floor(n/2)+1) to commit writes. 3 members tolerate 1 failure, 5 tolerate 2. 2 members tolerate 0 (quorum 2) and 4 tolerate 1 (quorum 3), so even numbers add cost without more tolerance and increase split-brain risk. Losing quorum makes the cluster unable to write (API server fails requests); workloads keep running. Recover by restoring a snapshot or force-new-cluster from the surviving member.",
+  "deepDive": [
+    "Writes go to the leader, are replicated to followers and acknowledged after a majority fsync. Disk latency is the critical performance factor: use SSDs, monitor wal_fsync_duration and backend_commit_duration.",
+    "Backups: etcdctl snapshot save with --cacert/--cert/--key; verify with etcdutl snapshot status; restore with etcdutl snapshot restore into a new data dir and point the static Pod at it.",
+    "Defragmentation reclaims space after compaction; the default quota is 2 GiB (increase with --quota-backend-bytes up to 8 GiB recommended)."
+  ],
+  "followUps": [
+    "How do you restore etcd from a snapshot on a kubeadm cluster?",
+    "What happens to running Pods during an etcd outage?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Inspect etcd on a kubeadm/kind control plane",
+      "why": "etcd runs as a static Pod.",
+      "commands": [
+        "kubectl get pods -n kube-system -l component=etcd",
+        "kubectl -n kube-system exec etcd-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}') -- etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key endpoint status -w table"
+      ],
+      "expect": "Table with leader, DB size, raft term"
+    }
+  ],
+  "setupCommands": [
+    "kubectl get pods -n kube-system -l component=etcd",
+    "kubectl -n kube-system exec etcd-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}') -- etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key endpoint status -w table"
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab   # skip if you already created it",
+    "Inspect etcd on a kubeadm/kind control plane: `kubectl get pods -n kube-system -l component=etcd`"
+  ],
+  "certificationDomains": {
+    "cka": "Cluster Architecture, Installation & Configuration"
+  }
+}

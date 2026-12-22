@@ -1,0 +1,126 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-crd-api-extension",
+  "version": "1.0.0",
+  "title": "How does a CustomResourceDefinition relate to a custom resource and its controller?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "A CRD registers a new API resource type with the Kubernetes API server and defines its schema and versions. Creating a custom resource stores desired state; a separate controller usually observes it and reconciles other resources or external systems. The API server accepting a custom resource does not prove a controller is installed or that reconciliation succeeded. Inspect CRD establishment, object conditions, controller health, and events.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Separate API registration and storage (the CRD) from behavior (a controller). The API server never reconciles custom resources.",
+    "`kubectl get crd <name>` shows whether the CRD is Established and which versions are served and stored.",
+    "Read `status.conditions` and events on the custom resource; a good controller explains why it is not Ready.",
+    "Find the owning operator (`kubectl get pods -A`, ownerReferences, labels) and read its logs for reconcile errors."
+  ],
+  "solutions": [
+    "Verify the CRD is Established, then find the controller responsible for the object and inspect its logs, events, and reported conditions."
+  ],
+  "contentStatus": "draft-unverified",
+  "solutionAnalysis": {
+    "optimized": "Verify the CRD is Established, then find the controller responsible for the object and inspect its logs, events, and reported conditions.",
+    "optimizedWhy": "Checking the CRD, then the object's conditions and then the controller's health separates storage from reconciliation, so you find whether the gap is API registration, the controller or the managed resources.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Treating an accepted custom resource as proof of success, or deleting the CRD to retry, ignores the controller entirely and risks deleting every object of that kind."
+  },
+  "deepDive": [
+    "A CustomResourceDefinition (CRD) teaches the API server a new resource type, for example `Certificate` in `cert-manager.io/v1`. The API server then stores, validates (OpenAPI v3 schema, CEL rules) and serves objects of that type exactly like built-in ones, backed by etcd, with RBAC, watches and `kubectl` support. A CRD by itself does nothing else: no Pods are created and no external system is touched.",
+    "Behavior comes from a controller (often packaged as an operator): a program that watches the custom resources, compares `spec` (desired state) with the real world, acts, and writes results to `status` and `conditions`. This is the same reconcile loop Deployments use, run by you instead of kube-controller-manager. So `kubectl apply` succeeding only proves the API server accepted and stored the object. Whether anything happens depends on a controller being installed, healthy, RBAC-permitted and able to reach what it manages.",
+    "To debug a custom resource: (1) is the CRD `Established` and does the object's version match a `served` version (`kubectl get crd <name> -o yaml`)? (2) what do `status.conditions` and events on the object say (a well-written controller reports `Ready=False` with a reason)? (3) which controller owns this kind and is it running (`kubectl get pods -A | grep <operator>`, its logs)? (4) are there finalizers on the object blocking deletion, which usually means the controller is gone?",
+    "Operational risks: deleting a CRD deletes every custom resource of that kind (and their finalizer-owned external resources). Upgrading CRDs is not handled by `helm upgrade` for resources in the chart's `crds/` directory. Multiple served versions need a conversion webhook, which becomes a dependency of every read."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a CRD with no controller",
+      "why": "This reproduces the common situation of an object that is accepted but nothing happens.",
+      "commands": [
+        "kubectl apply -f - <<'EOF'\napiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: widgets.demo.kubelab.dev}\nspec:\n  group: demo.kubelab.dev\n  scope: Namespaced\n  names: {plural: widgets, singular: widget, kind: Widget}\n  versions:\n  - name: v1\n    served: true\n    storage: true\n    subresources: {status: {}}\n    schema:\n      openAPIV3Schema:\n        type: object\n        properties:\n          spec:\n            type: object\n            required: [size]\n            properties:\n              size: {type: integer, minimum: 1}\n          status:\n            type: object\n            x-kubernetes-preserve-unknown-fields: true\nEOF",
+        "kubectl wait --for=condition=Established crd/widgets.demo.kubelab.dev --timeout=30s"
+      ],
+      "expect": "customresourcedefinition created and `condition met`: the API server now serves the new type."
+    },
+    {
+      "title": "Create a custom resource and see it accepted",
+      "why": "Validation happens in the API server from the CRD schema.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: demo.kubelab.dev/v1\nkind: Widget\nmetadata: {name: w1}\nspec: {size: 3}\nEOF",
+        "kubectl -n kl-lab get widgets"
+      ],
+      "expect": "`widget.demo.kubelab.dev/w1 created`; it is listed, with no status and nothing else created."
+    },
+    {
+      "title": "Prove schema validation is the API server's job",
+      "why": "An invalid object is rejected before any controller exists.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: demo.kubelab.dev/v1\nkind: Widget\nmetadata: {name: bad}\nspec: {size: 0}\nEOF"
+      ],
+      "expect": "`The Widget \"bad\" is invalid: spec.size: Invalid value: 0: spec.size in body should be greater than or equal to 1`."
+    },
+    {
+      "title": "Look for evidence of reconciliation",
+      "why": "A healthy controller writes status and events. Absence of both means no controller acted.",
+      "commands": [
+        "kubectl -n kl-lab get widget w1 -o jsonpath='{.status}{\"\\n\"}'",
+        "kubectl -n kl-lab get events --field-selector involvedObject.kind=Widget",
+        "kubectl get pods -A | grep -i widget || echo 'no controller for Widget is running'"
+      ],
+      "expect": "Empty status, no events and no controller Pod: the object is only stored data."
+    },
+    {
+      "title": "Emulate a controller writing status",
+      "why": "This is exactly what a real controller does, through the status subresource.",
+      "commands": [
+        "kubectl -n kl-lab patch widget w1 --subresource=status --type merge -p '{\"status\":{\"conditions\":[{\"type\":\"Ready\",\"status\":\"True\",\"reason\":\"Reconciled\",\"lastTransitionTime\":\"2026-01-01T00:00:00Z\"}]}}'",
+        "kubectl -n kl-lab get widget w1 -o jsonpath='{.status.conditions[0].reason}{\"\\n\"}'"
+      ],
+      "expect": "`Reconciled`. Real operators publish `Ready`/`Reconciling` conditions and event messages like this."
+    },
+    {
+      "title": "Delete in the right order",
+      "why": "Deleting the CRD removes every Widget, so remove objects first in real systems that own external resources.",
+      "commands": [
+        "kubectl -n kl-lab delete widgets --all",
+        "kubectl delete crd widgets.demo.kubelab.dev",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Everything is removed. With a real operator and finalizers, the objects would hang in Terminating if the controller were already gone."
+    }
+  ],
+  "interviewAnswer": "A CRD registers a new resource type with the API server, which then validates and stores objects of that type. A custom resource is desired state in etcd. Reconciliation is done by a separate controller, usually an operator, that watches the objects and reports status and conditions. So an accepted `kubectl apply` proves only storage. I verify the CRD is Established and the version is served, read the object's status conditions and events, find which operator owns the kind and check it is running with the right RBAC, and look for finalizers that block deletion when the controller is gone.",
+  "commonMistakes": [
+    "Assuming a created custom resource means the controller did its work.",
+    "Deleting the CRD to 'reset' something, which deletes every custom resource and can orphan external resources.",
+    "Uninstalling the operator before deleting its custom resources, leaving objects stuck on finalizers.",
+    "Using Helm to upgrade CRDs in the `crds/` folder and expecting them to be updated.",
+    "Ignoring RBAC: a controller without permission to create the resources it manages fails with errors only in its own logs."
+  ],
+  "followUps": [
+    "What is the difference between a CRD and an aggregated API server?",
+    "How do multiple CRD versions and conversion webhooks work?",
+    "What is the status subresource and why do controllers use it?",
+    "How do finalizers and ownerReferences give controllers safe cleanup?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

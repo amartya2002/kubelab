@@ -1,0 +1,96 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-gitops-argocd-flux-principles",
+  "version": "1.1.0",
+  "title": "GitOps: principles, Argo CD vs Flux, and drift handling",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Explain GitOps, how it differs from push-based CI/CD, and how Argo CD / Flux detect and correct drift. How do you manage secrets and multi-environment promotion?",
+  "collections": [
+    "devops-cicd",
+    "devops-gitops",
+    "interview"
+  ],
+  "tags": [
+    "argocd",
+    "flux",
+    "gitops"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Pull-based reconciliation, Git as source of truth.",
+      "Describes drift handling.",
+      "Secrets strategy and environment promotion."
+    ],
+    "inefficientApproaches": [
+      "Storing plaintext Secret manifests in Git.",
+      "CI doing kubectl apply with cluster-admin kubeconfig."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Pull-based reconciliation, Git as source of truth.\nDescribes drift handling.\nSecrets strategy and environment promotion.",
+    "optimizedWhy": "GitOps keeps the desired state of the system declaratively in Git; an in-cluster agent (Argo CD, Flux) continuously pulls it and reconciles the cluster to match, so deployments are pull requests, history is the audit log, rollback is git revert, and the cluster does not need inbound credentials from CI. Drift (manual kubectl edits) is detected as OutOfSync and either alerted on or auto-healed (selfHeal / prune). Secrets are never stored in plain text: use Sealed Secrets, SOPS, or External Secrets Operator pulling from a vault. Promote environments by PR between directories/branches (or image-updater automation), keeping one source of truth per environment.",
+    "unoptimized": "Storing plaintext Secret manifests in Git.\nCI doing kubectl apply with cluster-admin kubeconfig.",
+    "unoptimizedWhy": "Git history is forever, and CI compromise becomes cluster compromise."
+  },
+  "solutions": [
+    "GitOps keeps the desired state of the system declaratively in Git; an in-cluster agent (Argo CD, Flux) continuously pulls it and reconciles the cluster to match, so deployments are pull requests, history is the audit log, rollback is git revert, and the cluster does not need inbound credentials from CI. Drift (manual kubectl edits) is detected as OutOfSync and either alerted on or auto-healed (selfHeal / prune). Secrets are never stored in plain text: use Sealed Secrets, SOPS, or External Secrets Operator pulling from a vault. Promote environments by PR between directories/branches (or image-updater automation), keeping one source of truth per environment."
+  ],
+  "interviewAnswer": "GitOps keeps the desired state of the system declaratively in Git; an in-cluster agent (Argo CD, Flux) continuously pulls it and reconciles the cluster to match, so deployments are pull requests, history is the audit log, rollback is git revert, and the cluster does not need inbound credentials from CI. Drift (manual kubectl edits) is detected as OutOfSync and either alerted on or auto-healed (selfHeal / prune). Secrets are never stored in plain text: use Sealed Secrets, SOPS, or External Secrets Operator pulling from a vault. Promote environments by PR between directories/branches (or image-updater automation), keeping one source of truth per environment.",
+  "deepDive": [
+    "Argo CD: Application CRD (source repo/path/chart, destination cluster/namespace, syncPolicy). UI, SSO, ApplicationSet for generating many apps, sync waves and hooks for ordering. Flux: Source Controller, Kustomize/Helm controllers, image automation; more toolkit-style and CLI/Git centric.",
+    "Common problems: perpetual OutOfSync caused by controllers mutating fields (use ignoreDifferences), CRDs not installed before resources (sync waves), Helm hooks, large repos, resource pruning accidents (use prune with care and finalizers).",
+    "Separate app code repo from deployment config repo to avoid CI loops and allow different approval flows."
+  ],
+  "followUps": [
+    "How do you stop Argo from fighting an HPA? (ignoreDifferences on replicas)",
+    "How do you bootstrap a cluster with Argo CD itself? (app-of-apps)"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "See the reconcile concept without installing Argo",
+      "why": "A manual edit gets reverted by kubectl apply from the 'repo' file.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "printf 'apiVersion: apps/v1\\nkind: Deployment\\nmetadata: {name: web, namespace: kl-lab}\\nspec:\\n  replicas: 1\\n  selector: {matchLabels: {app: web}}\\n  template:\\n    metadata: {labels: {app: web}}\\n    spec:\\n      terminationGracePeriodSeconds: 1\\n      containers: [{name: web, image: nginx:1.27-alpine}]\\n' > /tmp/kl-desired.yaml",
+        "kubectl apply -f /tmp/kl-desired.yaml",
+        "kubectl scale deploy web -n kl-lab --replicas=3   # manual drift",
+        "kubectl diff -f /tmp/kl-desired.yaml | head -15",
+        "kubectl apply -f /tmp/kl-desired.yaml && kubectl get deploy web -n kl-lab"
+      ],
+      "expect": "diff shows replicas 3 -> 1; after apply READY 1/1 (that loop, automated, is GitOps)"
+    }
+  ],
+  "setupCommands": [
+    "kubectl create namespace kl-lab",
+    "printf 'apiVersion: apps/v1\\nkind: Deployment\\nmetadata: {name: web, namespace: kl-lab}\\nspec:\\n  replicas: 1\\n  selector: {matchLabels: {app: web}}\\n  template:\\n    metadata: {labels: {app: web}}\\n    spec:\\n      terminationGracePeriodSeconds: 1\\n      containers: [{name: web, image: nginx:1.27-alpine}]\\n' > /tmp/kl-desired.yaml",
+    "kubectl apply -f /tmp/kl-desired.yaml",
+    "kubectl scale deploy web -n kl-lab --replicas=3   # manual drift",
+    "kubectl diff -f /tmp/kl-desired.yaml | head -15",
+    "kubectl apply -f /tmp/kl-desired.yaml && kubectl get deploy web -n kl-lab"
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab   # skip if you already created it",
+    "See the reconcile concept without installing Argo: `kubectl create namespace kl-lab`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "rm -f /tmp/kl-desired.yaml"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  }
+}

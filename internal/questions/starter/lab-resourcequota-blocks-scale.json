@@ -1,0 +1,157 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-resourcequota-blocks-scale",
+  "version": "1.1.0",
+  "title": "Deployment cannot create Pods: exceeded namespace quota",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A team scales a Deployment to 4 replicas but only 2 Pods appear. No error in kubectl get pods.",
+  "collections": [
+    "cka",
+    "ckad",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "kubernetes",
+    "namespaces",
+    "resourcequota"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"ResourceQuota\",\"metadata\":{\"name\":\"pod-quota\"},\"spec\":{\"hard\":{\"pods\":\"2\"}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\",\"labels\":{\"app\":\"web\"}},\"spec\":{\"replicas\":4,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\"}],\"terminationGracePeriodSeconds\":1}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "Deployment READY 2/4.",
+    "kubectl get events: FailedCreate ... exceeded quota: compute-quota, requested: pods=1, used: pods=2, limited: pods=2."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~10s, then confirm the broken state: `kubectl get events --field-selector reason=FailedCreate`"
+  ],
+  "setupCommands": [
+    "kubectl get deploy web",
+    "kubectl describe rs -l app=web | sed -n '/Events/,$p'",
+    "kubectl describe resourcequota pod-quota",
+    "kubectl patch resourcequota pod-quota --type merge -p '{\"spec\":{\"hard\":{\"pods\":\"10\"}}}'"
+  ],
+  "walkthrough": [
+    {
+      "title": "Compare desired and ready",
+      "why": "The Deployment wants 4 but only 2 exist.",
+      "commands": [
+        "kubectl get deploy web"
+      ],
+      "expect": "2/4"
+    },
+    {
+      "title": "Pods are not even Pending",
+      "why": "Quota admission rejects Pod creation, so the ReplicaSet reports the failure, not a Pod.",
+      "commands": [
+        "kubectl describe rs -l app=web | sed -n '/Events/,$p'"
+      ],
+      "expect": "Error creating: pods \"web-...\" is forbidden: exceeded quota: pod-quota"
+    },
+    {
+      "title": "Inspect the quota",
+      "why": "Shows hard limit and current use.",
+      "commands": [
+        "kubectl describe resourcequota pod-quota"
+      ],
+      "expect": "pods 2 2"
+    },
+    {
+      "title": "Fix: raise quota or reduce replicas",
+      "why": "Quota is a governance decision; ask the owner. In this lab raise it.",
+      "commands": [
+        "kubectl patch resourcequota pod-quota --type merge -p '{\"spec\":{\"hard\":{\"pods\":\"10\"}}}'"
+      ],
+      "expect": "resourcequota/pod-quota patched"
+    }
+  ],
+  "hints": [
+    "kubectl describe rs shows the creation error.",
+    "kubectl get resourcequota -A"
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Read ReplicaSet events, describe the ResourceQuota, then raise the quota or reduce replicas with owner approval."
+    ],
+    "inefficientApproaches": [
+      "Delete the ResourceQuota.",
+      "Move workloads to another namespace silently."
+    ],
+    "rootCause": "ResourceQuota pod-quota limits the namespace to 2 Pods, so the ReplicaSet controller is forbidden from creating the other 2."
+  },
+  "solutionAnalysis": {
+    "optimized": "Read ReplicaSet events, describe the ResourceQuota, then raise the quota or reduce replicas with owner approval.",
+    "optimizedWhy": "The quota is working as designed, the decision is capacity governance.",
+    "unoptimized": "Delete the ResourceQuota.\nMove workloads to another namespace silently.",
+    "unoptimizedWhy": "Removes a guardrail for the whole team; moves the problem without the owners knowing."
+  },
+  "solutions": [
+    "Root cause: ResourceQuota pod-quota limits the namespace to 2 Pods, so the ReplicaSet controller is forbidden from creating the other 2.",
+    "Correct approach: Read ReplicaSet events, describe the ResourceQuota, then raise the quota or reduce replicas with owner approval."
+  ],
+  "fixCommands": [
+    "kubectl patch resourcequota pod-quota --type merge -p '{\"spec\":{\"hard\":{\"pods\":\"10\"}}}'"
+  ],
+  "verifyCommands": [
+    "kubectl rollout status deployment/web",
+    "kubectl get deploy web   # 4/4"
+  ],
+  "interviewAnswer": "When quota is exceeded Pods are never created, so the error shows up on the ReplicaSet/events, not as a Pending Pod. I describe the quota to see hard vs used and either raise it or reduce demand.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl get deploy web   # expect: 4/4"
+  ],
+  "brokenStateVerification": [
+    "kubectl get events --field-selector reason=FailedCreate   # expect: exceeded quota"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get deploy web"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 10,
+    "broken": {
+      "command": "kubectl get events --field-selector reason=FailedCreate",
+      "contains": "exceeded quota"
+    },
+    "fixed": {
+      "command": "kubectl get deploy web",
+      "contains": "4/4"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling"
+  }
+}

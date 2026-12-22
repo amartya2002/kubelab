@@ -1,0 +1,169 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "k8s-ingress-pathtype-rewrite",
+  "version": "1.0.0",
+  "title": "Ingress returns 404 for /api/* routes",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "/api works but /api/users returns 404 from the ingress controller (not the app).",
+  "collections": [
+    "ckad",
+    "http-errors-502-503-504"
+  ],
+  "tags": [
+    "404",
+    "ingress",
+    "kubernetes"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"shop\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"shop\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"shop\"}},\"spec\":{\"containers\":[{\"name\":\"shop\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"containerPort\":80}]}],\"terminationGracePeriodSeconds\":1}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"shop\"},\"spec\":{\"selector\":{\"app\":\"shop\"},\"ports\":[{\"port\":80,\"targetPort\":80}]}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"Ingress\",\"metadata\":{\"name\":\"shop\"},\"spec\":{\"rules\":[{\"host\":\"shop.local\",\"http\":{\"paths\":[{\"path\":\"/api\",\"pathType\":\"Exact\",\"backend\":{\"service\":{\"name\":\"shop\",\"port\":{\"number\":80}}}}]}}]}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "404 page served by the ingress controller.",
+    "Ingress path /api with pathType Exact."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab && kubectl config set-context --current --namespace kl-lab",
+    "kubectl apply -f scenario.yaml",
+    "curl -H 'Host: shop.local' http://INGRESS_IP/api/users"
+  ],
+  "setupCommands": [
+    "kubectl get ingress shop -o yaml",
+    "kubectl -n ingress-nginx logs deploy/ingress-nginx-controller | tail"
+  ],
+  "hints": [
+    "Who generated the 404?",
+    "Prefix vs Exact.",
+    "Rewrite for backends without the prefix."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Use pathType: Prefix for subtree routing. If the backend expects '/', add a rewrite annotation explicitly."
+    ],
+    "inefficientApproaches": [
+      "Add one Ingress rule per URL.",
+      "Use ImplementationSpecific everywhere."
+    ],
+    "rootCause": "pathType Exact matches only /api literally."
+  },
+  "solutionAnalysis": {
+    "optimized": "Use pathType: Prefix for subtree routing. If the backend expects '/', add a rewrite annotation explicitly.",
+    "optimizedWhy": "Matching semantics fixed at the Ingress with verified sub-paths.",
+    "unoptimized": "Add one Ingress rule per URL.\nUse ImplementationSpecific everywhere.",
+    "unoptimizedWhy": "Changing the app first misses the controller-side mismatch."
+  },
+  "solutions": [
+    "Root cause: pathType Exact matches only /api literally.",
+    "Correct approach: Use pathType: Prefix for subtree routing. If the backend expects '/', add a rewrite annotation explicitly."
+  ],
+  "fixCommands": [
+    "kubectl patch ingress shop --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/rules/0/http/paths/0/pathType\",\"value\":\"Prefix\"}]'"
+  ],
+  "verifyCommands": [
+    "curl -H 'Host: shop.local' http://INGRESS_IP/api/users   # reaches backend"
+  ],
+  "certificationDomains": {
+    "ckad": "Services and Networking"
+  },
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "`pathType: Exact` matches only the exact path (`/api` but not `/api/users`); `Prefix` matches `/api` and `/api/...` by path segments. So `/api` working and `/api/users` returning 404 from the controller suggests Exact, or a rule that covers only the base path.",
+    "If the 404 comes from the app instead, the app does not serve that prefix: use a rewrite (`rewrite-target` with a capture group in ingress-nginx) to strip the prefix. Know which component produced the 404 (controller default backend vs upstream).",
+    "Test with curl and Host header against the controller and compare with a direct Service request."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Needs ingress-nginx; pathType Exact on /api.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment shop --image=nginx:1.27-alpine",
+        "kubectl -n kl-lab expose deployment shop --port=80",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: shop}\nspec:\n  ingressClassName: nginx\n  rules:\n  - host: shop.example.test\n    http:\n      paths:\n      - {path: /api, pathType: Exact, backend: {service: {name: shop, port: {number: 80}}}}\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "CIP=$(kubectl -n ingress-nginx get svc ingress-nginx-controller -o jsonpath='{.spec.clusterIP}')",
+        "kubectl -n kl-lab run curl --image=curlimages/curl:8.10.1 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/curl --timeout=90s",
+        "kubectl -n kl-lab exec curl -- curl -s -o /dev/null -w '/api %{http_code}\\n' -H 'Host: shop.example.test' http://$CIP/api",
+        "kubectl -n kl-lab exec curl -- curl -s -o /dev/null -w '/api/users %{http_code}\\n' -H 'Host: shop.example.test' http://$CIP/api/users"
+      ],
+      "expect": "`/api` reaches the backend; `/api/users` is 404 from the controller (default backend)."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get ingress shop -o jsonpath='{.spec.rules[0].http.paths[0]}{\"\\n\"}'"
+      ],
+      "expect": "`pathType: Exact`."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab patch ingress shop --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/rules/0/http/paths/0/pathType\",\"value\":\"Prefix\"}]'",
+        "sleep 5"
+      ],
+      "expect": "Prefix matches sub-paths."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab exec curl -- curl -s -o /dev/null -w '/api/users %{http_code}\\n' -H 'Host: shop.example.test' http://$CIP/api/users"
+      ],
+      "expect": "Now reaches the backend (a 404 from nginx means the backend lacks the path: use a rewrite)."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "Exact matches only the literal path, so sub-paths fall to the default backend. I identify which component generated the 404, switch to Prefix, and if the backend does not serve the prefix, add a rewrite with a capture group; then verify with Host-header requests for the base path and sub-paths.",
+  "commonMistakes": [
+    "Assuming Exact means prefix.",
+    "Rewrite breaking sub-paths.",
+    "Testing without Host."
+  ],
+  "followUps": [
+    "ImplementationSpecific?",
+    "Gateway API HTTPRoute?",
+    "Regex paths in ingress-nginx?"
+  ]
+}

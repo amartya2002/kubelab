@@ -1,0 +1,131 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-operator-reconciliation",
+  "version": "1.0.0",
+  "title": "What is reconciliation in a Kubernetes operator, and why can manual edits disappear?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "A controller repeatedly compares observed state with desired state and makes changes to converge them. An operator may own a Deployment or other child resources; direct edits to those resources can be overwritten on the next reconcile. Identify the owning custom resource and change its declarative source, then observe the controller’s status and resulting child resources.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Find the owner with `ownerReferences` and labels such as `app.kubernetes.io/managed-by`.",
+    "Change the authoritative object (custom resource, Helm values or Git), not the generated child.",
+    "Compare `metadata.generation` with `status.observedGeneration` and read `status.conditions` and operator logs.",
+    "Remember GitOps controllers also revert drift from the Git source."
+  ],
+  "solutions": [
+    "Update the authoritative desired-state object and verify reconciliation rather than repeatedly editing a generated child."
+  ],
+  "contentStatus": "draft-unverified",
+  "solutionAnalysis": {
+    "optimized": "Update the authoritative desired-state object and verify reconciliation rather than repeatedly editing a generated child.",
+    "optimizedWhy": "Changing the authoritative desired-state object and verifying reconciliation works with the controller instead of against it, so the change persists and its progress is observable.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Editing generated children is overwritten at the next reconcile, wastes effort, and can race with the controller and produce flapping state."
+  },
+  "deepDive": [
+    "Kubernetes controllers run a reconcile loop: read the desired state (an object's `spec`), observe the actual state, compute the difference, act, write `status`, and repeat whenever either side changes (event-driven via watches, plus periodic resyncs). Deployments and ReplicaSets use this loop, and an operator is the same pattern applied to a custom resource: a `Database` custom resource drives a StatefulSet, Services, Secrets and backups.",
+    "The key idea is ownership. Child objects are created and owned by the controller (`metadata.ownerReferences` points to the custom resource), and the controller considers the operator's `spec` the single source of truth. If you edit a child directly (scale the StatefulSet, patch an env var, change a ConfigMap), the controller sees drift on its next reconcile and puts it back, so the edit seems to 'disappear'. Often the revert happens within seconds because the controller watches its children.",
+    "Therefore changes go to the owning custom resource (or the Helm values / GitOps source that renders it), and you observe `status.conditions`, `status.observedGeneration` and events to see whether the controller has caught up. Compare `metadata.generation` (increments when spec changes) with `status.observedGeneration`; equal means the controller has seen the latest spec. If reconciliation fails, the operator logs show the error (RBAC denied, invalid config, external API failure).",
+    "Operational tips: find the owner with `kubectl get <obj> -o jsonpath='{.metadata.ownerReferences}'` and `kubectl describe` annotations/labels (`app.kubernetes.io/managed-by`), use the operator's documented pause or annotation (for example `reconcile.pause`) for emergency manual intervention and revert it, and remember GitOps tools add a second reconciler on top (Argo CD or Flux reverting drift from Git)."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a tiny 'operator' that reconciles a ConfigMap-driven Deployment (a stand-in)",
+      "why": "Real operators run as Pods. This shell loop imitates reconciliation of replicas from a ConfigMap, so you can see the behavior without installing anything.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create configmap desired --from-literal=replicas=2",
+        "kubectl -n kl-lab create deployment managed --image=nginx:1.27-alpine --replicas=1",
+        "kubectl -n kl-lab rollout status deployment/managed --timeout=90s"
+      ],
+      "expect": "A Deployment with 1 replica and a ConfigMap saying 2 is wanted."
+    },
+    {
+      "title": "Run the reconcile loop in a terminal",
+      "why": "Observe, compare, act, repeat, which is all a controller does.",
+      "commands": [
+        "( while true; do want=$(kubectl -n kl-lab get cm desired -o jsonpath='{.data.replicas}'); have=$(kubectl -n kl-lab get deploy managed -o jsonpath='{.spec.replicas}'); if [ \"$want\" != \"$have\" ]; then echo \"reconcile: $have -> $want\"; kubectl -n kl-lab scale deploy managed --replicas=$want >/dev/null; fi; sleep 3; done ) &",
+        "sleep 8",
+        "kubectl -n kl-lab get deploy managed"
+      ],
+      "expect": "The loop prints `reconcile: 1 -> 2` and the Deployment is scaled to 2."
+    },
+    {
+      "title": "Edit the child directly and watch it revert",
+      "why": "This is the 'manual edit disappears' experience.",
+      "commands": [
+        "kubectl -n kl-lab scale deploy managed --replicas=5",
+        "sleep 6",
+        "kubectl -n kl-lab get deploy managed -o jsonpath='{.spec.replicas}{\"\\n\"}'"
+      ],
+      "expect": "Back to 2: the controller restored the state its source of truth demands."
+    },
+    {
+      "title": "Change the source of truth instead",
+      "why": "The right place to change is the owning object.",
+      "commands": [
+        "kubectl -n kl-lab patch configmap desired --type merge -p '{\"data\":{\"replicas\":\"4\"}}'",
+        "sleep 6",
+        "kubectl -n kl-lab get deploy managed -o jsonpath='{.spec.replicas}{\"\\n\"}'"
+      ],
+      "expect": "4: the controller converged to the new desired state."
+    },
+    {
+      "title": "Find ownership and status in a real operator",
+      "why": "These commands apply to any real operator-managed resource.",
+      "commands": [
+        "kubectl get <child-kind> <name> -o jsonpath='{.metadata.ownerReferences[*].kind}/{.metadata.ownerReferences[*].name}{\"\\n\"}'",
+        "kubectl get <cr-kind> <name> -o jsonpath='gen={.metadata.generation} observed={.status.observedGeneration}{\"\\n\"}'",
+        "kubectl get <cr-kind> <name> -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason} {.message}{\"\\n\"}{end}'",
+        "kubectl -n <operator-ns> logs deploy/<operator> --tail=50"
+      ],
+      "expect": "The owner kind and name, generation equal to observedGeneration when caught up, conditions with reasons, and reconcile errors in the operator logs."
+    },
+    {
+      "title": "Stop the loop and clean up",
+      "why": "Always stop background jobs started by a demo.",
+      "commands": [
+        "kill %1 2>/dev/null; pkill -f 'while true; do want=' 2>/dev/null",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Loop stopped; lab removed."
+    }
+  ],
+  "interviewAnswer": "Reconciliation is a controller continuously comparing desired state in an object's spec with observed state and acting to converge them, then recording the result in status. Operators apply this to custom resources and own child resources through ownerReferences, so direct edits to children are overwritten at the next reconcile. I identify the owning custom resource, change its spec or its Helm or GitOps source, and watch status conditions, generation versus observedGeneration, events and the operator logs to confirm convergence. For emergencies I use the operator's documented pause mechanism, then revert it, because GitOps tools can add another reconciler on top.",
+  "commonMistakes": [
+    "Repeatedly editing a generated Deployment or StatefulSet that the operator keeps resetting.",
+    "Deleting child resources to 'fix' state and being surprised when the operator recreates them identically.",
+    "Fighting a GitOps controller with `kubectl edit` instead of changing Git.",
+    "Not checking operator logs and RBAC when reconciliation silently stalls.",
+    "Uninstalling the operator before deleting its custom resources, leaving objects stuck on finalizers."
+  ],
+  "followUps": [
+    "What are level-triggered versus edge-triggered controllers, and why does Kubernetes prefer levels?",
+    "How do ownerReferences and garbage collection relate to operators?",
+    "What does `observedGeneration` guarantee?",
+    "How would you build an operator (controller-runtime, Kubebuilder) and what makes reconciliation idempotent?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

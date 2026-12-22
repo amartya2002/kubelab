@@ -1,0 +1,140 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "ckad-practice-ckad-init-container-dependency",
+  "version": "1.0.0",
+  "title": "Wait for a dependency with an init container",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "A web container starts before its database Service is ready and exits; gate startup with a bounded init-container wait.",
+  "collections": [
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "ckad",
+    "practice",
+    "application-design-and-build"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl get pods -n app -o wide; kubectl describe pod POD -n app"
+  ],
+  "hints": [
+    "Init containers run in order and must finish before app containers start.",
+    "Bound the wait: limited attempts, clear error message, non-zero exit.",
+    "Read init logs with `kubectl logs <pod> -c <init-name>`; Pod status shows `Init:N/M`.",
+    "Use the Service DNS name and still add runtime retries in the application."
+  ],
+  "solutions": [
+    "Use an init container with a small image and a bounded DNS/TCP readiness loop against the database Service; keep application retries as well."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Use an init container with a small image and a bounded DNS/TCP readiness loop against the database Service; keep application retries as well.",
+    "optimizedWhy": "A bounded dependency gate with clear logs and failure status gives predictable startup and quick diagnosis.",
+    "unoptimized": "An infinite shell loop in the main container hides startup state and makes readiness misleading.",
+    "unoptimizedWhy": "Unbounded waits or no gate cause crash loops or silent hangs that obscure the missing dependency."
+  },
+  "certificationDomains": {
+    "ckad": "Application Design and Build"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "Init containers run to completion, one at a time and in order, before any app container starts. If one fails, the kubelet retries it according to `restartPolicy` (Always/OnFailure for Pods managed by controllers), and the Pod stays in `Init:N/M` or `Init:CrashLoopBackOff`. This makes them a good place for startup gates: wait for a dependency to be reachable, run migrations, fetch config, or fix volume permissions, with different images and permissions from the app.",
+    "A bounded wait is the key phrase. An unbounded `until nc -z db 5432; do sleep 2; done` loops forever when the dependency is missing, hiding the real problem. Instead cap the attempts (a loop of N tries, or `timeout 60 sh -c '...'`), exit non-zero with a clear message so the Pod shows `Init:Error` with logs, and let the kubelet's restart back-off retry. Use a short DNS and connectivity check (`nslookup db`, `nc -z db 5432`) against the Service name, not a Pod IP, and set small resource requests since init containers' requests count toward the Pod's effective requests.",
+    "Remember what init containers cannot do: they do not make the dependency healthy, and readiness checking of the dependency later at runtime is still needed (the database can restart after startup). Apps should still retry connections with backoff. Debug with `kubectl get pod` (Init:0/1), `kubectl logs <pod> -c <init-name>`, and `kubectl describe pod`. Native sidecars (restartable init containers) are a different tool for long-running helpers."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a web Pod gated by an init container waiting for a Service that does not exist yet",
+      "why": "A bounded loop with a clear failure message.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: web}\nspec:\n  terminationGracePeriodSeconds: 1\n  initContainers:\n  - name: wait-for-db\n    image: busybox:1.36\n    command:\n    - sh\n    - -c\n    - |\n      for i in $(seq 1 30); do\n        if nc -z -w 2 db 5432; then echo \"db reachable after $i tries\"; exit 0; fi\n        echo \"waiting for db ($i/30)\"; sleep 2\n      done\n      echo \"FATAL: db not reachable after 60s\" >&2; exit 1\n  containers:\n  - {name: web, image: 'nginx:1.27-alpine'}\nEOF",
+        "sleep 10",
+        "kubectl -n kl-lab get pod web"
+      ],
+      "expect": "STATUS `Init:0/1`: the main container has not started."
+    },
+    {
+      "title": "Read the init container logs",
+      "why": "Always specify the container name with -c.",
+      "commands": [
+        "kubectl -n kl-lab logs web -c wait-for-db --tail=5",
+        "kubectl -n kl-lab describe pod web | sed -n '/Init Containers:/,/Containers:/p' | head -20"
+      ],
+      "expect": "`waiting for db (N/30)` lines; init state Running."
+    },
+    {
+      "title": "Create the dependency and watch the Pod proceed",
+      "why": "Once the Service has a ready endpoint, the init container exits 0.",
+      "commands": [
+        "kubectl -n kl-lab create deployment db --image=busybox:1.36 -- sh -c 'nc -lk -p 5432 -e /bin/true'",
+        "kubectl -n kl-lab expose deployment db --port=5432",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/web --timeout=120s",
+        "kubectl -n kl-lab logs web -c wait-for-db --tail=2",
+        "kubectl -n kl-lab get pod web"
+      ],
+      "expect": "`db reachable after N tries`, Pod `Running 1/1` with the init container completed."
+    },
+    {
+      "title": "Show the bounded failure when the dependency never appears",
+      "why": "The Pod reports Init:Error with a clear message rather than hanging silently.",
+      "commands": [
+        "kubectl -n kl-lab delete deployment db; kubectl -n kl-lab delete svc db",
+        "kubectl -n kl-lab delete pod web --wait=true",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: web2}\nspec:\n  terminationGracePeriodSeconds: 1\n  initContainers:\n  - name: wait-for-db\n    image: busybox:1.36\n    command: [sh, -c, 'for i in 1 2 3; do nc -z -w 1 db 5432 && exit 0; sleep 1; done; echo FATAL: db not reachable >&2; exit 1']\n  containers: [{name: web, image: 'nginx:1.27-alpine'}]\nEOF",
+        "sleep 20",
+        "kubectl -n kl-lab get pod web2",
+        "kubectl -n kl-lab logs web2 -c wait-for-db"
+      ],
+      "expect": "`Init:Error` or `Init:CrashLoopBackOff` and the log `FATAL: db not reachable`."
+    },
+    {
+      "title": "Understand the resource and ordering rules",
+      "why": "Init containers shape the Pod's effective requests.",
+      "commands": [
+        "kubectl -n kl-lab get pod web2 -o jsonpath='{range .status.initContainerStatuses[*]}{.name} restarts={.restartCount} {.state}{\"\\n\"}{end}'",
+        "# effective request = max(largest init request, sum of app requests)"
+      ],
+      "expect": "Restart counts with back-off."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove the lab.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "I add an init container that checks the dependency with a bounded loop, for example a limited number of nc or nslookup attempts against the Service name, exits 0 when reachable and exits non-zero with a clear message after the deadline, so the Pod shows Init:Error with logs instead of hanging forever. The main container starts only after it succeeds. I verify with kubectl get pod and kubectl logs -c <init>, keep resource requests small, and still make the application retry connections at runtime because the init check only covers startup.",
+  "commonMistakes": [
+    "An infinite wait loop that hides a missing dependency.",
+    "Using a Pod IP instead of the Service name.",
+    "Skipping the container name in `kubectl logs` and reading the wrong container.",
+    "Assuming the init check guarantees the dependency stays healthy.",
+    "Large init container requests inflating the Pod's effective request."
+  ],
+  "followUps": [
+    "What are native sidecar containers (restartable init containers)?",
+    "How do init container resources count toward the Pod's effective requests?",
+    "When is a readiness probe a better fit than an init container?",
+    "How do you run database migrations safely with init containers or Jobs?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

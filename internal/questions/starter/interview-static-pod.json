@@ -1,0 +1,135 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-static-pod",
+  "version": "1.0.0",
+  "title": "What is a static Pod, and why does deleting its mirror Pod not stop it?",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "A kubelet manages a static Pod from a local manifest or configured source on that node. The API server may show a mirror Pod for visibility, but it is not the source of desired state. Deleting the mirror object does not stop kubelet from recreating it. Inspect kubelet static Pod configuration and node-local manifests before modifying control-plane static Pods.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Look for the node name suffix, `ownerReferences` kind `Node` and the `kubernetes.io/config.source: file` annotation.",
+    "The source of truth is a file under the kubelet's `staticPodPath` (usually `/etc/kubernetes/manifests`).",
+    "`kubectl delete pod` only deletes the mirror object; change the file to change the Pod.",
+    "Back up and replace control-plane manifests atomically, and watch with `crictl` and kubelet logs."
+  ],
+  "solutions": [
+    "Change the authoritative node-local manifest through the supported maintenance procedure and verify kubelet observes the change."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Cluster Architecture, Installation & Configuration"
+  },
+  "solutionAnalysis": {
+    "optimized": "Change the authoritative node-local manifest through the supported maintenance procedure and verify kubelet observes the change.",
+    "optimizedWhy": "Changing the authoritative node-local manifest through a safe, reversible procedure and verifying with the kubelet and runtime changes the real source of truth.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Deleting the mirror Pod or editing without a rollback does nothing durable or risks breaking the control plane and your own access."
+  },
+  "deepDive": [
+    "A static Pod is defined by a manifest file on a node (default directory `/etc/kubernetes/manifests`, set by the kubelet's `staticPodPath` or `--pod-manifest-path`, or by `staticPodURL`) and managed directly by that node's kubelet. The kubelet creates and restarts the containers on its own, without the scheduler or controllers. kubeadm runs the control plane this way: `kube-apiserver`, `kube-controller-manager`, `kube-scheduler` and `etcd` are static Pods, which is how a cluster can bootstrap before an API server exists.",
+    "To make them visible, the kubelet creates a read-only mirror Pod in the API server (named `<name>-<nodeName>`, annotated `kubernetes.io/config.mirror`). It is a reflection, not the source of truth. Deleting it with `kubectl delete pod` only removes the mirror object; the kubelet immediately recreates it from the local file, and the real containers keep running. Static Pods cannot use ConfigMaps, Secrets, ServiceAccounts or other API objects by reference (they can mount hostPath), and are not managed by Deployments, so they do not roll out or scale.",
+    "To stop or change one, change the manifest on the node: move or delete the file from the manifest directory to stop it, edit it to change it (the kubelet notices within seconds and recreates the Pod). On the control plane this is how you change API server flags or certificates. Always back up the file before editing and make the edit atomic (write a new file elsewhere, then move it) to avoid the kubelet reading a half-written file. A mistake in the API server manifest can take down `kubectl` itself, so keep node access and use `crictl` to inspect containers.",
+    "Identify static Pods by the node name suffix, `ownerReferences` kind `Node`, and the config source annotation `kubernetes.io/config.source: file`. DaemonSets are the API-managed alternative for per-node agents and should be preferred for ordinary workloads."
+  ],
+  "walkthrough": [
+    {
+      "title": "Identify static Pods in your cluster",
+      "why": "Control-plane Pods are the easiest example.",
+      "commands": [
+        "kubectl -n kube-system get pods -o custom-columns=NAME:.metadata.name,NODE:.spec.nodeName,OWNER:.metadata.ownerReferences[0].kind | grep -E 'etcd|apiserver|scheduler|controller-manager'",
+        "kubectl -n kube-system get pod -l component=etcd -o jsonpath='{.items[0].metadata.annotations}{\"\\n\"}'"
+      ],
+      "expect": "Pods named like `kube-apiserver-<node>` with OWNER `Node` and annotations `kubernetes.io/config.mirror` and `kubernetes.io/config.source: file`."
+    },
+    {
+      "title": "Find where the kubelet reads manifests",
+      "why": "The path comes from the kubelet configuration.",
+      "commands": [
+        "# on the control-plane node (kind: podman exec <node> or docker exec <node>)",
+        "grep staticPodPath /var/lib/kubelet/config.yaml",
+        "ls /etc/kubernetes/manifests"
+      ],
+      "expect": "`staticPodPath: /etc/kubernetes/manifests` and the YAML files for etcd, apiserver, controller-manager and scheduler."
+    },
+    {
+      "title": "Delete a mirror Pod and watch it come back",
+      "why": "Do this only on a throwaway cluster. The scheduler static Pod is a low-risk example.",
+      "commands": [
+        "kubectl -n kube-system get pod -l component=kube-scheduler -o jsonpath='{.items[0].metadata.name} {.items[0].metadata.uid}{\"\\n\"}'",
+        "kubectl -n kube-system delete pod -l component=kube-scheduler",
+        "sleep 10",
+        "kubectl -n kube-system get pod -l component=kube-scheduler -o jsonpath='{.items[0].metadata.name} {.items[0].metadata.uid} {.items[0].status.phase}{\"\\n\"}'"
+      ],
+      "expect": "The same name returns almost immediately with a new UID (a new mirror object), and the scheduler process was never stopped."
+    },
+    {
+      "title": "Create your own static Pod on a node (kind example)",
+      "why": "Writing a file into the manifest directory is the only API: no kubectl apply involved.",
+      "commands": [
+        "# kind/podman: podman exec <worker-node> sh -c 'cat > /etc/kubernetes/manifests/static-web.yaml <<EOF\napiVersion: v1\nkind: Pod\nmetadata: {name: static-web}\nspec:\n  containers:\n  - {name: web, image: \"nginx:1.27-alpine\"}\nEOF'",
+        "sleep 20",
+        "kubectl get pods -A | grep static-web"
+      ],
+      "expect": "A mirror Pod `static-web-<node>` in the default namespace appears on its own."
+    },
+    {
+      "title": "Remove it correctly by deleting the file",
+      "why": "Deleting the file stops the containers; deleting the mirror does not.",
+      "commands": [
+        "# podman exec <worker-node> rm /etc/kubernetes/manifests/static-web.yaml",
+        "sleep 15",
+        "kubectl get pods -A | grep static-web || echo gone"
+      ],
+      "expect": "`gone`: the kubelet stopped the Pod and removed its mirror."
+    },
+    {
+      "title": "Know the safe procedure for changing control-plane static Pods",
+      "why": "A bad edit breaks the API.",
+      "commands": [
+        "# 1. copy the manifest: cp /etc/kubernetes/manifests/kube-apiserver.yaml /root/backup/",
+        "# 2. edit a copy elsewhere, validate YAML, then mv it into place atomically",
+        "# 3. watch: crictl ps | grep apiserver; journalctl -u kubelet -f",
+        "# 4. restore the backup file if the container does not come up"
+      ],
+      "expect": "A repeatable, reversible change with a rollback path."
+    }
+  ],
+  "interviewAnswer": "A static Pod is defined by a manifest on a node and run by that node's kubelet directly, without the scheduler or controllers; kubeadm uses them for etcd and the control-plane components. The API server shows a read-only mirror Pod, but it is not the source of truth, so deleting it only makes the kubelet recreate the object while the containers keep running. To change or stop one I edit or remove the manifest file in the kubelet's staticPodPath on that node, atomically and with a backup, and I verify with crictl and kubelet logs, especially for control-plane Pods because a mistake can take down the API.",
+  "commonMistakes": [
+    "Deleting a static Pod's mirror repeatedly expecting it to stop.",
+    "Editing a control-plane manifest in place without a backup and breaking the API server.",
+    "Using static Pods for ordinary workloads instead of DaemonSets or Deployments.",
+    "Expecting ConfigMap or Secret references to work in static Pods.",
+    "Editing files on the wrong node."
+  ],
+  "followUps": [
+    "How does kubeadm bootstrap a control plane with static Pods?",
+    "How do static Pods differ from DaemonSets?",
+    "What happens to a static Pod when the kubelet cannot reach the API server?",
+    "How do you rotate control-plane certificates for static Pods?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

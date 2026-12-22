@@ -1,0 +1,157 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "k8s-pending-insufficient-cpu",
+  "version": "1.0.0",
+  "title": "Pods Pending with 'Insufficient cpu'",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "After a release, half the replicas stay Pending. Nodes look mostly idle in monitoring. Why can the scheduler not place them?",
+  "collections": [
+    "cka",
+    "interview",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "kubernetes",
+    "resources",
+    "scheduling"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "Pods Pending.",
+    "Event: 0/3 nodes are available: 3 Insufficient cpu."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab && kubectl config set-context --current --namespace kl-lab",
+    "kubectl create deployment big --image=nginx:1.27-alpine --replicas=4",
+    "kubectl set resources deployment/big --requests=cpu=3",
+    "kubectl get pods"
+  ],
+  "setupCommands": [
+    "kubectl describe pod -l app=big | grep -A3 Events",
+    "kubectl describe nodes | grep -A8 'Allocated resources'",
+    "kubectl get pods -A -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,CPU:.spec.containers[*].resources.requests.cpu"
+  ],
+  "hints": [
+    "Requests vs usage.",
+    "Look at Allocated resources.",
+    "Right-size or scale nodes."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Compare requested CPU to node allocatable (not to actual usage).",
+      "Right-size requests from real usage, or add capacity / enable cluster-autoscaler."
+    ],
+    "inefficientApproaches": [
+      "Remove all requests so Pods schedule.",
+      "Delete other teams' Pods to make space."
+    ],
+    "rootCause": "Each Pod requests 3 CPU. Allocatable minus already-requested CPU on every node is below 3, so the Pod does not fit, even though actual CPU usage is low."
+  },
+  "solutionAnalysis": {
+    "optimized": "Compare requested CPU to node allocatable (not to actual usage).\nRight-size requests from real usage, or add capacity / enable cluster-autoscaler.",
+    "optimizedWhy": "Right-sized requests schedule and keep capacity honest.",
+    "unoptimized": "Remove all requests so Pods schedule.\nDelete other teams' Pods to make space.",
+    "unoptimizedWhy": "Removing requests yields BestEffort Pods."
+  },
+  "solutions": [
+    "Root cause: Each Pod requests 3 CPU. Allocatable minus already-requested CPU on every node is below 3, so the Pod does not fit, even though actual CPU usage is low.",
+    "Correct approach: Compare requested CPU to node allocatable (not to actual usage). Right-size requests from real usage, or add capacity / enable cluster-autoscaler."
+  ],
+  "fixCommands": [
+    "kubectl set resources deployment/big --requests=cpu=100m --limits=cpu=500m"
+  ],
+  "verifyCommands": [
+    "kubectl get pods -l app=big   # all Running"
+  ],
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling"
+  },
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "The scheduler uses requests, not live usage. Nodes can look idle in monitoring but have no schedulable CPU because other Pods have requested it. `Insufficient cpu` appears when `allocatable - sum(requests)` is below the new Pod's request on every node.",
+    "Compare `kubectl describe nodes` Allocated resources with the Pod's request. Fix by right-sizing inflated requests (using real usage), adding capacity, or autoscaling nodes. Do not just delete requests.",
+    "Preemption helps only with higher priority."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Six replicas each requesting 900m CPU (adjust to exceed your cluster's allocatable).",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment big --image=nginx:1.27-alpine --replicas=6",
+        "kubectl -n kl-lab set resources deployment/big --requests=cpu=900m"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 15",
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "Some Pods Pending."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab describe pod -l app=big | grep -A2 FailedScheduling | head -4",
+        "kubectl describe nodes | grep -A8 'Allocated resources' | head -20"
+      ],
+      "expect": "`Insufficient cpu`; requests near allocatable."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab set resources deployment/big --requests=cpu=50m",
+        "kubectl -n kl-lab rollout status deployment/big --timeout=120s"
+      ],
+      "expect": "Right-sized requests fit."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "All Running."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "The scheduler works from requests, so idle-looking nodes can still be full. I compare the Pod's request with each node's allocated resources, right-size inflated requests based on real usage or add capacity, and verify the Pods schedule.",
+  "commonMistakes": [
+    "Looking at usage graphs only.",
+    "Deleting requests.",
+    "Oversizing 'to be safe'."
+  ],
+  "followUps": [
+    "Cluster autoscaler?",
+    "Bin packing?",
+    "VPA?"
+  ]
+}

@@ -1,0 +1,148 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "aws-iam-irsa",
+  "version": "1.0.0",
+  "title": "Give a Pod S3 access without static keys",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "A Pod needs read access to one S3 bucket. The team proposes putting AWS keys in a Secret. What do you do instead?",
+  "collections": [
+    "aws",
+    "cks",
+    "interview"
+  ],
+  "tags": [
+    "aws",
+    "eks",
+    "iam",
+    "security"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "reproductionSteps": [
+    "eksctl utils associate-iam-oidc-provider --cluster CLUSTER --approve"
+  ],
+  "setupCommands": [
+    "kubectl get sa app -o jsonpath='{.metadata.annotations}'",
+    "kubectl exec deploy/app -- aws sts get-caller-identity"
+  ],
+  "hints": [
+    "Trust policy sub.",
+    "Annotation on the SA.",
+    "Recreate Pods."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Use IRSA or EKS Pod Identity: an IAM role with a least-privilege policy (s3:GetObject on that bucket), trusted for exactly that ServiceAccount; the SDK gets short-lived credentials automatically."
+    ],
+    "inefficientApproaches": [
+      "Static access keys in a Secret.",
+      "Attach S3 full access to the node role."
+    ],
+    "rootCause": "Workload identity federation replaces static credentials."
+  },
+  "solutionAnalysis": {
+    "optimized": "Use IRSA or EKS Pod Identity: an IAM role with a least-privilege policy (s3:GetObject on that bucket), trusted for exactly that ServiceAccount; the SDK gets short-lived credentials automatically.",
+    "optimizedWhy": "Short-lived, scoped credentials with no secrets to rotate or leak.",
+    "unoptimized": "Static access keys in a Secret.\nAttach S3 full access to the node role.",
+    "unoptimizedWhy": "Static keys in Secrets are long-lived and easily leaked."
+  },
+  "solutions": [
+    "Root cause: Workload identity federation replaces static credentials.",
+    "Correct approach: Use IRSA or EKS Pod Identity: an IAM role with a least-privilege policy (s3:GetObject on that bucket), trusted for exactly that ServiceAccount; the SDK gets short-lived credentials automatically."
+  ],
+  "fixCommands": [
+    "eksctl create iamserviceaccount --cluster CLUSTER --namespace NS --name app --attach-policy-arn arn:aws:iam::ACCOUNT:policy/read-bucket --approve"
+  ],
+  "verifyCommands": [
+    "kubectl exec deploy/app -- aws s3 ls s3://BUCKET"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Static AWS keys in Secrets are long-lived, hard to rotate, and leak easily. IAM Roles for Service Accounts (IRSA) lets a Pod assume an IAM role: the cluster's OIDC issuer is registered as an IAM identity provider; the ServiceAccount is annotated with `eks.amazonaws.com/role-arn`; the pod identity webhook injects a projected, audience-bound token and env vars (`AWS_ROLE_ARN`, `AWS_WEB_IDENTITY_TOKEN_FILE`); the AWS SDK exchanges the token with STS `AssumeRoleWithWebIdentity` for short-lived credentials. The role's trust policy restricts which ServiceAccount (`sub` = `system:serviceaccount:<ns>:<name>`) may assume it.",
+    "Least privilege: attach a policy granting only `s3:GetObject` (and `s3:ListBucket` if needed) on the one bucket. The newer EKS Pod Identity achieves the same with an agent and association API, without per-cluster OIDC provider setup.",
+    "Verify with `aws sts get-caller-identity` inside the Pod (assumed-role ARN), test allowed and denied actions, and check CloudTrail. Debug common failures: wrong `sub` or audience in trust policy, missing OIDC provider, annotation on the wrong ServiceAccount, Pod not restarted after annotation, old SDK versions without web identity support."
+  ],
+  "walkthrough": [
+    {
+      "title": "Associate the cluster's OIDC provider",
+      "why": "One-time per cluster.",
+      "commands": [
+        "aws eks describe-cluster --name <cluster> --query 'cluster.identity.oidc.issuer' --output text",
+        "eksctl utils associate-iam-oidc-provider --cluster <cluster> --approve"
+      ],
+      "expect": "OIDC issuer URL registered as an IAM identity provider."
+    },
+    {
+      "title": "Create a least-privilege policy and role",
+      "why": "Read-only to one bucket, trusted only by one ServiceAccount.",
+      "commands": [
+        "aws iam create-policy --policy-name app-s3-read --policy-document file://s3-read-one-bucket.json",
+        "eksctl create iamserviceaccount --cluster <cluster> --namespace prod --name app --attach-policy-arn arn:aws:iam::<acct>:policy/app-s3-read --approve"
+      ],
+      "expect": "A role whose trust policy has `sub: system:serviceaccount:prod:app`."
+    },
+    {
+      "title": "Check the ServiceAccount annotation",
+      "why": "The webhook acts on it.",
+      "commands": [
+        "kubectl -n prod get sa app -o jsonpath='{.metadata.annotations}{\"\\n\"}'"
+      ],
+      "expect": "`eks.amazonaws.com/role-arn: arn:aws:iam::<acct>:role/...`."
+    },
+    {
+      "title": "Run the workload with that ServiceAccount",
+      "why": "Pods must be recreated to get the injection.",
+      "commands": [
+        "kubectl -n prod set serviceaccount deployment/app app",
+        "kubectl -n prod rollout status deployment/app",
+        "kubectl -n prod exec deploy/app -- env | grep -E 'AWS_ROLE_ARN|AWS_WEB_IDENTITY_TOKEN_FILE'"
+      ],
+      "expect": "Env vars present; a projected token file."
+    },
+    {
+      "title": "Verify identity and permissions",
+      "why": "Allowed and denied calls.",
+      "commands": [
+        "kubectl -n prod exec deploy/app -- aws sts get-caller-identity",
+        "kubectl -n prod exec deploy/app -- aws s3 ls s3://allowed-bucket/ | head -3",
+        "kubectl -n prod exec deploy/app -- aws s3 ls s3://other-bucket/ 2>&1 | tail -1"
+      ],
+      "expect": "Assumed-role ARN; allowed bucket lists; other bucket AccessDenied."
+    },
+    {
+      "title": "Remove the static-key alternative",
+      "why": "Delete the old Secret and IAM user keys.",
+      "commands": [
+        "kubectl -n prod delete secret aws-keys --ignore-not-found",
+        "aws iam list-access-keys --user-name <old-user>   # then delete the keys"
+      ],
+      "expect": "No long-lived credentials remain."
+    }
+  ],
+  "interviewAnswer": "I use IRSA (or EKS Pod Identity): register the cluster OIDC provider, create an IAM role whose trust policy allows only the specific ServiceAccount to assume it and whose policy allows only read on that bucket, annotate the ServiceAccount with the role ARN, and run the Pod with it so the SDK gets short-lived credentials through STS web identity. I verify with sts get-caller-identity and allowed and denied S3 calls, then remove the static keys.",
+  "commonMistakes": [
+    "Broad s3:* policies.",
+    "Trust policy too wide.",
+    "Forgetting to restart Pods."
+  ],
+  "followUps": [
+    "IRSA vs Pod Identity?",
+    "Cross-account roles?",
+    "Session duration?"
+  ]
+}

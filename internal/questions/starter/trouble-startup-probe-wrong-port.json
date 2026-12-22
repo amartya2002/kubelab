@@ -1,0 +1,163 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-startup-probe-wrong-port",
+  "version": "1.0.0",
+  "title": "Startup probe never succeeds because it checks the wrong port",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "The application listens on port 80, but the startup probe checks port 8080. Align the probe with the real listener.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "startup"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure from the included Kubernetes manifests.",
+    "Use controller status and recent events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster with kubectl access and permission to create namespaced resources."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"name\":\"http\",\"containerPort\":80}],\"startupProbe\":{\"httpGet\":{\"path\":\"/\",\"port\":8080},\"periodSeconds\":2,\"failureThreshold\":3}}]}}}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl describe pod -n kl-question-lab -l app=web",
+    "kubectl get deployment web -n kl-question-lab -o yaml"
+  ],
+  "expectedSymptoms": [
+    "Container is repeatedly restarted after startup probe connection failures to port 8080."
+  ],
+  "reproductionSteps": [
+    "Create an isolated namespace: `kubectl create namespace kl-question-lab`",
+    "Download this question’s YAML and apply it: `kubectl apply --namespace kl-question-lab --filename trouble-startup-probe-wrong-port.yaml`",
+    "Observe the failure using the investigation commands shown below.",
+    "Apply the repair, verify the healthy-state checks, then remove the namespace: `kubectl delete namespace kl-question-lab`"
+  ],
+  "hints": [
+    "Events: Startup probe failed.",
+    "Compare probe port to listeners.",
+    "Probes are separate from Service ports."
+  ],
+  "solutions": [
+    "Update startupProbe port to the named listener `http` or numeric 80; verify the startup probe succeeds and readiness follows.",
+    "Root cause: The application listens on port 80, but the startup probe checks port 8080. Align the probe with the real listener."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Update startupProbe port to the named listener `http` or numeric 80; verify the startup probe succeeds and readiness follows.",
+    "optimizedWhy": "A probe on the real listener removes the restart loop and keeps the gate.",
+    "unoptimized": "Remove all health probes or increase the failure budget without comparing the probe target to the listener.",
+    "unoptimizedWhy": "Longer thresholds cannot make a closed port respond."
+  },
+  "healthyStateChecks": [
+    "The controller reports the expected healthy/available state.",
+    "The scenario-specific failure condition is cleared."
+  ],
+  "brokenStateVerification": [
+    "Container is repeatedly restarted after startup probe connection failures to port 8080."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl describe pod -n kl-question-lab -l app=web",
+      "kubectl get deployment web -n kl-question-lab -o yaml"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the isolated namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Observability and Maintenance"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A startup probe gates the other probes. If it targets a port nothing listens on, it fails until `failureThreshold` is exhausted and the kubelet kills the container, producing a restart loop even though the app is fine on its real port.",
+    "Events show `Startup probe failed: ... connection refused`. Confirm the actual listening port, then fix the probe port (or use a named port).",
+    "While the startup probe fails, readiness/liveness are not evaluated."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "nginx on 80 with a startup probe on 8080.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  replicas: 1\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      containers:\n      - name: c\n        image: nginx:1.27-alpine\n        startupProbe: {tcpSocket: {port: 8080}, periodSeconds: 2, failureThreshold: 3}\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 25",
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "RESTARTS growing, never Ready."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab describe pod -l app=web | grep -E 'Startup probe failed|Killing' | head -3",
+        "kubectl -n kl-lab exec deploy/web -- netstat -ltn 2>/dev/null | head -4"
+      ],
+      "expect": "`connection refused` on 8080; nginx listens on 80."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab patch deployment web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/startupProbe/tcpSocket/port\",\"value\":80}]'",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s"
+      ],
+      "expect": "Probe on port 80."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "sleep 10",
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "Running 1/1 with 0 restarts."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "The startup probe targets a port with no listener, so the container is killed after the threshold. I confirm via events and the listening ports, point the probe at the real port (or a named port), and verify zero restarts and readiness.",
+  "commonMistakes": [
+    "Raising failureThreshold.",
+    "Removing the probe.",
+    "Mixing Service port and container port."
+  ],
+  "followUps": [
+    "Named ports in probes?",
+    "Startup vs liveness budget?",
+    "exec vs tcp probes?"
+  ]
+}

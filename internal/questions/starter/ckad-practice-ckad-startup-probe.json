@@ -1,0 +1,139 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "ckad-practice-ckad-startup-probe",
+  "version": "1.0.0",
+  "title": "Protect a slow-starting application",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "A slow application is repeatedly killed by liveness checks during its 90-second startup.",
+  "collections": [
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "ckad",
+    "practice",
+    "application-observability-and-maintenance"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl describe pod POD -n app; kubectl logs POD -n app --previous"
+  ],
+  "hints": [
+    "A liveness probe that fails during slow startup kills the container: look for `Liveness probe failed` and restarts.",
+    "A startupProbe disables liveness and readiness until it succeeds; budget = failureThreshold x periodSeconds.",
+    "Keep the liveness probe tight after startup instead of a huge `initialDelaySeconds`.",
+    "Check `logs --previous` and whether slow startup comes from throttling."
+  ],
+  "solutions": [
+    "Configure a startupProbe with a failure budget covering expected startup time; keep readiness and liveness focused on their separate meanings."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Configure a startupProbe with a failure budget covering expected startup time; keep readiness and liveness focused on their separate meanings.",
+    "optimizedWhy": "A startup probe with a sufficient budget protects slow initialization while keeping liveness fast for real failures.",
+    "unoptimized": "Increasing liveness failureThreshold arbitrarily can mask later deadlocks and still fail under slower starts.",
+    "unoptimizedWhy": "Tuning liveness delays to cover startup weakens failure detection permanently, and too-short budgets keep killing the app."
+  },
+  "certificationDomains": {
+    "ckad": "Application Observability and Maintenance"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "Liveness probes restart a container when they fail `failureThreshold` times in a row. A slow application that needs 90 seconds to start fails the liveness check during initialization and is killed before it ever finishes, producing a restart loop (`Liveness probe failed`, container restarts, `CrashLoopBackOff`). A startup probe fixes this: while it has not succeeded yet, liveness and readiness probes are disabled; once it succeeds, they take over. If the startup probe itself fails beyond its budget (`failureThreshold * periodSeconds`), the container is restarted.",
+    "Size the startup budget to the worst realistic start time with margin: for 90 seconds, `periodSeconds: 5`, `failureThreshold: 30` gives 150 seconds. Keep the liveness probe tight afterwards (short period, small threshold) so real deadlocks are still detected quickly, which is the benefit over a huge `initialDelaySeconds` on liveness (which would delay failure detection forever). Use the same endpoint or a dedicated `/startup` check; ensure it reports success only when initialization is truly done.",
+    "Diagnose with `kubectl describe pod` (events: `Startup probe failed`, `Liveness probe failed`, `Killing`), `kubectl get pod` (restart counts), `kubectl logs --previous` (shows the app being killed mid-startup), and timing of the app logs. Also consider whether startup is slow because of CPU throttling or resource limits, which a probe change would only mask."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a slow app with an aggressive liveness probe",
+      "why": "The app answers health checks only after 40 seconds (scaled-down version of 90).",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: slow-live}\nspec:\n  terminationGracePeriodSeconds: 1\n  containers:\n  - name: c\n    image: busybox:1.36\n    command: [sh, -c, 'mkdir -p /www; (sleep 40; echo ok > /www/healthz) & httpd -f -p 8080 -h /www']\n    livenessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 5, failureThreshold: 3}\nEOF",
+        "sleep 50",
+        "kubectl -n kl-lab get pod slow-live",
+        "kubectl -n kl-lab describe pod slow-live | grep -E 'Liveness probe failed|Killing|Restart Count' | head -4"
+      ],
+      "expect": "RESTARTS climbing; events `Liveness probe failed: HTTP probe failed with statuscode: 404` and `Container ... failed liveness probe, will be restarted`."
+    },
+    {
+      "title": "Confirm from the previous container logs",
+      "why": "The app never got to be healthy.",
+      "commands": [
+        "kubectl -n kl-lab logs slow-live --previous 2>&1 | tail -3",
+        "kubectl -n kl-lab get pod slow-live -o jsonpath='{.status.containerStatuses[0].lastState.terminated}{\"\\n\"}'"
+      ],
+      "expect": "A terminated state with exit code 137 or 143 (killed by the kubelet), not an application error."
+    },
+    {
+      "title": "Add a startup probe with enough budget",
+      "why": "Budget = failureThreshold x periodSeconds = 150s for a 40s start (use 30 x 5 for a 90s app).",
+      "commands": [
+        "kubectl -n kl-lab delete pod slow-live --wait=true",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: slow-startup}\nspec:\n  terminationGracePeriodSeconds: 1\n  containers:\n  - name: c\n    image: busybox:1.36\n    command: [sh, -c, 'mkdir -p /www; (sleep 40; echo ok > /www/healthz) & httpd -f -p 8080 -h /www']\n    startupProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 5, failureThreshold: 30}\n    livenessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 5, failureThreshold: 3}\n    readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 3}\nEOF",
+        "sleep 20",
+        "kubectl -n kl-lab get pod slow-startup"
+      ],
+      "expect": "Running 0/1, RESTARTS 0 while the startup probe is still failing."
+    },
+    {
+      "title": "Watch it become ready without restarts",
+      "why": "After the startup probe passes, readiness and liveness take over.",
+      "commands": [
+        "kubectl -n kl-lab wait --for=condition=Ready pod/slow-startup --timeout=120s",
+        "kubectl -n kl-lab get pod slow-startup",
+        "kubectl -n kl-lab describe pod slow-startup | grep -E 'Startup probe failed' | head -2"
+      ],
+      "expect": "Ready 1/1 and RESTARTS 0; earlier events show the startup probe failing without killing the container."
+    },
+    {
+      "title": "Show that liveness still catches real failures afterwards",
+      "why": "Remove the health file to simulate a deadlock after startup.",
+      "commands": [
+        "kubectl -n kl-lab exec slow-startup -- rm /www/healthz",
+        "sleep 25",
+        "kubectl -n kl-lab get pod slow-startup",
+        "kubectl -n kl-lab describe pod slow-startup | grep -E 'Liveness probe failed|Killing' | head -2"
+      ],
+      "expect": "Liveness fails quickly and the container restarts: fast detection is preserved."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove the lab.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "I add a startupProbe to the container that checks the application's real readiness endpoint with a budget larger than the worst-case start time, for example periodSeconds 5 and failureThreshold 30 for a 90-second start, so liveness and readiness probes stay disabled until startup succeeds, and I keep the liveness probe tight for fast detection afterwards. I diagnose the original problem from Liveness probe failed events, restart counts and logs from the previous container, check that slow starts are not caused by CPU throttling, and verify the Pod becomes Ready with zero restarts.",
+  "commonMistakes": [
+    "Raising `initialDelaySeconds` on liveness to a huge value and losing fast failure detection.",
+    "A startup budget shorter than the worst real start.",
+    "A startup endpoint that reports success before initialization finishes.",
+    "Masking CPU throttling with probe changes.",
+    "Using the same aggressive settings for startup and liveness."
+  ],
+  "followUps": [
+    "How do startup, readiness and liveness probes differ in effect?",
+    "How would you size the budget for an application with variable startup times?",
+    "What does `terminationGracePeriodSeconds` have to do with probe-triggered restarts?",
+    "How do JVM warm-up and CPU limits affect startup times?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

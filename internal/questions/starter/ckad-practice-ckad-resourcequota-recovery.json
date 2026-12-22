@@ -1,0 +1,140 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "ckad-practice-ckad-resourcequota-recovery",
+  "version": "1.0.0",
+  "title": "Resolve a Pod rejected by ResourceQuota",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "New replicas fail admission with exceeded quota after a deployment scale-up.",
+  "collections": [
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "ckad",
+    "practice",
+    "application-environment-configuration-and-security"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl describe resourcequota -n app; kubectl get pods -n app"
+  ],
+  "hints": [
+    "`kubectl describe resourcequota` shows Used versus Hard.",
+    "Look at ReplicaSet events and namespace events for `exceeded quota` messages.",
+    "If a compute quota exists, every Pod must specify requests and limits (or get LimitRange defaults).",
+    "Reduce demand or raise the quota through the proper approval; never delete the quota to unblock."
+  ],
+  "solutions": [
+    "Compare hard limits and current usage with the workload requests; adjust the request/replica plan or have an authorized quota owner revise the quota."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Compare hard limits and current usage with the workload requests; adjust the request/replica plan or have an authorized quota owner revise the quota.",
+    "optimizedWhy": "Reading Used versus Hard and the rejection message and fixing the demand or the approved limit restores capacity in a controlled way.",
+    "unoptimized": "Removing requests to get under quota may break scheduling and weaken resource accounting.",
+    "unoptimizedWhy": "Removing or inflating the quota ad hoc defeats the control and may break fairness for other teams."
+  },
+  "certificationDomains": {
+    "ckad": "Application Environment, Configuration and Security"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A ResourceQuota caps aggregate consumption in a namespace: counts (`pods`, `services`, `secrets`, `persistentvolumeclaims`), compute (`requests.cpu`, `requests.memory`, `limits.cpu`, `limits.memory`), and storage. It is enforced at admission: creating an object that would exceed it is rejected with `forbidden: exceeded quota`. For Deployments the rejection happens when the ReplicaSet controller tries to create Pods, so the Deployment itself is accepted and the failure appears in the ReplicaSet events (`FailedCreate`) with fewer Pods than desired.",
+    "Important behavior: if a quota covers `requests.cpu` or `limits.memory`, every new Pod must specify those values (or get defaults from a LimitRange), otherwise creation fails with `must specify limits.memory`. Diagnose with `kubectl describe resourcequota -n app` (Used vs Hard), `kubectl describe rs` or `kubectl get events` for the exact rejection message, and `kubectl get pods` for the count. The remedy depends on intent: reduce per-Pod requests, scale down, clean up unused objects, or have the quota raised through the proper approval, never by deleting the quota to 'make it work'.",
+    "Rolling updates need headroom: `maxSurge` temporarily adds Pods, which can be rejected if the quota is nearly full, stalling rollouts. Quotas can also be scoped (`scopes: [BestEffort]`, `scopeSelector` by `priorityClassName`). Status updates lag slightly, so after changes wait a moment and re-check."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a namespace quota",
+      "why": "Allow only 4 Pods and limited CPU.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: ResourceQuota\nmetadata: {name: compute}\nspec:\n  hard:\n    pods: '4'\n    requests.cpu: '500m'\n    requests.memory: 512Mi\n    limits.memory: 1Gi\nEOF",
+        "kubectl -n kl-lab describe resourcequota compute"
+      ],
+      "expect": "Hard limits and Used 0."
+    },
+    {
+      "title": "Deploy and scale beyond the quota",
+      "why": "Each Pod requests 100m CPU and 64Mi memory.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  replicas: 3\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      containers:\n      - name: c\n        image: nginx:1.27-alpine\n        resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {memory: 128Mi}}\nEOF",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab scale deployment web --replicas=8",
+        "sleep 8",
+        "kubectl -n kl-lab get deployment web"
+      ],
+      "expect": "READY stays at 4/8 or 5/8 (cpu requests limit it to five Pods: 500m / 100m)."
+    },
+    {
+      "title": "Read the quota state and the rejection",
+      "why": "The ReplicaSet events carry the exact message.",
+      "commands": [
+        "kubectl -n kl-lab describe resourcequota compute | sed -n '/Resource/,$p'",
+        "kubectl -n kl-lab get events --sort-by=.lastTimestamp | grep -i 'exceeded quota' | tail -2",
+        "kubectl -n kl-lab describe rs -l app=web | grep -A1 -i FailedCreate | head -4"
+      ],
+      "expect": "Used equals Hard for `pods` or `requests.cpu`, and `forbidden: exceeded quota: compute, requested: ..., used: ..., limited: ...`."
+    },
+    {
+      "title": "Resolve within the quota: right-size and scale to fit",
+      "why": "Fix the demand side first.",
+      "commands": [
+        "kubectl -n kl-lab scale deployment web --replicas=4",
+        "kubectl -n kl-lab set resources deployment/web --requests=cpu=50m,memory=64Mi",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=120s",
+        "kubectl -n kl-lab describe resourcequota compute | sed -n '/Resource/,$p'"
+      ],
+      "expect": "4/4 ready and Used values below Hard."
+    },
+    {
+      "title": "Show the missing-requests rejection",
+      "why": "A Pod without requests is refused when a compute quota exists.",
+      "commands": [
+        "kubectl -n kl-lab run bare --image=busybox:1.36 --restart=Never -- sleep 60 2>&1 | tail -2"
+      ],
+      "expect": "`must specify limits.memory,requests.cpu,requests.memory`. A LimitRange with defaults would inject them."
+    },
+    {
+      "title": "Raise the quota only through the proper route, then clean up",
+      "why": "Document the reason and approval; here we do it for the lab.",
+      "commands": [
+        "kubectl -n kl-lab patch resourcequota compute -p '{\"spec\":{\"hard\":{\"pods\":\"8\",\"requests.cpu\":\"1\"}}}'",
+        "kubectl -n kl-lab scale deployment web --replicas=8",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=120s",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "8/8 ready. Lab removed."
+    }
+  ],
+  "interviewAnswer": "I describe the ResourceQuota to see Used against Hard and read the ReplicaSet FailedCreate events for the exact exceeded-quota message, since the Deployment is accepted but its Pods are rejected at admission. Then I reduce demand by right-sizing requests, scaling down or removing unused objects, add LimitRange defaults if Pods lack required requests, and only raise the quota through the approved process when the demand is legitimate. I also leave rollout headroom for maxSurge and verify that all replicas become Ready and that Used stays under Hard.",
+  "commonMistakes": [
+    "Looking only at the Deployment (accepted) rather than ReplicaSet events.",
+    "Raising the quota without understanding why usage grew.",
+    "Forgetting rollout surge needs headroom.",
+    "Not defining LimitRange defaults, so Pods without requests are rejected.",
+    "Deleting the quota object."
+  ],
+  "followUps": [
+    "How do scoped quotas (BestEffort, priority class) work?",
+    "How does a LimitRange interact with quotas?",
+    "How do object count quotas protect the API server?",
+    "How would you alert before a namespace reaches its quota?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

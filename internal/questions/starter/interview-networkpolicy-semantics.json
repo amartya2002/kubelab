@@ -1,0 +1,138 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-networkpolicy-semantics",
+  "version": "1.0.0",
+  "title": "How are ingress and egress NetworkPolicies combined for a Pod?",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "A Pod is isolated for a direction if at least one selecting policy includes that policy type. Allowed traffic is the union of rules from all policies selecting the Pod for that direction; a rule in one policy does not override a deny implied by isolation. Policies are additive and have no explicit deny rules. Enforcement depends on the CNI implementation.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka",
+    "ckad"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes control-plane or workload behavior.",
+    "Name the evidence that distinguishes likely causes.",
+    "Choose a safe, scoped remediation and describe how to verify it."
+  ],
+  "hints": [
+    "List every policy that selects the source Pod and the destination Pod, and evaluate ingress and egress separately.",
+    "Remember: no policy selecting a Pod means allow all; one selecting policy means isolated, and only explicit allows pass.",
+    "Check `from` list structure: separate items are OR, namespaceSelector plus podSelector in one item is AND.",
+    "Confirm the CNI enforces NetworkPolicy before trusting a test result."
+  ],
+  "solutions": [
+    "Verify that the CNI enforces NetworkPolicy, then permit the minimal required peers, ports, and directions."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Services & Networking",
+    "ckad": "Services and Networking"
+  },
+  "solutionAnalysis": {
+    "optimized": "Verify that the CNI enforces NetworkPolicy, then permit the minimal required peers, ports, and directions.",
+    "optimizedWhy": "Enforcing a verified default-deny posture and adding the minimal peers, ports and directions keeps the policy set understandable and testable.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Treating policies as ordered or overriding rules, or testing on a CNI that does not enforce them, yields a false sense of isolation or an accidental outage such as blocked DNS."
+  },
+  "deepDive": [
+    "NetworkPolicy is a whitelist model. By default every Pod accepts and sends traffic from and to anywhere. A Pod becomes isolated for a direction (ingress or egress) as soon as at least one NetworkPolicy selects it (`podSelector`) and lists that direction in `policyTypes`. After that, only traffic matching some rule of some selecting policy is allowed in that direction. There is no deny rule: you express denial by isolation plus the absence of an allow.",
+    "Multiple policies are combined as a union (OR). If one policy allows frontend to db on 5432 and another allows monitoring to db on 9100, both flows are allowed; neither overrides the other. Within one rule, `from` entries are ORed, but the fields inside one entry (`namespaceSelector` and `podSelector` together) are ANDed. This is the most common mistake: two list items (`- namespaceSelector` and `- podSelector`) mean 'from that namespace OR from those Pods in the policy's namespace', while a single item with both keys means 'those Pods in that namespace'.",
+    "Ingress and egress are independent. Allowing ingress to the destination does not allow the source's egress if the source is egress-isolated, and vice versa. Return traffic for an allowed connection is allowed automatically (stateful), but new connections in the opposite direction are not. A default-deny egress policy blocks DNS, so you must allow UDP and TCP 53 to CoreDNS in kube-system, plus the API server or other required destinations.",
+    "NetworkPolicy is enforced by the CNI plugin, not by Kubernetes core. Calico, Cilium and Antrea enforce it; the default kind CNI (kindnet) and Flannel do not, and the API accepts policies that then do nothing. Always test enforcement in the target cluster. Some CNIs add extra kinds (Calico `GlobalNetworkPolicy`, Cilium policies with explicit deny and L7 rules). Host-network Pods, node-local traffic and some health checks have implementation-specific behavior."
+  ],
+  "walkthrough": [
+    {
+      "title": "Check whether your CNI enforces NetworkPolicy",
+      "why": "Without enforcement every test below passes misleadingly.",
+      "commands": [
+        "kubectl get pods -A | grep -i -E 'calico|cilium|antrea|weave|kindnet|flannel'",
+        "kubectl get daemonset -n kube-system"
+      ],
+      "expect": "Calico, Cilium or Antrea means enforcement. kindnet or flannel alone means policies are ignored (kind needs Calico or Cilium installed for this lab)."
+    },
+    {
+      "title": "Create a server and two clients",
+      "why": "Baseline connectivity with no policy: everyone can talk.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab run server --image=nginx:1.27-alpine --labels=app=server",
+        "kubectl -n kl-lab expose pod server --port=80",
+        "kubectl -n kl-lab run allowed --image=busybox:1.36 --labels=role=allowed -- sleep 3600",
+        "kubectl -n kl-lab run other --image=busybox:1.36 --labels=role=other -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod --all --timeout=120s",
+        "kubectl -n kl-lab exec allowed -- wget -qO- -T 3 http://server | head -2",
+        "kubectl -n kl-lab exec other -- wget -qO- -T 3 http://server | head -2"
+      ],
+      "expect": "Both clients get the nginx page."
+    },
+    {
+      "title": "Isolate the server for ingress",
+      "why": "A selecting policy with no rules denies all ingress to the server.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: {name: deny-ingress}\nspec:\n  podSelector: {matchLabels: {app: server}}\n  policyTypes: [Ingress]\nEOF",
+        "kubectl -n kl-lab exec allowed -- wget -qO- -T 3 http://server; echo rc=$?"
+      ],
+      "expect": "With an enforcing CNI the request times out (rc=1). Without enforcement it still succeeds."
+    },
+    {
+      "title": "Add an allow rule in a second policy and see the union",
+      "why": "Policies are additive: the new one adds a path without removing the isolation for others.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: {name: allow-from-allowed}\nspec:\n  podSelector: {matchLabels: {app: server}}\n  policyTypes: [Ingress]\n  ingress:\n  - from: [{podSelector: {matchLabels: {role: allowed}}}]\n    ports: [{port: 80}]\nEOF",
+        "kubectl -n kl-lab exec allowed -- wget -qO- -T 3 http://server | head -2",
+        "kubectl -n kl-lab exec other -- wget -qO- -T 3 http://server; echo rc=$?"
+      ],
+      "expect": "`allowed` succeeds; `other` still times out."
+    },
+    {
+      "title": "Isolate egress of a client and notice DNS breaks",
+      "why": "Egress is independent, and default-deny egress blocks name resolution unless you allow it.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: {name: deny-egress-allowed}\nspec:\n  podSelector: {matchLabels: {role: allowed}}\n  policyTypes: [Egress]\nEOF",
+        "kubectl -n kl-lab exec allowed -- nslookup server; echo rc=$?"
+      ],
+      "expect": "Lookups fail (timeout) because DNS egress to CoreDNS is blocked."
+    },
+    {
+      "title": "Allow DNS plus the server and clean up",
+      "why": "The minimal egress allow set: DNS to kube-system and the target on its port.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: {name: egress-allow}\nspec:\n  podSelector: {matchLabels: {role: allowed}}\n  policyTypes: [Egress]\n  egress:\n  - to:\n    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}\n      podSelector: {matchLabels: {k8s-app: kube-dns}}\n    ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]\n  - to: [{podSelector: {matchLabels: {app: server}}}]\n    ports: [{port: 80}]\nEOF",
+        "kubectl -n kl-lab exec allowed -- wget -qO- -T 3 http://server | head -2",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Name lookup and the HTTP request succeed again. Namespace deletion removes all policies."
+    }
+  ],
+  "interviewAnswer": "A Pod is isolated for ingress or egress when at least one NetworkPolicy selects it for that direction; from then on only traffic allowed by some rule is permitted. Policies are additive, a union of all allows, with no explicit deny, and ingress and egress are evaluated independently, so a flow needs egress allowed on the source and ingress allowed on the destination when both are isolated. Selector entries in one rule are ORed as list items but ANDed when namespaceSelector and podSelector are in the same item. A default-deny egress policy must also allow DNS. All of this works only if the CNI enforces NetworkPolicy, so I verify enforcement and test with real requests.",
+  "commonMistakes": [
+    "Assuming policies exist as a firewall when the CNI (for example kindnet or Flannel) does not enforce them.",
+    "Writing default-deny egress without allowing DNS to kube-system.",
+    "Confusing OR and AND in selector lists and allowing far more than intended.",
+    "Expecting a later policy to override an earlier deny; policies only add allows.",
+    "Forgetting egress rules on the client side when the destination ingress is already allowed."
+  ],
+  "followUps": [
+    "How would you implement a default-deny posture for a whole namespace safely?",
+    "How do Cilium or Calico extend the standard NetworkPolicy API?",
+    "How do NetworkPolicies interact with host-network Pods, node ports and health checks?",
+    "What is the difference between NetworkPolicy and a service mesh authorization policy?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

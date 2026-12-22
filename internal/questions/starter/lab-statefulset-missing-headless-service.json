@@ -1,0 +1,165 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-statefulset-missing-headless-service",
+  "version": "1.1.0",
+  "title": "StatefulSet Pods have no stable DNS names: headless Service missing",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A StatefulSet references serviceName: db but no headless Service exists, so db-0.db does not resolve.",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview"
+  ],
+  "tags": [
+    "dns",
+    "headless",
+    "kubernetes",
+    "statefulset"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"StatefulSet\",\"metadata\":{\"name\":\"db\"},\"spec\":{\"serviceName\":\"db\",\"replicas\":2,\"selector\":{\"matchLabels\":{\"app\":\"db\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"db\"}},\"spec\":{\"terminationGracePeriodSeconds\":1,\"containers\":[{\"name\":\"db\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"containerPort\":80}]}]}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "nslookup db-0.db fails.",
+    "Pods run fine, only peer discovery breaks."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~15s, then confirm the broken state: `kubectl get svc db 2>&1`"
+  ],
+  "setupCommands": [
+    "kubectl get pods -l app=db",
+    "kubectl run dnstest --rm -i --restart=Never --image=busybox:1.36 -- nslookup db-0.db",
+    "kubectl get svc db",
+    "kubectl create service clusterip db --clusterip=None --tcp=80:80",
+    "kubectl patch service db -p '{\"spec\":{\"selector\":{\"app\":\"db\"}}}'",
+    "kubectl run dnstest --rm -i --restart=Never --image=busybox:1.36 -- nslookup db-0.db"
+  ],
+  "walkthrough": [
+    {
+      "title": "Pods exist with ordinal names",
+      "why": "StatefulSet gives db-0, db-1 and creates them in order.",
+      "commands": [
+        "kubectl get pods -l app=db"
+      ],
+      "expect": "db-0, db-1 Running"
+    },
+    {
+      "title": "Try DNS",
+      "why": "Stable identity is <pod>.<service>.<ns>.svc.cluster.local, served only by a headless Service.",
+      "commands": [
+        "kubectl run dnstest --rm -i --restart=Never --image=busybox:1.36 -- nslookup db-0.db"
+      ],
+      "expect": "can't resolve / NXDOMAIN"
+    },
+    {
+      "title": "Confirm no Service",
+      "why": "serviceName is only a name reference, Kubernetes does not create the Service.",
+      "commands": [
+        "kubectl get svc db"
+      ],
+      "expect": "NotFound"
+    },
+    {
+      "title": "Create the headless Service",
+      "why": "clusterIP: None returns Pod IPs directly.",
+      "commands": [
+        "kubectl create service clusterip db --clusterip=None --tcp=80:80",
+        "kubectl patch service db -p '{\"spec\":{\"selector\":{\"app\":\"db\"}}}'"
+      ],
+      "expect": "service/db created"
+    },
+    {
+      "title": "Verify per-Pod DNS",
+      "why": "Each Pod now has its own record.",
+      "commands": [
+        "kubectl run dnstest --rm -i --restart=Never --image=busybox:1.36 -- nslookup db-0.db"
+      ],
+      "expect": "Address: 10.x.x.x"
+    }
+  ],
+  "hints": [
+    "A headless Service has clusterIP: None."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Create a headless Service (clusterIP: None) whose selector matches the StatefulSet Pods and whose name equals serviceName."
+    ],
+    "inefficientApproaches": [
+      "Use Pod IPs in application config."
+    ],
+    "rootCause": "The headless Service named in serviceName was never created, so no per-Pod DNS records exist."
+  },
+  "solutionAnalysis": {
+    "optimized": "Create a headless Service (clusterIP: None) whose selector matches the StatefulSet Pods and whose name equals serviceName.",
+    "optimizedWhy": "That Service is what publishes stable network identities.",
+    "unoptimized": "Use Pod IPs in application config.",
+    "unoptimizedWhy": "Pod IPs change on every reschedule."
+  },
+  "solutions": [
+    "Root cause: The headless Service named in serviceName was never created, so no per-Pod DNS records exist.",
+    "Correct approach: Create a headless Service (clusterIP: None) whose selector matches the StatefulSet Pods and whose name equals serviceName."
+  ],
+  "fixCommands": [
+    "kubectl create service clusterip db --clusterip=None --tcp=80:80",
+    "kubectl patch service db -p '{\"spec\":{\"selector\":{\"app\":\"db\"}}}'"
+  ],
+  "verifyCommands": [
+    "kubectl run dnstest --rm -i --restart=Never --image=busybox:1.36 -- nslookup db-0.db"
+  ],
+  "interviewAnswer": "A StatefulSet gives Pods stable names and ordered startup, and its governing headless Service gives each a DNS record (pod.service.ns.svc). Without the Service the Pods run but peers cannot find each other by name.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl run dnstest --rm -i --restart=Never --image=busybox:1.36 -- nslookup db-0.db   # expect: Address"
+  ],
+  "brokenStateVerification": [
+    "kubectl get svc db 2>&1   # expect: NotFound"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl run dnstest --rm -i --restart=Never --image=busybox:1.36 -- nslookup db-0.db"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 15,
+    "broken": {
+      "command": "kubectl get svc db 2>&1",
+      "contains": "NotFound"
+    },
+    "fixed": {
+      "command": "kubectl run dnstest --rm -i --restart=Never --image=busybox:1.36 -- nslookup db-0.db",
+      "contains": "Address"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling",
+    "ckad": "Application Design and Build"
+  }
+}

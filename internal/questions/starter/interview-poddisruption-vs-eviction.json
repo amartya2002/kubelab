@@ -1,0 +1,133 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-poddisruption-vs-eviction",
+  "version": "1.0.0",
+  "title": "How does a voluntary eviction differ from a direct Pod deletion?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "The Eviction API checks applicable PodDisruptionBudgets and can reject an eviction that would violate the budget. Direct deletion does not provide the same PDB protection. Node-pressure evictions are involuntary and are not prevented by a PDB. Operational tools such as drain normally use eviction where supported, but flags and versions matter.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Ask who initiates the removal: user or controller delete, API eviction (drain, autoscaler), or the kubelet under pressure.",
+    "Only the Eviction API consults PDBs; direct `kubectl delete pod` does not.",
+    "Node-pressure evictions and node failures are involuntary and cannot be blocked by a PDB.",
+    "Check events for `Evicted`, `Killing`, `NodeNotReady` and `TaintManagerEviction` to identify which path removed a Pod."
+  ],
+  "solutions": [
+    "Use eviction-aware maintenance and ensure the workload can tolerate involuntary failures through replicas and placement design."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling"
+  },
+  "solutionAnalysis": {
+    "optimized": "Use eviction-aware maintenance and ensure the workload can tolerate involuntary failures through replicas and placement design.",
+    "optimizedWhy": "Using eviction-aware maintenance tools with correct PDBs paces voluntary disruptions, and replicas plus placement design cover the involuntary failures that no budget can block.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Relying on a PDB to protect against deletion or node failures leaves gaps, and bypassing eviction during maintenance removes the only coordination mechanism."
+  },
+  "deepDive": [
+    "There are three ways a Pod stops, with different protections. A direct delete (`kubectl delete pod`, a controller scaling down, a Job cleaning up) removes the Pod immediately, subject only to the grace period. The Eviction API (`POST /api/v1/namespaces/<ns>/pods/<pod>/eviction`) is a polite delete that first checks PodDisruptionBudgets and returns HTTP 429 if the budget is exhausted, 200 if the Pod is allowed to go. Node-pressure eviction is done by the kubelet itself when the node runs short of memory, disk or PIDs; it does not consult PDBs because the node must protect itself.",
+    "Tools that evict: `kubectl drain`, the cluster autoscaler and Karpenter during consolidation, managed node pool upgrades, and descheduler. Because they use eviction, a correct PDB slows them down to a safe pace and an incorrect one blocks them. Tools that delete directly: `kubectl delete`, `kubectl rollout restart` (it just changes the template; the Deployment strategy governs), ReplicaSet scale-down, Job controllers, and `kubectl drain --disable-eviction` (explicitly bypasses PDBs).",
+    "Involuntary disruptions (node failure, kernel panic, hypervisor reboot, zone outage, OOM kill, node-pressure eviction) cannot be blocked. The right defense is architecture: multiple replicas, spreading across nodes and zones (topology spread, anti-affinity), enough headroom so a failure does not overload survivors, readiness probes and graceful shutdown, and backups for state.",
+    "Diagnostics: for a drain stuck on PDB, `kubectl get pdb -A` and `disruptionsAllowed`; for a Pod gone unexpectedly, `kubectl get events` (`Evicted`, `Killing`, `NodeNotReady`, `TaintManagerEviction`) and the Pod's status reason (`Evicted` with a node-pressure message)."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a Deployment, a strict PDB and compare the two removal paths",
+      "why": "The same Pod behaves differently under delete and evict.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine --replicas=2",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: policy/v1\nkind: PodDisruptionBudget\nmetadata: {name: web}\nspec:\n  minAvailable: 2\n  selector: {matchLabels: {app: web}}\nEOF",
+        "kubectl -n kl-lab get pdb web"
+      ],
+      "expect": "ALLOWED DISRUPTIONS 0 (both Pods must stay)."
+    },
+    {
+      "title": "Try an eviction",
+      "why": "The Eviction API consults the PDB and refuses.",
+      "commands": [
+        "POD=$(kubectl -n kl-lab get pod -l app=web -o jsonpath='{.items[0].metadata.name}')",
+        "kubectl -n kl-lab create -f - --raw /api/v1/namespaces/kl-lab/pods/$POD/eviction <<EOF\n{\"apiVersion\":\"policy/v1\",\"kind\":\"Eviction\",\"metadata\":{\"name\":\"$POD\",\"namespace\":\"kl-lab\"}}\nEOF"
+      ],
+      "expect": "`Cannot evict pod as it would violate the pod's disruption budget.`"
+    },
+    {
+      "title": "Try a direct delete",
+      "why": "Deleting the Pod object has no PDB check.",
+      "commands": [
+        "kubectl -n kl-lab delete pod $POD --wait=false",
+        "kubectl -n kl-lab get pods -l app=web"
+      ],
+      "expect": "The Pod terminates and the ReplicaSet creates a replacement; availability dips below the budget."
+    },
+    {
+      "title": "Use drain on a node (eviction under the hood)",
+      "why": "Drain honors the PDB, so it waits and retries.",
+      "commands": [
+        "NODE=$(kubectl -n kl-lab get pod -l app=web -o jsonpath='{.items[0].spec.nodeName}')",
+        "timeout 30 kubectl drain $NODE --ignore-daemonsets --delete-emptydir-data --timeout=20s || true",
+        "kubectl uncordon $NODE"
+      ],
+      "expect": "Repeated `evicting pod ... Cannot evict pod as it would violate the pod's disruption budget` until the timeout; node uncordoned afterward."
+    },
+    {
+      "title": "Show drain bypassing eviction, and why it is dangerous",
+      "why": "`--disable-eviction` deletes Pods and ignores the PDB. Use only with a documented reason.",
+      "commands": [
+        "kubectl cordon $NODE",
+        "# kubectl drain $NODE --ignore-daemonsets --delete-emptydir-data --disable-eviction   # not executed here",
+        "kubectl uncordon $NODE"
+      ],
+      "expect": "Documented only; with this flag availability is no longer protected."
+    },
+    {
+      "title": "Look at how node-pressure eviction differs and clean up",
+      "why": "The kubelet evicts to save the node; Pods get status Failed and reason Evicted.",
+      "commands": [
+        "kubectl get pods -A --field-selector=status.phase=Failed -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,REASON:.status.reason | grep -i evicted || echo 'no Evicted pods'",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Evicted Pods (if any) show the node resource that ran out. Lab removed."
+    }
+  ],
+  "interviewAnswer": "Eviction goes through the Eviction API, which checks PodDisruptionBudgets and returns 429 if the budget would be violated; direct deletion removes the Pod regardless of any PDB. Drain, the cluster autoscaler and node upgrades use eviction, so correct PDBs pace them safely and wrong ones block them. Node-pressure eviction is done by the kubelet to protect the node and ignores PDBs, as do node crashes and OOM kills, which are involuntary. So I use PDBs only for voluntary maintenance and design for involuntary failures with replicas, topology spread and headroom.",
+  "commonMistakes": [
+    "Assuming a PDB prevents `kubectl delete pod` or scale-down.",
+    "Using `--disable-eviction` or `--force` in drain routinely and bypassing protections.",
+    "Expecting PDBs to protect against node failures or node-pressure evictions.",
+    "Strict PDBs that block all node upgrades.",
+    "Not having enough replicas and spread to survive involuntary disruption."
+  ],
+  "followUps": [
+    "Which tools use the Eviction API and which delete directly?",
+    "What does the kubelet evict first under memory pressure?",
+    "How does the descheduler relate to PDBs?",
+    "How do you set a PDB for a StatefulSet database safely?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

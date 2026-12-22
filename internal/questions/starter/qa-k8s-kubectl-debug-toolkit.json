@@ -1,0 +1,129 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-k8s-kubectl-debug-toolkit",
+  "version": "1.1.0",
+  "title": "Your toolkit for debugging a failing Pod: logs, describe, events, exec, debug, port-forward",
+  "type": "interview",
+  "difficulty": "beginner",
+  "description": "You are paged for a failing service. List the kubectl commands you run in order, what each tells you, and when you need `kubectl debug` instead of `exec`.",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview"
+  ],
+  "tags": [
+    "debugging",
+    "kubectl",
+    "kubernetes"
+  ],
+  "estimatedMinutes": 12,
+  "points": 50,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Orders commands from broad to narrow.",
+      "Knows --previous and -c.",
+      "Uses ephemeral containers for distroless images."
+    ],
+    "inefficientApproaches": [
+      "Restarting the Pod as the first action.",
+      "Only looking at logs."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Orders commands from broad to narrow.\nKnows --previous and -c.\nUses ephemeral containers for distroless images.",
+    "optimizedWhy": "get (status) -> describe (events, last state, probes) -> logs (--previous, -c container) -> events sorted by time -> exec for live inspection -> port-forward to test the app directly -> debug with an ephemeral container when the image has no shell. Also check the owner chain (get rs/deploy) and the Service endpoints.",
+    "unoptimized": "Restarting the Pod as the first action.\nOnly looking at logs.",
+    "unoptimizedWhy": "Restarting destroys evidence; many failures (scheduling, config, probes) never produce logs, only events."
+  },
+  "solutions": [
+    "get (status) -> describe (events, last state, probes) -> logs (--previous, -c container) -> events sorted by time -> exec for live inspection -> port-forward to test the app directly -> debug with an ephemeral container when the image has no shell. Also check the owner chain (get rs/deploy) and the Service endpoints."
+  ],
+  "interviewAnswer": "get (status) -> describe (events, last state, probes) -> logs (--previous, -c container) -> events sorted by time -> exec for live inspection -> port-forward to test the app directly -> debug with an ephemeral container when the image has no shell. Also check the owner chain (get rs/deploy) and the Service endpoints.",
+  "deepDive": [
+    "kubectl get pods -o wide: status, restarts, node, IP. kubectl describe pod: last state, exit code, reason, probe failures and the Events section (the scheduler and kubelet speak here). kubectl logs POD -c CONTAINER --previous for the crashed instance; --since=10m, -f to follow, -l app=x --all-containers for many Pods.",
+    "kubectl get events --sort-by=.metadata.creationTimestamp -A shows recent cluster activity; events expire after about an hour.",
+    "kubectl exec -it POD -- sh requires a shell in the image. For distroless/minimal images use kubectl debug -it POD --image=busybox --target=CONTAINER which attaches an ephemeral container sharing the process namespace. kubectl debug node/NAME creates a Pod on the node with the host filesystem mounted at /host.",
+    "kubectl port-forward svc/web 8080:80 tests the application path without the Service/Ingress. kubectl run -it --rm tmp --image=busybox -- sh creates a throwaway client Pod to test DNS/connectivity from inside the cluster."
+  ],
+  "followUps": [
+    "What is the difference between exec and debug?",
+    "How do you debug a node?",
+    "Why are events not a log store?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Create a broken Pod to practice on",
+      "why": "Exits with an error message.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl run broken --image=busybox:1.36 -n kl-lab -- sh -c 'echo starting; echo boom >&2; exit 2'",
+        "sleep 10"
+      ],
+      "expect": "Pod enters CrashLoopBackOff"
+    },
+    {
+      "title": "Describe and read last state",
+      "why": "Exit code and reason.",
+      "commands": [
+        "kubectl describe pod broken -n kl-lab | grep -A6 'Last State'"
+      ],
+      "expect": "Exit Code: 2"
+    },
+    {
+      "title": "Previous logs",
+      "why": "See the crash output.",
+      "commands": [
+        "kubectl logs broken -n kl-lab --previous"
+      ],
+      "expect": "starting / boom"
+    },
+    {
+      "title": "Ephemeral debug container",
+      "why": "Attach tooling to a running Pod without changing it.",
+      "commands": [
+        "kubectl run web --image=nginx:1.27-alpine -n kl-lab",
+        "kubectl wait --for=condition=Ready pod/web -n kl-lab --timeout=60s",
+        "kubectl debug -n kl-lab web -it --image=busybox:1.36 --target=web -- sh -c 'ps; exit'"
+      ],
+      "expect": "Process list includes nginx"
+    }
+  ],
+  "setupCommands": [
+    "kubectl create namespace kl-lab",
+    "kubectl run broken --image=busybox:1.36 -n kl-lab -- sh -c 'echo starting; echo boom >&2; exit 2'",
+    "sleep 10",
+    "kubectl describe pod broken -n kl-lab | grep -A6 'Last State'",
+    "kubectl logs broken -n kl-lab --previous",
+    "kubectl run web --image=nginx:1.27-alpine -n kl-lab",
+    "kubectl wait --for=condition=Ready pod/web -n kl-lab --timeout=60s",
+    "kubectl debug -n kl-lab web -it --image=busybox:1.36 --target=web -- sh -c 'ps; exit'"
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab   # skip if you already created it",
+    "Create a broken Pod to practice on: `kubectl create namespace kl-lab`",
+    "Describe and read last state: `kubectl describe pod broken -n kl-lab | grep -A6 'Last State'`",
+    "Previous logs: `kubectl logs broken -n kl-lab --previous`",
+    "Ephemeral debug container: `kubectl run web --image=nginx:1.27-alpine -n kl-lab`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Observability and Maintenance"
+  }
+}

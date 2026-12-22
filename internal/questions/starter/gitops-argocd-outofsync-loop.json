@@ -1,0 +1,143 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "gitops-argocd-outofsync-loop",
+  "version": "1.0.0",
+  "title": "Argo CD app permanently OutOfSync",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "An Argo CD Application flips to OutOfSync seconds after each sync. Diff shows replicas changing.",
+  "collections": [
+    "devops-gitops",
+    "interview"
+  ],
+  "tags": [
+    "argocd",
+    "gitops",
+    "kubernetes"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "Sync status oscillates.",
+    "Diff: spec.replicas 3 vs 7."
+  ],
+  "reproductionSteps": [
+    "# Deployment in git has replicas: 3 and an HPA scales it",
+    "argocd app diff APP"
+  ],
+  "setupCommands": [
+    "argocd app diff APP",
+    "kubectl get hpa"
+  ],
+  "hints": [
+    "Read the diff.",
+    "Who else writes it?",
+    "One owner per field."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Remove spec.replicas from the Deployment manifest when an HPA owns it, or add ignoreDifferences for /spec/replicas. Use server-side diff/apply where needed."
+    ],
+    "inefficientApproaches": [
+      "Disable self-heal.",
+      "Delete the HPA."
+    ],
+    "rootCause": "Two controllers (Argo CD and HPA) fight over spec.replicas."
+  },
+  "solutionAnalysis": {
+    "optimized": "Remove spec.replicas from the Deployment manifest when an HPA owns it, or add ignoreDifferences for /spec/replicas. Use server-side diff/apply where needed.",
+    "optimizedWhy": "Single ownership of each field ends the flip-flop while keeping GitOps enforcement.",
+    "unoptimized": "Disable self-heal.\nDelete the HPA.",
+    "unoptimizedWhy": "Disabling self-heal hides drift and loses GitOps guarantees."
+  },
+  "solutions": [
+    "Root cause: Two controllers (Argo CD and HPA) fight over spec.replicas.",
+    "Correct approach: Remove spec.replicas from the Deployment manifest when an HPA owns it, or add ignoreDifferences for /spec/replicas. Use server-side diff/apply where needed."
+  ],
+  "fixCommands": [
+    "# Application spec: ignoreDifferences: [{group: apps, kind: Deployment, jsonPointers: [/spec/replicas]}]"
+  ],
+  "verifyCommands": [
+    "argocd app get APP   # Synced"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Argo CD compares the live object with the manifest rendered from Git. If another controller keeps changing a field Git also defines, the app flips OutOfSync after each sync. A classic case: an HPA changes `spec.replicas` while the Deployment manifest in Git sets `replicas: 3`; each sync resets it and the HPA changes it again.",
+    "Fix by making one owner: remove `replicas` from the manifest when an HPA manages it, or tell Argo to ignore the field with `ignoreDifferences` (and `RespectIgnoreDifferences=true` sync option) for that jsonPointer. The same pattern applies to mutating webhooks (injected sidecars), defaulted fields, and operators that rewrite status/annotations.",
+    "Diagnose with `argocd app diff`, `kubectl get hpa`, and `kubectl get -o yaml` managedFields to see who writes the field. Avoid disabling auto-sync/self-heal as a fix."
+  ],
+  "walkthrough": [
+    {
+      "title": "See the diff and who owns the field",
+      "why": "The diff names the field and values.",
+      "commands": [
+        "argocd app diff web",
+        "kubectl get hpa web -o wide",
+        "kubectl get deploy web -o jsonpath='{.metadata.managedFields[*].manager}{\"\\n\"}'"
+      ],
+      "expect": "Diff on `spec.replicas`; an HPA exists; two managers write the Deployment."
+    },
+    {
+      "title": "Confirm the flip-flop",
+      "why": "Watch replicas change.",
+      "commands": [
+        "kubectl get deploy web -w --request-timeout=60s",
+        "argocd app get web | grep -E 'Sync Status|Health'"
+      ],
+      "expect": "Replicas change between Git's value and the HPA's; app OutOfSync."
+    },
+    {
+      "title": "Fix option 1: remove replicas from the manifest",
+      "why": "The HPA owns it.",
+      "commands": [
+        "# in Git: delete spec.replicas from deployment.yaml (keep the HPA)",
+        "git commit -am 'let HPA own replicas' && git push",
+        "argocd app sync web"
+      ],
+      "expect": "Sync stays Synced."
+    },
+    {
+      "title": "Fix option 2: ignoreDifferences",
+      "why": "When you cannot change the manifest.",
+      "commands": [
+        "kubectl -n argocd patch app web --type=merge -p '{\"spec\":{\"ignoreDifferences\":[{\"group\":\"apps\",\"kind\":\"Deployment\",\"jsonPointers\":[\"/spec/replicas\"]}],\"syncPolicy\":{\"syncOptions\":[\"RespectIgnoreDifferences=true\"]}}}'",
+        "argocd app get web | grep 'Sync Status'"
+      ],
+      "expect": "Synced, with the field ignored."
+    },
+    {
+      "title": "Verify stability",
+      "why": "No further flips.",
+      "commands": [
+        "sleep 120; argocd app get web | grep -E 'Sync Status|Health'",
+        "kubectl get hpa web"
+      ],
+      "expect": "Synced/Healthy and the HPA scales freely."
+    }
+  ],
+  "interviewAnswer": "Something else is mutating a field that Git also defines, here an HPA changing replicas. I use argocd app diff and managedFields to identify the competing writer, then give the field a single owner: remove replicas from the manifest when an HPA manages it, or configure ignoreDifferences with RespectIgnoreDifferences for fields owned by controllers or webhooks, rather than turning off auto-sync or self-heal, and verify the app stays Synced.",
+  "commonMistakes": [
+    "Disabling self-heal.",
+    "Hard-coding replicas with an HPA.",
+    "Ignoring whole resources."
+  ],
+  "followUps": [
+    "Server-side apply in Argo?",
+    "Webhook-injected fields?",
+    "Resource tracking methods?"
+  ]
+}

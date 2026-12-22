@@ -1,0 +1,166 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "k8s-resourcequota-blocks-pods",
+  "version": "1.0.0",
+  "title": "Deployment creates no Pods: ResourceQuota requires limits",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "kubectl get deploy shows 0/2 ready, and there are no Pods at all. No Pod events exist. Where do you look?",
+  "collections": [
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "admission",
+    "kubernetes",
+    "resourcequota"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"ResourceQuota\",\"metadata\":{\"name\":\"compute\"},\"spec\":{\"hard\":{\"limits.cpu\":\"2\",\"limits.memory\":\"1Gi\",\"requests.cpu\":\"1\",\"requests.memory\":\"512Mi\"}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"api\"},\"spec\":{\"replicas\":2,\"selector\":{\"matchLabels\":{\"app\":\"api\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"api\"}},\"spec\":{\"containers\":[{\"name\":\"api\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"containerPort\":80}]}],\"terminationGracePeriodSeconds\":1}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "Deployment READY 0/2, no Pods.",
+    "ReplicaSet events: forbidden: failed quota: must specify limits.cpu"
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab && kubectl config set-context --current --namespace kl-lab",
+    "kubectl apply -f scenario.yaml",
+    "kubectl get pods"
+  ],
+  "setupCommands": [
+    "kubectl describe rs -l app=api",
+    "kubectl describe resourcequota"
+  ],
+  "hints": [
+    "Deployment -> ReplicaSet -> events.",
+    "Quota needs explicit requests/limits.",
+    "LimitRange defaults."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "No Pods means admission rejected them: check ReplicaSet events. Add requests/limits (or a LimitRange with defaults)."
+    ],
+    "inefficientApproaches": [
+      "Delete the ResourceQuota.",
+      "Look only at Pod events."
+    ],
+    "rootCause": "A ResourceQuota on cpu/memory forces every Pod to declare them; the template has none."
+  },
+  "solutionAnalysis": {
+    "optimized": "No Pods means admission rejected them: check ReplicaSet events. Add requests/limits (or a LimitRange with defaults).",
+    "optimizedWhy": "Declaring required fields (or defaults) satisfies admission without weakening quotas.",
+    "unoptimized": "Delete the ResourceQuota.\nLook only at Pod events.",
+    "unoptimizedWhy": "Removing the quota defeats governance."
+  },
+  "solutions": [
+    "Root cause: A ResourceQuota on cpu/memory forces every Pod to declare them; the template has none.",
+    "Correct approach: No Pods means admission rejected them: check ReplicaSet events. Add requests/limits (or a LimitRange with defaults)."
+  ],
+  "fixCommands": [
+    "kubectl set resources deployment/api --requests=cpu=50m,memory=32Mi --limits=cpu=200m,memory=64Mi"
+  ],
+  "verifyCommands": [
+    "kubectl get pods -l app=api"
+  ],
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling",
+    "ckad": "Application Environment, Configuration and Security"
+  },
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "When a ResourceQuota covers compute (requests/limits), Pods without those fields are rejected at admission: `must specify limits.cpu,limits.memory...`. The Deployment is accepted, the ReplicaSet fails creating Pods, so there are no Pods and no Pod events; the error is in `describe rs` and namespace events.",
+    "Fix: set requests/limits in the template, or add a LimitRange with defaults so every Pod gets them. Exceeded totals are a separate (capacity) problem.",
+    "This is a good example of where to look: Deployment -> ReplicaSet -> events."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Quota demands requests and limits; the Deployment sets none.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: ResourceQuota\nmetadata: {name: compute}\nspec:\n  hard: {requests.cpu: '2', limits.cpu: '4', requests.memory: 2Gi, limits.memory: 4Gi}\nEOF",
+        "kubectl -n kl-lab create deployment api --image=nginx:1.27-alpine --replicas=2"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 8",
+        "kubectl -n kl-lab get deploy api",
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "0/2 ready and no Pods."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab describe rs -l app=api | grep -A2 -i FailedCreate | head -4",
+        "kubectl -n kl-lab describe resourcequota compute"
+      ],
+      "expect": "`must specify limits.cpu, limits.memory, requests.cpu, requests.memory`."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab set resources deployment/api --requests=cpu=50m,memory=64Mi --limits=cpu=200m,memory=128Mi",
+        "kubectl -n kl-lab rollout status deployment/api --timeout=90s"
+      ],
+      "expect": "Pods carry the required fields. A LimitRange default would solve this namespace-wide."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get pods",
+        "kubectl -n kl-lab describe resourcequota compute | sed -n '/Resource/,$p'"
+      ],
+      "expect": "2/2 Running; Used within Hard."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "No Pods and no Pod events point to failure at the ReplicaSet level. I run describe rs and read the FailedCreate event, which says the quota requires requests and limits; I set them in the template or add LimitRange defaults, then verify the Pods and quota usage.",
+  "commonMistakes": [
+    "Looking for Pod events.",
+    "Deleting the quota.",
+    "Setting only requests."
+  ],
+  "followUps": [
+    "LimitRange?",
+    "Scoped quotas?",
+    "Object count quotas?"
+  ]
+}

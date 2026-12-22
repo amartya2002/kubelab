@@ -1,0 +1,161 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "docker-pid1-signal-handling",
+  "version": "1.0.0",
+  "title": "Container takes 30s to stop and loses in-flight work",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "docker stop (or a Kubernetes rollout) always waits the full grace period, then SIGKILLs the app. Why?",
+  "collections": [
+    "ckad",
+    "devops-docker",
+    "interview"
+  ],
+  "tags": [
+    "docker",
+    "graceful-shutdown",
+    "kubernetes",
+    "signals"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "Stop takes exactly 10s (docker) or 30s (k8s).",
+    "Exit code 137."
+  ],
+  "reproductionSteps": [
+    "printf 'FROM python:3.12-slim\\nCMD python -c \"import time\\nwhile True: time.sleep(1)\"\\n' > Dockerfile && docker build -t sig .",
+    "docker run -d --name sig sig && time docker stop sig"
+  ],
+  "setupCommands": [
+    "docker exec sig ps -ef   # PID 1 is /bin/sh -c",
+    "docker inspect sig --format '{{.State.ExitCode}}'"
+  ],
+  "hints": [
+    "Check PID 1.",
+    "Exec form.",
+    "Exit code 137 means killed."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Use exec-form CMD/ENTRYPOINT so the app is PID 1, or add an init (tini / docker run --init) and handle SIGTERM in the app."
+    ],
+    "inefficientApproaches": [
+      "Lower the grace period to 1s.",
+      "Use SIGKILL directly."
+    ],
+    "rootCause": "Shell-form CMD runs /bin/sh -c as PID 1; sh does not forward SIGTERM to the child, and PID 1 ignores signals without handlers."
+  },
+  "solutionAnalysis": {
+    "optimized": "Use exec-form CMD/ENTRYPOINT so the app is PID 1, or add an init (tini / docker run --init) and handle SIGTERM in the app.",
+    "optimizedWhy": "The app receives SIGTERM directly and can shut down gracefully.",
+    "unoptimized": "Lower the grace period to 1s.\nUse SIGKILL directly.",
+    "unoptimizedWhy": "Lost signals mean forced kills and dropped work."
+  },
+  "solutions": [
+    "Root cause: Shell-form CMD runs /bin/sh -c as PID 1; sh does not forward SIGTERM to the child, and PID 1 ignores signals without handlers.",
+    "Correct approach: Use exec-form CMD/ENTRYPOINT so the app is PID 1, or add an init (tini / docker run --init) and handle SIGTERM in the app."
+  ],
+  "fixCommands": [
+    "# Dockerfile: CMD [\"python\", \"app.py\"]   (exec form) or ENTRYPOINT [\"tini\", \"--\"]",
+    "docker run -d --init --name sig2 sig"
+  ],
+  "verifyCommands": [
+    "time docker stop sig2   # < 1s"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "`docker stop` (and Kubernetes termination) sends SIGTERM to PID 1 in the container and SIGKILLs after the grace period (10s Docker default, 30s Kubernetes). If PID 1 is `/bin/sh -c 'app'` (shell form CMD), the shell does not forward signals and does not exit, so the app never sees SIGTERM and waits for SIGKILL, dropping in-flight work.",
+    "Fixes: use exec form (`CMD [\"app\"]`), or `exec app` at the end of a shell script entrypoint, so the app is PID 1; handle SIGTERM in the app (drain connections, flush); use a tiny init (`docker run --init`, tini, dumb-init) when the app spawns children or does not reap zombies. PID 1 has special signal semantics (no default handlers), so the app must install handlers.",
+    "In Kubernetes tune `terminationGracePeriodSeconds`, add a preStop delay and verify exit code (0 or 143 vs 137)."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create an app that handles SIGTERM, run it in shell form",
+      "why": "The shell swallows the signal.",
+      "commands": [
+        "mkdir -p /tmp/sig && cd /tmp/sig && printf '#!/bin/sh\\ntrap \"echo got SIGTERM; exit 0\" TERM\\necho started\\nwhile true; do sleep 1; done\\n' > app.sh && chmod +x app.sh",
+        "cd /tmp/sig && printf 'FROM alpine:3.20\\nCOPY app.sh /app.sh\\nCMD /app.sh\\n' > Dockerfile.shell && docker build -f Dockerfile.shell -t sig-shell .",
+        "docker run -d --name sig sig-shell",
+        "docker exec sig ps -ef"
+      ],
+      "expect": "PID 1 is `/bin/sh -c /app.sh`."
+    },
+    {
+      "title": "Stop it and measure",
+      "why": "Takes the full timeout, then SIGKILL.",
+      "commands": [
+        "time docker stop sig",
+        "docker inspect sig --format '{{.State.ExitCode}}'",
+        "docker logs sig | tail -2"
+      ],
+      "expect": "About 10 seconds, exit code 137, no `got SIGTERM`."
+    },
+    {
+      "title": "Use exec form",
+      "why": "The script becomes PID 1.",
+      "commands": [
+        "cd /tmp/sig && printf 'FROM alpine:3.20\\nCOPY app.sh /app.sh\\nCMD [\"/app.sh\"]\\n' > Dockerfile && docker build -t sig-exec .",
+        "docker rm sig; docker run -d --name sig sig-exec",
+        "docker exec sig ps -ef",
+        "time docker stop sig",
+        "docker inspect sig --format '{{.State.ExitCode}}'",
+        "docker logs sig | tail -2"
+      ],
+      "expect": "Stops in about 1 second, exit 0, `got SIGTERM`."
+    },
+    {
+      "title": "Use an init process for apps that spawn children",
+      "why": "Reaps zombies and forwards signals.",
+      "commands": [
+        "docker rm sig; docker run -d --init --name sig sig-shell",
+        "docker exec sig ps -ef",
+        "time docker stop sig"
+      ],
+      "expect": "tini as PID 1 forwards the signal to the process tree."
+    },
+    {
+      "title": "Kubernetes equivalent",
+      "why": "Grace period and preStop.",
+      "commands": [
+        "# spec.terminationGracePeriodSeconds: 30",
+        "# lifecycle.preStop.exec.command: [sh, -c, 'sleep 5']  # let endpoints drain",
+        "# verify: kubectl get pod -o jsonpath='{.status.containerStatuses[0].lastState.terminated.exitCode}'"
+      ],
+      "expect": "Exit 0/143 means graceful; 137 means SIGKILL after timeout."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove containers and images.",
+      "commands": [
+        "docker rm -f sig; docker rmi sig-shell sig-exec; rm -rf /tmp/sig"
+      ],
+      "expect": "Clean."
+    }
+  ],
+  "interviewAnswer": "The shell-form CMD makes /bin/sh PID 1, which does not forward SIGTERM, so the app is SIGKILLed after the grace period. I use exec form or exec in the entrypoint so the app is PID 1 and handles SIGTERM to drain and exit, or run a tiny init like tini with --init when children exist, and in Kubernetes set an appropriate terminationGracePeriodSeconds and preStop delay, verifying exit codes 0/143 rather than 137.",
+  "commonMistakes": [
+    "Shell-form CMD.",
+    "No signal handler.",
+    "Grace period shorter than drain time."
+  ],
+  "followUps": [
+    "tini?",
+    "Zombie reaping?",
+    "preStop hooks?"
+  ]
+}

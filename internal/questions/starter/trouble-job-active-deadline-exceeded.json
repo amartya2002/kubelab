@@ -1,0 +1,167 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-job-active-deadline-exceeded",
+  "version": "1.0.0",
+  "title": "Job fails because its active deadline is too short",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "The Job terminates its task after one second even though the task needs longer. Compare activeDeadlineSeconds to the expected task duration.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "job"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the stated failure from the supplied manifests or reproduction steps.",
+    "Use Kubernetes status and Events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and kubectl access.",
+    "NetworkPolicy cases need an enforcing CNI; Ingress cases need a compatible controller."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"batch/v1\",\"kind\":\"Job\",\"metadata\":{\"name\":\"batch-task\"},\"spec\":{\"activeDeadlineSeconds\":1,\"backoffLimit\":0,\"template\":{\"spec\":{\"restartPolicy\":\"Never\",\"containers\":[{\"name\":\"task\",\"image\":\"busybox:1.36\",\"command\":[\"sh\",\"-c\",\"sleep 30; echo done\"]}]}}}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl describe job batch-task -n kl-question-lab",
+    "kubectl get pods -n kl-question-lab -l job-name=batch-task",
+    "kubectl logs -n kl-question-lab -l job-name=batch-task"
+  ],
+  "expectedSymptoms": [
+    "Job reports DeadlineExceeded before the task completes."
+  ],
+  "reproductionSteps": [
+    "Create a disposable namespace: kubectl create namespace kl-question-lab",
+    "Download this question YAML and apply it: kubectl apply --namespace kl-question-lab --filename trouble-job-active-deadline-exceeded.yaml",
+    "Run the investigation commands shown below to confirm the failure.",
+    "Apply the repair and verify healthy state. Clean up with: kubectl delete namespace kl-question-lab"
+  ],
+  "hints": [
+    "Read the Job condition reason.",
+    "Deadline ignores backoffLimit.",
+    "Include startup time."
+  ],
+  "solutions": [
+    "Create a corrected Job with a deadline based on measured task duration; Job Pod templates are immutable, so create a new Job after collecting evidence.",
+    "Root cause: The Job terminates its task after one second even though the task needs longer. Compare activeDeadlineSeconds to the expected task duration."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Create a corrected Job with a deadline based on measured task duration; Job Pod templates are immutable, so create a new Job after collecting evidence.",
+    "optimizedWhy": "A measured deadline protects against hangs without killing normal runs.",
+    "unoptimized": "Increase backoffLimit while activeDeadlineSeconds still terminates every attempt.",
+    "unoptimizedWhy": "Retry limits do not affect a deadline failure."
+  },
+  "healthyStateChecks": [
+    "The relevant workload condition or request path recovers.",
+    "The scenario-specific unhealthy status is cleared."
+  ],
+  "brokenStateVerification": [
+    "Job reports DeadlineExceeded before the task completes."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl describe job batch-task -n kl-question-lab",
+      "kubectl get pods -n kl-question-lab -l job-name=batch-task",
+      "kubectl logs -n kl-question-lab -l job-name=batch-task"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the disposable namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Deployment"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "`activeDeadlineSeconds` on a Job caps total runtime from start; when exceeded the controller terminates running Pods and marks the Job Failed with reason `DeadlineExceeded` (not a retry situation, and it ignores `backoffLimit`). A too-short value kills healthy work.",
+    "Compare the deadline with the task's real duration, including image pull and scheduling time. Job template fields are immutable for running Jobs, so create a new Job.",
+    "Pod-level `activeDeadlineSeconds` is a different setting from the Job-level one; check both."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "A 10-second task with a 1-second deadline.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: batch/v1\nkind: Job\nmetadata: {name: batch-task}\nspec:\n  activeDeadlineSeconds: 1\n  backoffLimit: 3\n  template:\n    spec:\n      restartPolicy: Never\n      terminationGracePeriodSeconds: 1\n      containers: [{name: c, image: 'busybox:1.36', command: [sh, -c, 'echo working; sleep 10; echo done']}]\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 10",
+        "kubectl -n kl-lab get job batch-task",
+        "kubectl -n kl-lab get pods -l job-name=batch-task"
+      ],
+      "expect": "Job Failed; Pod terminated."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get job batch-task -o jsonpath='{range .status.conditions[*]}{.type} {.reason}: {.message}{\"\\n\"}{end}'",
+        "kubectl -n kl-lab get job batch-task -o jsonpath='{.spec.activeDeadlineSeconds}{\"\\n\"}'"
+      ],
+      "expect": "`Failed DeadlineExceeded: Job was active longer than specified deadline`."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab delete job batch-task",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: batch/v1\nkind: Job\nmetadata: {name: batch-task}\nspec:\n  activeDeadlineSeconds: 120\n  backoffLimit: 1\n  template:\n    spec:\n      restartPolicy: Never\n      terminationGracePeriodSeconds: 1\n      containers: [{name: c, image: 'busybox:1.36', command: [sh, -c, 'echo working; sleep 10; echo done']}]\nEOF"
+      ],
+      "expect": "New Job with a realistic budget."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab wait --for=condition=complete job/batch-task --timeout=90s",
+        "kubectl -n kl-lab logs job/batch-task"
+      ],
+      "expect": "Complete; logs `working` then `done`."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "The Job failed with DeadlineExceeded because activeDeadlineSeconds is shorter than the work. I compare it with the task duration plus pull and scheduling time, recreate the Job with a realistic deadline (the template is immutable), and verify completion; the deadline should be a safety net, not a guess.",
+  "commonMistakes": [
+    "Raising backoffLimit instead.",
+    "Editing the running Job.",
+    "No deadline at all for hang-prone tasks."
+  ],
+  "followUps": [
+    "Pod vs Job activeDeadlineSeconds?",
+    "How to measure typical runtimes?",
+    "How does ttlSecondsAfterFinished help?"
+  ]
+}

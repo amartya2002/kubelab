@@ -1,0 +1,156 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-scale-and-expose-nodeport",
+  "version": "1.1.0",
+  "title": "Task: scale to 3 replicas and expose on NodePort 30080",
+  "type": "task",
+  "difficulty": "beginner",
+  "description": "Imperative-speed CKA/CKAD task: a Deployment exists with 1 replica. Scale it to 3 and expose it on a fixed NodePort, with the fewest commands.",
+  "collections": [
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "nodeport",
+    "scale",
+    "task"
+  ],
+  "estimatedMinutes": 20,
+  "points": 50,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\",\"labels\":{\"app\":\"web\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"containerPort\":80}]}],\"terminationGracePeriodSeconds\":1}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "Deployment has 1 replica and no Service."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~5s, then confirm the broken state: `kubectl get deploy web`"
+  ],
+  "setupCommands": [
+    "kubectl scale deployment web --replicas=3",
+    "kubectl expose deployment web --port=80 --type=NodePort --name=web",
+    "kubectl patch service web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/ports/0/nodePort\",\"value\":30080}]'",
+    "kubectl get deploy web",
+    "kubectl get svc web"
+  ],
+  "walkthrough": [
+    {
+      "title": "Scale",
+      "why": "Imperative scaling is one command.",
+      "commands": [
+        "kubectl scale deployment web --replicas=3"
+      ],
+      "expect": "deployment.apps/web scaled"
+    },
+    {
+      "title": "Generate the Service YAML",
+      "why": "kubectl expose creates a Service; patch the NodePort afterwards because expose cannot set it.",
+      "commands": [
+        "kubectl expose deployment web --port=80 --type=NodePort --name=web"
+      ],
+      "expect": "service/web exposed"
+    },
+    {
+      "title": "Pin the NodePort",
+      "why": "Default range 30000-32767.",
+      "commands": [
+        "kubectl patch service web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/ports/0/nodePort\",\"value\":30080}]'"
+      ],
+      "expect": "service/web patched"
+    },
+    {
+      "title": "Verify",
+      "why": "Three ready replicas and the NodePort.",
+      "commands": [
+        "kubectl get deploy web",
+        "kubectl get svc web"
+      ],
+      "expect": "3/3 and 80:30080/TCP"
+    }
+  ],
+  "hints": [
+    "--dry-run=client -o yaml helps when you must edit."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "kubectl scale, kubectl expose, then patch nodePort (or kubectl create service nodeport web --node-port=30080 --tcp=80:80 and fix the selector)."
+    ],
+    "inefficientApproaches": [
+      "Write full YAML from scratch for both objects."
+    ],
+    "rootCause": "Task, not a bug: replicas=1 and no Service by default."
+  },
+  "solutionAnalysis": {
+    "optimized": "kubectl scale, kubectl expose, then patch nodePort (or kubectl create service nodeport web --node-port=30080 --tcp=80:80 and fix the selector).",
+    "optimizedWhy": "Fewest keystrokes, which matters on the timed exam.",
+    "unoptimized": "Write full YAML from scratch for both objects.",
+    "unoptimizedWhy": "Slow and error-prone on a timed exam."
+  },
+  "solutions": [
+    "Root cause: Task, not a bug: replicas=1 and no Service by default.",
+    "Correct approach: kubectl scale, kubectl expose, then patch nodePort (or kubectl create service nodeport web --node-port=30080 --tcp=80:80 and fix the selector)."
+  ],
+  "fixCommands": [
+    "kubectl scale deployment web --replicas=3",
+    "kubectl expose deployment web --port=80 --type=NodePort --name=web",
+    "kubectl patch service web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/ports/0/nodePort\",\"value\":30080}]'"
+  ],
+  "verifyCommands": [
+    "kubectl get deploy web",
+    "kubectl get svc web   # 80:30080/TCP"
+  ],
+  "interviewAnswer": "Use kubectl scale for replicas and kubectl expose for the Service; expose cannot set nodePort, so I patch it or generate YAML with --dry-run=client -o yaml.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl get svc web   # expect: 30080"
+  ],
+  "brokenStateVerification": [
+    "kubectl get deploy web   # expect: 1/1"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get svc web"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 5,
+    "broken": {
+      "command": "kubectl get deploy web",
+      "contains": "1/1"
+    },
+    "fixed": {
+      "command": "kubectl get svc web",
+      "contains": "30080"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "cka": "Services & Networking",
+    "ckad": "Services and Networking"
+  }
+}

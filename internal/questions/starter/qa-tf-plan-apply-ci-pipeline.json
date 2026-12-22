@@ -1,0 +1,94 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-tf-plan-apply-ci-pipeline",
+  "version": "1.1.0",
+  "title": "Design a safe Terraform CI/CD pipeline",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "Design the pipeline that takes a Terraform pull request to production. What gates, credentials and safeguards do you add?",
+  "collections": [
+    "devops-cicd",
+    "devops-terraform",
+    "interview"
+  ],
+  "tags": [
+    "cicd",
+    "gitops",
+    "security",
+    "terraform"
+  ],
+  "estimatedMinutes": 15,
+  "points": 150,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Includes static checks, plan review, saved plan apply, approvals.",
+      "Mentions OIDC short-lived credentials and role separation.",
+      "Mentions drift detection and policy as code."
+    ],
+    "inefficientApproaches": [
+      "Running terraform apply -auto-approve on every merge with admin keys."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Includes static checks, plan review, saved plan apply, approvals.\nMentions OIDC short-lived credentials and role separation.\nMentions drift detection and policy as code.",
+    "optimizedWhy": "On pull request: fmt -check, validate, tflint, security scan (checkov/tfsec/trivy config), terraform plan with a saved plan file posted as a PR comment (and cost estimate with infracost). Require code review and, for prod, a protected environment approval. On merge: apply the exact saved plan (terraform apply planfile) so what was reviewed is what runs, with a state lock, and run post-apply smoke tests. Use short-lived OIDC credentials with least-privilege roles per environment, separate plan (read-only) and apply roles, state bucket encryption/versioning, and drift detection on a schedule.",
+    "unoptimized": "Running terraform apply -auto-approve on every merge with admin keys.",
+    "unoptimizedWhy": "A bad merge or compromised pipeline can destroy production with no review."
+  },
+  "solutions": [
+    "On pull request: fmt -check, validate, tflint, security scan (checkov/tfsec/trivy config), terraform plan with a saved plan file posted as a PR comment (and cost estimate with infracost). Require code review and, for prod, a protected environment approval. On merge: apply the exact saved plan (terraform apply planfile) so what was reviewed is what runs, with a state lock, and run post-apply smoke tests. Use short-lived OIDC credentials with least-privilege roles per environment, separate plan (read-only) and apply roles, state bucket encryption/versioning, and drift detection on a schedule."
+  ],
+  "interviewAnswer": "On pull request: fmt -check, validate, tflint, security scan (checkov/tfsec/trivy config), terraform plan with a saved plan file posted as a PR comment (and cost estimate with infracost). Require code review and, for prod, a protected environment approval. On merge: apply the exact saved plan (terraform apply planfile) so what was reviewed is what runs, with a state lock, and run post-apply smoke tests. Use short-lived OIDC credentials with least-privilege roles per environment, separate plan (read-only) and apply roles, state bucket encryption/versioning, and drift detection on a schedule.",
+  "deepDive": [
+    "Never run apply from laptops against prod. Serialize runs per state (concurrency groups). Use policy as code (OPA/Sentinel) to block public buckets, open security groups or missing tags.",
+    "Plan files can contain secrets: store them as encrypted artifacts with short retention. Destroy plans need extra approval. Use -lock-timeout in CI.",
+    "Tools: Atlantis, Spacelift, Terraform Cloud, GitHub Actions with environments + OIDC (aws-actions/configure-aws-credentials)."
+  ],
+  "followUps": [
+    "How do you handle a failed apply mid-way?",
+    "How would you detect and remediate drift?",
+    "How do you manage secrets for providers in CI?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Run the local checks a pipeline would run",
+      "why": "Format and validate on a tiny config.",
+      "commands": [
+        "mkdir -p /tmp/kl-tf4 && cd /tmp/kl-tf4",
+        "printf 'resource \"terraform_data\" \"x\" {\\ninput=\"a\"\\n}\\n' > main.tf",
+        "terraform fmt -check -diff -no-color; terraform init -no-color >/dev/null; terraform validate -no-color",
+        "terraform plan -out=tfplan -no-color | tail -3",
+        "terraform apply -no-color tfplan | tail -2"
+      ],
+      "expect": "fmt shows a diff, validate Success, apply uses the saved plan"
+    }
+  ],
+  "setupCommands": [
+    "mkdir -p /tmp/kl-tf4 && cd /tmp/kl-tf4",
+    "printf 'resource \"terraform_data\" \"x\" {\\ninput=\"a\"\\n}\\n' > main.tf",
+    "terraform fmt -check -diff -no-color; terraform init -no-color >/dev/null; terraform validate -no-color",
+    "terraform plan -out=tfplan -no-color | tail -3",
+    "terraform apply -no-color tfplan | tail -2"
+  ],
+  "reproductionSteps": [
+    "Run the local checks a pipeline would run: `mkdir -p /tmp/kl-tf4 && cd /tmp/kl-tf4`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "cd /tmp/kl-tf4 && terraform destroy -auto-approve -no-color",
+      "rm -rf /tmp/kl-tf4"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  }
+}

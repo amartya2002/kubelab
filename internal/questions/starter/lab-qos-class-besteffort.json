@@ -1,0 +1,154 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-qos-class-besteffort",
+  "version": "1.1.0",
+  "title": "Why was my Pod evicted first? QoS class BestEffort",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "Under node memory pressure the Pod without requests/limits is killed first. Inspect QoS classes and make a critical Pod Guaranteed.",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview"
+  ],
+  "tags": [
+    "eviction",
+    "kubernetes",
+    "qos",
+    "resources"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"critical\",\"labels\":{\"app\":\"critical\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"critical\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"critical\"}},\"spec\":{\"containers\":[{\"name\":\"critical\",\"image\":\"nginx:1.27-alpine\"}],\"terminationGracePeriodSeconds\":1}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"burst\",\"labels\":{\"app\":\"burst\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"burst\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"burst\"}},\"spec\":{\"containers\":[{\"name\":\"burst\",\"image\":\"nginx:1.27-alpine\",\"resources\":{\"requests\":{\"memory\":\"32Mi\"}}}],\"terminationGracePeriodSeconds\":1}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "status.qosClass is BestEffort.",
+    "Pod evicted before neighbours during node pressure."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~8s, then confirm the broken state: `kubectl get pods -l app=critical -o jsonpath='{.items[*].status.qosClass}'`"
+  ],
+  "setupCommands": [
+    "kubectl get pods -o custom-columns=NAME:.metadata.name,QOS:.status.qosClass",
+    "kubectl set resources deployment/critical --requests=cpu=100m,memory=64Mi --limits=cpu=100m,memory=64Mi",
+    "kubectl rollout status deployment/critical",
+    "kubectl get pods -l app=critical -o jsonpath='{.items[0].status.qosClass}'"
+  ],
+  "walkthrough": [
+    {
+      "title": "Read QoS classes",
+      "why": "Derived by Kubernetes from requests/limits.",
+      "commands": [
+        "kubectl get pods -o custom-columns=NAME:.metadata.name,QOS:.status.qosClass"
+      ],
+      "expect": "critical BestEffort, burst Burstable"
+    },
+    {
+      "title": "Rules",
+      "why": "Guaranteed: every container has requests == limits for CPU and memory. Burstable: at least one request/limit set, not Guaranteed. BestEffort: none.",
+      "commands": [],
+      "expect": ""
+    },
+    {
+      "title": "Make critical Guaranteed",
+      "why": "Set equal requests and limits for cpu and memory.",
+      "commands": [
+        "kubectl set resources deployment/critical --requests=cpu=100m,memory=64Mi --limits=cpu=100m,memory=64Mi"
+      ],
+      "expect": "deployment.apps/critical resource requirements updated"
+    },
+    {
+      "title": "Verify",
+      "why": "New Pod gets the new class.",
+      "commands": [
+        "kubectl rollout status deployment/critical",
+        "kubectl get pods -l app=critical -o jsonpath='{.items[0].status.qosClass}'"
+      ],
+      "expect": "Guaranteed"
+    }
+  ],
+  "hints": [
+    "QoS is computed, not set directly."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Give critical workloads equal requests and limits (Guaranteed); set requests on everything."
+    ],
+    "inefficientApproaches": [
+      "Leave all Pods without resources."
+    ],
+    "rootCause": "No requests or limits means BestEffort, the lowest priority when the kubelet must reclaim memory."
+  },
+  "solutionAnalysis": {
+    "optimized": "Give critical workloads equal requests and limits (Guaranteed); set requests on everything.",
+    "optimizedWhy": "Eviction order is BestEffort, then Burstable by usage over request, Guaranteed last.",
+    "unoptimized": "Leave all Pods without resources.",
+    "unoptimizedWhy": "Scheduling is blind and eviction hits important Pods unpredictably."
+  },
+  "solutions": [
+    "Root cause: No requests or limits means BestEffort, the lowest priority when the kubelet must reclaim memory.",
+    "Correct approach: Give critical workloads equal requests and limits (Guaranteed); set requests on everything."
+  ],
+  "fixCommands": [
+    "kubectl set resources deployment/critical --requests=cpu=100m,memory=64Mi --limits=cpu=100m,memory=64Mi"
+  ],
+  "verifyCommands": [
+    "kubectl get pods -l app=critical -o jsonpath='{.items[0].status.qosClass}'   # Guaranteed"
+  ],
+  "interviewAnswer": "QoS class (Guaranteed, Burstable, BestEffort) is derived from requests and limits and decides eviction order under node pressure. BestEffort goes first, Guaranteed last.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl get pods -l app=critical -o jsonpath='{.items[*].status.qosClass}'   # expect: Guaranteed"
+  ],
+  "brokenStateVerification": [
+    "kubectl get pods -l app=critical -o jsonpath='{.items[*].status.qosClass}'   # expect: BestEffort"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get pods -l app=critical -o jsonpath='{.items[*].status.qosClass}'"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 8,
+    "broken": {
+      "command": "kubectl get pods -l app=critical -o jsonpath='{.items[*].status.qosClass}'",
+      "contains": "BestEffort"
+    },
+    "fixed": {
+      "command": "kubectl get pods -l app=critical -o jsonpath='{.items[*].status.qosClass}'",
+      "contains": "Guaranteed"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling"
+  }
+}

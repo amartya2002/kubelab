@@ -1,0 +1,93 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-docker-container-vs-vm-namespaces-cgroups",
+  "version": "1.1.0",
+  "title": "What is a container really? Namespaces, cgroups and union filesystems",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Explain how a container is implemented on Linux without saying 'lightweight VM'. What do namespaces and cgroups do, and what does a container not isolate?",
+  "collections": [
+    "devops-docker",
+    "devops-linux",
+    "interview"
+  ],
+  "tags": [
+    "cgroups",
+    "docker",
+    "linux",
+    "namespaces"
+  ],
+  "estimatedMinutes": 12,
+  "points": 100,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Names at least pid/net/mnt namespaces and cgroups.",
+      "States the shared kernel.",
+      "Mentions capabilities/seccomp."
+    ],
+    "inefficientApproaches": [
+      "'A container is a small VM.'"
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Names at least pid/net/mnt namespaces and cgroups.\nStates the shared kernel.\nMentions capabilities/seccomp.",
+    "optimizedWhy": "A container is an ordinary Linux process (tree) started with namespaces that restrict what it can see (pid, net, mnt, uts, ipc, user, cgroup), cgroups that limit and account for what it can use (CPU, memory, pids, IO), a root filesystem from a layered image (overlayfs), plus security layers (capabilities, seccomp, AppArmor/SELinux). It shares the host kernel, so a kernel exploit affects every container, unlike VMs which have separate kernels behind a hypervisor.",
+    "unoptimized": "'A container is a small VM.'",
+    "unoptimizedWhy": "Misunderstanding the isolation boundary leads to wrong security assumptions."
+  },
+  "solutions": [
+    "A container is an ordinary Linux process (tree) started with namespaces that restrict what it can see (pid, net, mnt, uts, ipc, user, cgroup), cgroups that limit and account for what it can use (CPU, memory, pids, IO), a root filesystem from a layered image (overlayfs), plus security layers (capabilities, seccomp, AppArmor/SELinux). It shares the host kernel, so a kernel exploit affects every container, unlike VMs which have separate kernels behind a hypervisor."
+  ],
+  "interviewAnswer": "A container is an ordinary Linux process (tree) started with namespaces that restrict what it can see (pid, net, mnt, uts, ipc, user, cgroup), cgroups that limit and account for what it can use (CPU, memory, pids, IO), a root filesystem from a layered image (overlayfs), plus security layers (capabilities, seccomp, AppArmor/SELinux). It shares the host kernel, so a kernel exploit affects every container, unlike VMs which have separate kernels behind a hypervisor.",
+  "deepDive": [
+    "Namespaces: PID (own process tree with PID 1), NET (own interfaces/routes/iptables), MNT (own mount table), UTS (hostname), IPC, USER (UID mapping, enabling rootless), CGROUP, TIME. Tools: lsns, nsenter, unshare.",
+    "cgroups v2: memory.max triggers the OOM killer, cpu.max throttles (CFS quota) which causes latency when limits are too tight, pids.max stops fork bombs. In Kubernetes limits map to these files.",
+    "What is not isolated: the kernel, the system clock (before time ns), /proc and /sys parts unless masked, device access if privileged. Hence gVisor/Kata/Firecracker for stronger isolation."
+  ],
+  "followUps": [
+    "What is rootless Docker/Podman?",
+    "What does a privileged container add?",
+    "How does Kubernetes use cgroups for QoS?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "See namespaces from the host's view",
+      "why": "A container process shows up on the host.",
+      "commands": [
+        "docker run -d --name kl-ns alpine sleep 300",
+        "docker exec kl-ns ps",
+        "docker top kl-ns",
+        "docker exec kl-ns cat /proc/1/cgroup",
+        "docker run --rm --memory=20m alpine sh -c 'cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes'"
+      ],
+      "expect": "PID 1 inside, different PID on host; memory.max = 20971520"
+    }
+  ],
+  "setupCommands": [
+    "docker run -d --name kl-ns alpine sleep 300",
+    "docker exec kl-ns ps",
+    "docker top kl-ns",
+    "docker exec kl-ns cat /proc/1/cgroup",
+    "docker run --rm --memory=20m alpine sh -c 'cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes'"
+  ],
+  "reproductionSteps": [
+    "See namespaces from the host's view: `docker run -d --name kl-ns alpine sleep 300`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "docker rm -f kl-ns"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  }
+}

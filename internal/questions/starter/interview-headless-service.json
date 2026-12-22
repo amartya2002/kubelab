@@ -1,0 +1,138 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-headless-service",
+  "version": "1.0.0",
+  "title": "What does `clusterIP: None` mean for a Service, and when is it useful?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "A headless Service does not allocate a cluster virtual IP. DNS returns addresses for selected endpoints rather than one ClusterIP, allowing clients to discover individual backends. StatefulSets commonly pair a headless Service with stable Pod identities. Clients must handle endpoint selection and connection behavior; a headless Service does not itself provide load balancing through kube-proxy.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka",
+    "ckad"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Compare `nslookup` for a normal Service (one ClusterIP) and a headless Service (many Pod IPs).",
+    "Headless Services still use selectors and EndpointSlices; they just have no virtual IP.",
+    "Pair a headless Service with a StatefulSet `serviceName` to get stable DNS per Pod.",
+    "Clients must handle multiple records, caching and reconnects; there is no kube-proxy balancing."
+  ],
+  "solutions": [
+    "Use headless discovery when clients need individual endpoint identity, and ensure the client understands multiple address results."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Services & Networking",
+    "ckad": "Services and Networking"
+  },
+  "solutionAnalysis": {
+    "optimized": "Use headless discovery when clients need individual endpoint identity, and ensure the client understands multiple address results.",
+    "optimizedWhy": "Using headless discovery when clients need individual endpoint identity, and making the client handle multiple addresses, gives stable per-Pod naming without hiding backends behind a virtual IP.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Using a headless Service where plain load balancing is wanted pushes balancing and failure handling onto every client, which often leads to hot Pods and stale connections."
+  },
+  "deepDive": [
+    "A normal Service gets a virtual ClusterIP and DNS returns that single address. kube-proxy load-balances connections to the ready endpoints. A headless Service sets `clusterIP: None`: no virtual IP is allocated, kube-proxy does nothing for it, and DNS returns the Pod IPs directly (multiple A/AAAA records for the Service name, in a changing order).",
+    "This is for clients that need to see individual backends: StatefulSets (databases, Kafka, etcd) where each member has a stable identity, gRPC or client-side load balancers that manage their own connections, and peer discovery. With a StatefulSet and `serviceName` pointing at a headless Service, each Pod also gets a stable DNS name `<pod>.<service>.<namespace>.svc.cluster.local` (for example `db-0.db.prod.svc`), so `db-0` can be addressed even after it restarts and changes IP.",
+    "Selectors decide the behavior. With a selector, the EndpointSlice controller tracks matching Pods like any Service. Without a selector you manage the endpoints yourself. Headless Services publish only ready Pods by default; `publishNotReadyAddresses: true` also publishes not-ready ones, which clustered systems use for bootstrapping.",
+    "Pitfalls: because DNS returns several records, naive clients cache one and keep using it (long-lived connections or DNS caching ignore changes), and there is no built-in load-balancing, health-based failover or session spreading, so clients must handle it."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a normal Service and a headless Service for the same Pods",
+      "why": "Comparing both makes the difference in DNS answers concrete.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine --replicas=3",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab expose deployment web --name=web-normal --port=80",
+        "kubectl -n kl-lab expose deployment web --name=web-headless --port=80 --cluster-ip=None",
+        "kubectl -n kl-lab get svc"
+      ],
+      "expect": "`web-normal` has a ClusterIP, `web-headless` shows CLUSTER-IP `None`."
+    },
+    {
+      "title": "Resolve both names from a client Pod",
+      "why": "This shows the exact difference clients experience.",
+      "commands": [
+        "kubectl -n kl-lab run client --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/client --timeout=90s",
+        "kubectl -n kl-lab exec client -- nslookup web-normal",
+        "kubectl -n kl-lab exec client -- nslookup web-headless"
+      ],
+      "expect": "web-normal returns one ClusterIP. web-headless returns three Pod IPs."
+    },
+    {
+      "title": "Match the DNS answers to the endpoints",
+      "why": "Headless DNS is derived from the same EndpointSlices.",
+      "commands": [
+        "kubectl -n kl-lab get pods -l app=web -o wide",
+        "kubectl -n kl-lab get endpointslices -l kubernetes.io/service-name=web-headless -o jsonpath='{range .items[0].endpoints[*]}{.addresses[0]}{\"\\n\"}{end}'"
+      ],
+      "expect": "The same three Pod IPs as in the DNS answer."
+    },
+    {
+      "title": "Add a StatefulSet for stable per-Pod DNS names",
+      "why": "Identity per Pod is the main reason to use headless Services.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: StatefulSet\nmetadata: {name: db}\nspec:\n  serviceName: db\n  replicas: 2\n  selector: {matchLabels: {app: db}}\n  template:\n    metadata: {labels: {app: db}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      containers:\n      - name: c\n        image: busybox:1.36\n        command: [sleep, '3600']\n---\napiVersion: v1\nkind: Service\nmetadata: {name: db}\nspec:\n  clusterIP: None\n  selector: {app: db}\n  ports: [{port: 5432, name: tcp}]\nEOF",
+        "kubectl -n kl-lab rollout status statefulset/db --timeout=120s",
+        "kubectl -n kl-lab exec client -- nslookup db-0.db.kl-lab.svc.cluster.local"
+      ],
+      "expect": "The per-Pod name `db-0.db.kl-lab.svc.cluster.local` resolves to db-0's IP."
+    },
+    {
+      "title": "Show the identity survives a restart",
+      "why": "The IP changes, the name does not.",
+      "commands": [
+        "kubectl -n kl-lab get pod db-0 -o jsonpath='{.status.podIP}{\"\\n\"}'",
+        "kubectl -n kl-lab delete pod db-0 --wait=true",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/db-0 --timeout=90s",
+        "kubectl -n kl-lab exec client -- nslookup db-0.db.kl-lab.svc.cluster.local"
+      ],
+      "expect": "Possibly a different IP, but the same DNS name continues to work."
+    },
+    {
+      "title": "Clean up",
+      "why": "Everything lives in the lab namespace.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Deletion starts."
+    }
+  ],
+  "interviewAnswer": "`clusterIP: None` makes a headless Service: no virtual IP and no kube-proxy load balancing. DNS returns the individual Pod IPs, and with a StatefulSet each Pod also gets a stable name like db-0.db.namespace.svc. I use it for stateful systems and clients that do their own discovery or load balancing, such as gRPC or database drivers. The client must handle multiple addresses, DNS caching and failures, because there is no virtual IP to hide backend changes. I verify with nslookup against a normal Service versus the headless one and by reading the EndpointSlices.",
+  "commonMistakes": [
+    "Expecting load balancing from a headless Service; DNS order is not a balancing policy.",
+    "Clients caching one DNS answer forever and never noticing endpoint changes.",
+    "Forgetting `serviceName` on the StatefulSet, so per-Pod DNS names do not exist.",
+    "Using a headless Service when a normal Service would give simpler, safer load balancing.",
+    "Assuming not-ready Pods appear in DNS; set `publishNotReadyAddresses` only when bootstrapping needs it."
+  ],
+  "followUps": [
+    "How do StatefulSets use headless Services for identity and ordered startup?",
+    "What does `publishNotReadyAddresses` change and when do clustered databases need it?",
+    "How do gRPC clients do load balancing over a headless Service?",
+    "What is a Service without a selector and how do you manage its endpoints?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

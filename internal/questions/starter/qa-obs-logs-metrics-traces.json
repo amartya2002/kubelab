@@ -1,0 +1,90 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-obs-logs-metrics-traces",
+  "version": "1.1.0",
+  "title": "Logs, metrics and traces: when to use which and how to correlate them",
+  "type": "interview",
+  "difficulty": "beginner",
+  "description": "Explain the three pillars of observability, what question each answers best, and how you correlate them during an incident.",
+  "collections": [
+    "devops-observability",
+    "interview"
+  ],
+  "tags": [
+    "logging",
+    "observability",
+    "opentelemetry",
+    "tracing"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Maps each pillar to a question.",
+      "Explains correlation via IDs.",
+      "Mentions OpenTelemetry/structured logs."
+    ],
+    "inefficientApproaches": [
+      "Logging everything at debug in production."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Maps each pillar to a question.\nExplains correlation via IDs.\nMentions OpenTelemetry/structured logs.",
+    "optimizedWhy": "Metrics (cheap aggregates) tell you that something is wrong and how big it is (alerts, dashboards). Logs (high-detail events) tell you what happened for a specific event. Traces (request paths across services with timing) tell you where time or errors originate in a distributed call. Correlate with a shared trace ID in logs, exemplars linking metric buckets to traces, consistent labels (service, version, environment), and a workflow: alert -> dashboard (which service/region/version) -> trace of a slow request -> logs for that trace ID -> deploy/event timeline.",
+    "unoptimized": "Logging everything at debug in production.",
+    "unoptimizedWhy": "Cost and noise explode; signal gets lost."
+  },
+  "solutions": [
+    "Metrics (cheap aggregates) tell you that something is wrong and how big it is (alerts, dashboards). Logs (high-detail events) tell you what happened for a specific event. Traces (request paths across services with timing) tell you where time or errors originate in a distributed call. Correlate with a shared trace ID in logs, exemplars linking metric buckets to traces, consistent labels (service, version, environment), and a workflow: alert -> dashboard (which service/region/version) -> trace of a slow request -> logs for that trace ID -> deploy/event timeline."
+  ],
+  "interviewAnswer": "Metrics (cheap aggregates) tell you that something is wrong and how big it is (alerts, dashboards). Logs (high-detail events) tell you what happened for a specific event. Traces (request paths across services with timing) tell you where time or errors originate in a distributed call. Correlate with a shared trace ID in logs, exemplars linking metric buckets to traces, consistent labels (service, version, environment), and a workflow: alert -> dashboard (which service/region/version) -> trace of a slow request -> logs for that trace ID -> deploy/event timeline.",
+  "deepDive": [
+    "Structured JSON logs with fields (level, trace_id, user-safe identifiers) beat free-text; avoid logging secrets/PII. Sampling controls trace cost (head vs tail sampling).",
+    "OpenTelemetry is the vendor-neutral standard for instrumentation and the collector pipeline (receivers, processors, exporters) feeding Prometheus, Loki/Elastic, Tempo/Jaeger.",
+    "Kubernetes: container logs go to stdout/stderr, a node agent (Fluent Bit, Promtail, Vector) ships them; kubectl logs only shows what the node still retains and rotates."
+  ],
+  "followUps": [
+    "What is tail-based sampling?",
+    "How do you keep logging costs under control?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "See where Kubernetes keeps container logs",
+      "why": "kubectl logs reads from the node's log files.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl run logger -n kl-lab --image=busybox:1.36 -- sh -c 'while true; do echo \"{\\\"level\\\":\\\"info\\\",\\\"msg\\\":\\\"tick\\\"}\"; sleep 2; done'",
+        "sleep 6",
+        "kubectl logs logger -n kl-lab --tail=3"
+      ],
+      "expect": "JSON log lines"
+    }
+  ],
+  "setupCommands": [
+    "kubectl create namespace kl-lab",
+    "kubectl run logger -n kl-lab --image=busybox:1.36 -- sh -c 'while true; do echo \"{\\\"level\\\":\\\"info\\\",\\\"msg\\\":\\\"tick\\\"}\"; sleep 2; done'",
+    "sleep 6",
+    "kubectl logs logger -n kl-lab --tail=3"
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab   # skip if you already created it",
+    "See where Kubernetes keeps container logs: `kubectl create namespace kl-lab`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  }
+}

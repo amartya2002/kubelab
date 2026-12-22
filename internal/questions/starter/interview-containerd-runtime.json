@@ -1,0 +1,129 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-containerd-runtime",
+  "version": "1.0.0",
+  "title": "How do container runtime failures differ from Kubernetes scheduling failures?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "The scheduler assigns a Pod to a node based on constraints and resources. After assignment, kubelet asks the node runtime to create and start containers. A Pod may be Pending before scheduling, or assigned but fail during image pull, sandbox creation, or container startup. Events and Pod conditions distinguish these stages; node runtime logs help with post-scheduling failures.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Check `.spec.nodeName`: empty means not scheduled; set means the node's kubelet and runtime own the failure.",
+    "For unscheduled Pods read the FailedScheduling event. It names the constraints that rejected each node.",
+    "For assigned Pods read `kubectl describe pod` events: ErrImagePull, failed to create pod sandbox, MountVolume errors and CreateContainerConfigError all differ.",
+    "On the node use `crictl ps -a`, `crictl pods`, `journalctl -u kubelet` and `journalctl -u containerd`."
+  ],
+  "solutions": [
+    "Fix scheduler constraints for unscheduled Pods; fix kubelet/runtime/image issues for Pods already assigned to a node."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Cluster Architecture, Installation & Configuration"
+  },
+  "solutionAnalysis": {
+    "optimized": "Fix scheduler constraints for unscheduled Pods; fix kubelet/runtime/image issues for Pods already assigned to a node.",
+    "optimizedWhy": "Using `nodeName`, Pod conditions and events identifies which component is responsible, so you fix scheduler inputs or node runtime issues precisely instead of guessing across both.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Treating every Pending Pod the same wastes time on the wrong layer: adding nodes does not fix a bad image reference and fixing an image does not fix an unsatisfiable nodeSelector."
+  },
+  "deepDive": [
+    "A Pod passes through two separate systems. The scheduler (in the control plane) picks a node using requests, taints, affinity, topology constraints and volume binding, then writes `spec.nodeName`. After that the kubelet on that node takes over: it creates the Pod sandbox (pause container and network namespace via the CNI plugin), pulls images, mounts volumes and starts containers through the Container Runtime Interface (CRI) with containerd or CRI-O. Failures before assignment are scheduling failures; failures after assignment are node-level failures.",
+    "The visible signals differ. Unscheduled Pods are `Pending` with condition `PodScheduled=False` and a FailedScheduling event listing why each node was rejected. Assigned Pods show `spec.nodeName`, `PodScheduled=True`, and then statuses such as `ContainerCreating` (stuck on sandbox, volume or CNI), `ErrImagePull`/`ImagePullBackOff`, `CreateContainerConfigError` (missing ConfigMap/Secret key), `CreateContainerError` or `RunContainerError` (runtime refused to create or start), and `CrashLoopBackOff` (started then exited).",
+    "Typical runtime-level causes: the image cannot be pulled (name, tag, auth, rate limit, architecture mismatch), sandbox creation fails (`failed to create pod sandbox`, often CNI misconfiguration or exhausted IPs), a mount fails (`MountVolume.SetUp failed`), the runtime socket is down so the node goes NotReady, or disk pressure prevents image storage. Each leaves a distinct event, so events are the primary evidence and node logs (`journalctl -u kubelet`, `journalctl -u containerd`, `crictl ps/pods/logs`) are the second layer.",
+    "The decision rule is simple: check `.spec.nodeName`. Empty means fix scheduler inputs (resources, taints, selectors, quota, PVC binding). Set means go to the node: events, kubelet and containerd logs, node conditions, disk, and CNI."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create two broken Pods: one unschedulable, one assigned but failing at image pull",
+      "why": "Seeing both kinds side by side makes the diagnostic split concrete.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab run unschedulable --image=busybox:1.36 --restart=Never --overrides='{\"spec\":{\"nodeSelector\":{\"disk\":\"does-not-exist\"},\"containers\":[{\"name\":\"unschedulable\",\"image\":\"busybox:1.36\",\"command\":[\"sleep\",\"3600\"]}]}}'",
+        "kubectl -n kl-lab run badimage --image=registry.invalid/none:1 --restart=Never"
+      ],
+      "expect": "Both Pods are created. Wait about 20 seconds."
+    },
+    {
+      "title": "Compare status and node assignment",
+      "why": "`NODE` is the quickest discriminator.",
+      "commands": [
+        "kubectl -n kl-lab get pods -o wide"
+      ],
+      "expect": "`unschedulable`: Pending, NODE `<none>`. `badimage`: ErrImagePull then ImagePullBackOff, NODE shows a real node."
+    },
+    {
+      "title": "Read the scheduling failure",
+      "why": "FailedScheduling events list per-node reasons, which names the constraint to fix.",
+      "commands": [
+        "kubectl -n kl-lab describe pod unschedulable | sed -n '/Events:/,$p'",
+        "kubectl -n kl-lab get pod unschedulable -o jsonpath='{.status.conditions[?(@.type==\"PodScheduled\")]}{\"\\n\"}'"
+      ],
+      "expect": "`0/N nodes are available: N node(s) didn't match Pod's node affinity/selector.` and PodScheduled False."
+    },
+    {
+      "title": "Read the runtime-level failure",
+      "why": "Events from the kubelet describe what the container runtime attempted.",
+      "commands": [
+        "kubectl -n kl-lab describe pod badimage | sed -n '/Events:/,$p'"
+      ],
+      "expect": "Events `Scheduled`, `Pulling image`, `Failed to pull image ... failed to resolve reference`, `ErrImagePull`, `Back-off pulling image`."
+    },
+    {
+      "title": "Go one layer lower on the node when events are not enough",
+      "why": "kubelet and containerd logs show exact runtime errors. On kind the node is a container.",
+      "commands": [
+        "NODE=$(kubectl -n kl-lab get pod badimage -o jsonpath='{.spec.nodeName}')",
+        "# kind with Docker: docker exec $NODE crictl ps -a | head ; docker exec $NODE journalctl -u containerd --no-pager | tail -20",
+        "# kind with Podman: podman exec $NODE crictl pods | head",
+        "# real nodes: ssh to the node, then: sudo crictl pods; sudo journalctl -u kubelet -u containerd --since '10 minutes ago'"
+      ],
+      "expect": "crictl lists sandboxes and containers; the journal shows `failed to pull and unpack image` with the registry error."
+    },
+    {
+      "title": "Fix each Pod at the layer where it fails",
+      "why": "Scheduling issues are fixed in the Pod spec or cluster capacity; runtime issues in the image reference, credentials or node health.",
+      "commands": [
+        "kubectl -n kl-lab delete pod unschedulable badimage --wait=false",
+        "kubectl -n kl-lab run fixed --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab get pod fixed -o wide"
+      ],
+      "expect": "The corrected Pod is scheduled and Running."
+    }
+  ],
+  "interviewAnswer": "I separate them with spec.nodeName. If the Pod has no node it is a scheduling problem, and the FailedScheduling event lists exactly which constraint (resources, taints, selectors, affinity, PVC binding) rejected each node. If a node is assigned, the kubelet and container runtime are responsible: I read the Pod events for ErrImagePull, failed sandbox creation, mount errors or CreateContainerConfigError, then go to kubelet and containerd logs and crictl on the node. The fix follows the layer: change the spec or capacity for scheduling, fix the image reference, credentials, CNI, volumes or node health for runtime failures.",
+  "commonMistakes": [
+    "Debugging the scheduler or adding nodes for a Pod that is already assigned and failing to pull an image.",
+    "Restarting kubelet or containerd before reading the event message that already names the cause.",
+    "Treating `Pending` as a single state; it covers both unscheduled Pods and Pods waiting on image pull or sandbox creation.",
+    "Ignoring node conditions (DiskPressure, NotReady) when many Pods on the same node fail the same way."
+  ],
+  "followUps": [
+    "What are the stages between kubectl apply and a running container, and which component owns each?",
+    "What does `failed to create pod sandbox` usually point to?",
+    "How do you inspect containers on a node when kubectl logs does not work?",
+    "What is the difference between CreateContainerConfigError and CreateContainerError?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

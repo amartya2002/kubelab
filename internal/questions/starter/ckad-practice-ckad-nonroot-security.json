@@ -1,0 +1,141 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "ckad-practice-ckad-nonroot-security",
+  "version": "1.0.0",
+  "title": "Run a container as non-root",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "A container image supports UID 10001; enforce non-root execution and a read-only root filesystem.",
+  "collections": [
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "ckad",
+    "practice",
+    "application-environment-configuration-and-security"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl get pod POD -n app -o jsonpath=\"{.spec.securityContext}\""
+  ],
+  "hints": [
+    "Pod level: `runAsNonRoot`, `runAsUser`, `runAsGroup`, `fsGroup`, seccomp. Container level: read-only root, no escalation, drop capabilities.",
+    "Find the paths the app writes and give them emptyDir volumes.",
+    "Use a port above 1024 for non-root processes.",
+    "Verify with `exec ... id`, a write test and `/proc/1/status`."
+  ],
+  "solutions": [
+    "Set runAsNonRoot and runAsUser at the appropriate securityContext level, use readOnlyRootFilesystem, and mount writable paths explicitly."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Set runAsNonRoot and runAsUser at the appropriate securityContext level, use readOnlyRootFilesystem, and mount writable paths explicitly.",
+    "optimizedWhy": "Combining non-root, read-only root and dropped privileges with specific writable volumes minimizes the attack surface while keeping the app functional.",
+    "unoptimized": "Setting only allowPrivilegeEscalation=false does not change the process UID or make its filesystem read-only.",
+    "unoptimizedWhy": "Setting restrictions without writable paths breaks the app, and setting none leaves a root process with broad capabilities."
+  },
+  "certificationDomains": {
+    "ckad": "Application Environment, Configuration and Security"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "The image supports UID 10001, so the Pod can run as that user. Set `securityContext.runAsUser: 10001`, `runAsGroup: 10001`, `runAsNonRoot: true` (kubelet refuses to start the container if it would run as UID 0), `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]`, `readOnlyRootFilesystem: true`, and `seccompProfile: RuntimeDefault`. Pod-level settings apply to all containers; container-level ones override and add container-only fields.",
+    "A read-only root filesystem exposes every write path the app needs: temp files, caches, PID files, nginx's `/var/cache/nginx` and `/var/run`. Provide writable `emptyDir` volumes for exactly those paths. If you set `fsGroup`, volumes get group ownership for the non-root user, which fixes permission errors on mounted volumes. Failures look like `Read-only file system`, `Permission denied`, or for ports below 1024 `bind: permission denied` (use a high port such as 8080, or add `NET_BIND_SERVICE`).",
+    "Verify with `kubectl exec pod -- id`, `touch /file` tests, `/proc/1/status` (Seccomp, NoNewPrivs, CapEff) and `kubectl get pod -o jsonpath='{.spec.securityContext}'`. Also check that the Pod is accepted by Pod Security Admission `restricted`, which is the real-world target for such settings."
+  ],
+  "walkthrough": [
+    {
+      "title": "Show the current user of a default container",
+      "why": "Many images run as root by default.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab run default --image=nginx:1.27-alpine --restart=Never",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/default --timeout=60s",
+        "kubectl -n kl-lab exec default -- id"
+      ],
+      "expect": "uid=0(root)."
+    },
+    {
+      "title": "Apply non-root and read-only settings to an nginx unprivileged image",
+      "why": "Uses an image that supports non-root and port 8080; writable paths are emptyDirs.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: hardened}\nspec:\n  terminationGracePeriodSeconds: 1\n  securityContext:\n    runAsNonRoot: true\n    runAsUser: 10001\n    runAsGroup: 10001\n    fsGroup: 10001\n    seccompProfile: {type: RuntimeDefault}\n  volumes:\n  - {name: cache, emptyDir: {}}\n  - {name: run, emptyDir: {}}\n  - {name: tmp, emptyDir: {}}\n  containers:\n  - name: web\n    image: nginxinc/nginx-unprivileged:1.27-alpine\n    ports: [{containerPort: 8080}]\n    securityContext:\n      allowPrivilegeEscalation: false\n      readOnlyRootFilesystem: true\n      capabilities: {drop: [ALL]}\n    volumeMounts:\n    - {name: cache, mountPath: /var/cache/nginx}\n    - {name: run, mountPath: /var/run}\n    - {name: tmp, mountPath: /tmp}\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/hardened --timeout=90s",
+        "kubectl -n kl-lab get pod hardened"
+      ],
+      "expect": "Running 1/1."
+    },
+    {
+      "title": "Verify user, filesystem and kernel flags",
+      "why": "Prove each setting took effect.",
+      "commands": [
+        "kubectl -n kl-lab exec hardened -- id",
+        "kubectl -n kl-lab exec hardened -- sh -c 'touch /etc/x 2>&1; touch /tmp/x && echo tmp-ok'",
+        "kubectl -n kl-lab exec hardened -- grep -E 'CapEff|NoNewPrivs|Seccomp' /proc/1/status",
+        "kubectl -n kl-lab get pod hardened -o jsonpath='{.spec.securityContext}{\"\\n\"}'"
+      ],
+      "expect": "uid=10001, `Read-only file system` for /etc, `tmp-ok`, CapEff 0, NoNewPrivs 1, Seccomp 2."
+    },
+    {
+      "title": "Reproduce the typical failure: read-only root without writable paths",
+      "why": "The app cannot write its cache and crashes.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: broken}\nspec:\n  terminationGracePeriodSeconds: 1\n  securityContext: {runAsNonRoot: true, runAsUser: 10001}\n  containers:\n  - name: web\n    image: nginxinc/nginx-unprivileged:1.27-alpine\n    securityContext: {readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}\nEOF",
+        "sleep 15",
+        "kubectl -n kl-lab get pod broken",
+        "kubectl -n kl-lab logs broken --tail=5"
+      ],
+      "expect": "CrashLoopBackOff or Error with messages like `Read-only file system` or `mkdir() ... failed`."
+    },
+    {
+      "title": "Show runAsNonRoot refusing a root image",
+      "why": "The kubelet enforces it.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: refuse}\nspec:\n  terminationGracePeriodSeconds: 1\n  containers:\n  - name: c\n    image: busybox:1.36\n    command: [sleep, '3600']\n    securityContext: {runAsNonRoot: true}\nEOF",
+        "sleep 8",
+        "kubectl -n kl-lab describe pod refuse | grep -i 'non-root'"
+      ],
+      "expect": "`container has runAsNonRoot and image will run as root`."
+    },
+    {
+      "title": "Check against Pod Security restricted and clean up",
+      "why": "A server-side dry run shows compliance.",
+      "commands": [
+        "kubectl label namespace kl-lab pod-security.kubernetes.io/enforce=restricted --overwrite",
+        "kubectl -n kl-lab get pod hardened -o yaml | kubectl -n kl-lab apply --dry-run=server -f - 2>&1 | tail -2",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "No violations for the hardened Pod. Lab removed."
+    }
+  ],
+  "interviewAnswer": "I set a pod securityContext with runAsNonRoot true, runAsUser and runAsGroup 10001, fsGroup and seccompProfile RuntimeDefault, and container settings readOnlyRootFilesystem true, allowPrivilegeEscalation false and capabilities drop ALL. Because the root filesystem is read-only I mount emptyDir volumes at the paths the application must write, such as /tmp and cache or run directories, and use a port above 1024. I verify with exec id, write tests, the /proc/1/status flags, and a Pod Security restricted dry run.",
+  "commonMistakes": [
+    "Setting `runAsNonRoot` without a numeric user for an image whose USER is root or named.",
+    "Read-only root without writable emptyDirs, causing crashes.",
+    "Binding to port 80 as non-root.",
+    "Forgetting `fsGroup` for mounted volumes, leading to permission denied.",
+    "Not verifying the settings in the running container."
+  ],
+  "followUps": [
+    "What do the Pod Security Standards (baseline, restricted) require?",
+    "How do user namespaces change root inside containers?",
+    "How do you find which paths an application writes to?",
+    "How does `fsGroupChangePolicy` affect startup time on large volumes?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

@@ -1,0 +1,158 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "k8s-dns-ndots-latency",
+  "version": "1.0.0",
+  "title": "Slow external DNS lookups from Pods (ndots:5)",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "An app calling api.stripe.com sees 50-100 ms extra latency per request, and CoreDNS QPS is 5x higher than expected. Explain the cause and the fix.",
+  "collections": [
+    "cka",
+    "interview",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "coredns",
+    "dns",
+    "kubernetes",
+    "performance"
+  ],
+  "estimatedMinutes": 15,
+  "points": 150,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "CoreDNS logs show NXDOMAIN for api.stripe.com.<ns>.svc.cluster.local, api.stripe.com.svc.cluster.local, ...",
+    "High CoreDNS CPU."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab && kubectl config set-context --current --namespace kl-lab",
+    "kubectl run dnsutil --image=registry.k8s.io/e2e-test-images/jessie-dnsutils:1.3 --command -- sleep 3600",
+    "kubectl exec dnsutil -- cat /etc/resolv.conf"
+  ],
+  "setupCommands": [
+    "kubectl exec dnsutil -- cat /etc/resolv.conf   # options ndots:5",
+    "kubectl -n kube-system logs -l k8s-app=kube-dns | grep NXDOMAIN | head"
+  ],
+  "hints": [
+    "Read resolv.conf.",
+    "Dots in the name vs ndots.",
+    "FQDN with trailing dot."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Names with fewer than 5 dots are first tried with every search domain. Use FQDN with trailing dot (api.stripe.com.) or set dnsConfig ndots: 2 for that workload.",
+      "Consider NodeLocal DNSCache for cluster-wide relief."
+    ],
+    "inefficientApproaches": [
+      "Scale CoreDNS to 20 replicas.",
+      "Hardcode IPs in /etc/hosts."
+    ],
+    "rootCause": "Kubernetes sets ndots:5 and 3+ search domains, so each external lookup triggers multiple NXDOMAIN queries before the absolute query."
+  },
+  "solutionAnalysis": {
+    "optimized": "Names with fewer than 5 dots are first tried with every search domain. Use FQDN with trailing dot (api.stripe.com.) or set dnsConfig ndots: 2 for that workload.\nConsider NodeLocal DNSCache for cluster-wide relief.",
+    "optimizedWhy": "Reducing needless search attempts cuts latency and DNS load.",
+    "unoptimized": "Scale CoreDNS to 20 replicas.\nHardcode IPs in /etc/hosts.",
+    "unoptimizedWhy": "Scaling CoreDNS alone hides the wasteful query pattern."
+  },
+  "solutions": [
+    "Root cause: Kubernetes sets ndots:5 and 3+ search domains, so each external lookup triggers multiple NXDOMAIN queries before the absolute query.",
+    "Correct approach: Names with fewer than 5 dots are first tried with every search domain. Use FQDN with trailing dot (api.stripe.com.) or set dnsConfig ndots: 2 for that workload. Consider NodeLocal DNSCache for cluster-wide relief."
+  ],
+  "fixCommands": [
+    "kubectl patch deployment APP -p '{\"spec\":{\"template\":{\"spec\":{\"dnsConfig\":{\"options\":[{\"name\":\"ndots\",\"value\":\"2\"}]}}}}}'"
+  ],
+  "verifyCommands": [
+    "kubectl exec POD -- cat /etc/resolv.conf   # ndots:2",
+    "Watch CoreDNS NXDOMAIN rate drop."
+  ],
+  "certificationDomains": {
+    "cka": "Services & Networking"
+  },
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Pods get `options ndots:5` and search domains. A name with fewer than 5 dots (such as `api.stripe.com`, 2 dots) is first tried with each search suffix (`api.stripe.com.ns.svc.cluster.local`, `...svc.cluster.local`, `...cluster.local`) and only then as-is, producing several NXDOMAIN round trips (and both A and AAAA) per lookup. That adds latency and multiplies CoreDNS QPS.",
+    "Mitigations: use FQDNs with a trailing dot in app config (`api.stripe.com.`), set `dnsConfig.options: ndots: 1` (or 2) for Pods that mostly call external names, enable NodeLocal DNSCache, and cache in the app/client. Lowering ndots affects short internal names, so test.",
+    "Measure with `tcpdump`/CoreDNS logs or `dig +search +ndots=5`."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "A client Pod with default DNS settings.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab run dnsutil --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/dnsutil --timeout=60s"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab exec dnsutil -- cat /etc/resolv.conf"
+      ],
+      "expect": "`search kl-lab.svc.cluster.local svc.cluster.local cluster.local` and `options ndots:5`."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab exec dnsutil -- sh -c 'time nslookup api.stripe.com >/dev/null 2>&1'",
+        "kubectl -n kube-system get cm coredns -o jsonpath='{.data.Corefile}' | grep -E 'log|errors' | head -2"
+      ],
+      "expect": "Several queries happen per lookup (enable the CoreDNS `log` plugin to count them)."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab delete pod dnsutil --wait=true",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: dnsutil}\nspec:\n  terminationGracePeriodSeconds: 1\n  dnsConfig: {options: [{name: ndots, value: '1'}]}\n  containers: [{name: c, image: 'busybox:1.36', command: [sleep, '3600']}]\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/dnsutil --timeout=60s"
+      ],
+      "expect": "ndots 1 for this workload (or use trailing-dot FQDNs)."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab exec dnsutil -- cat /etc/resolv.conf",
+        "kubectl -n kl-lab exec dnsutil -- nslookup kubernetes.default.svc.cluster.local"
+      ],
+      "expect": "`ndots:1`; fully qualified internal names still work (short names would need the search path)."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "ndots:5 makes external names go through several search-suffix lookups first, adding latency and CoreDNS load. I confirm with resolv.conf and query counts, then use trailing-dot FQDNs, lower ndots per workload through dnsConfig, add NodeLocal DNSCache and client-side caching, and test that internal short names still behave.",
+  "commonMistakes": [
+    "Lowering ndots cluster-wide blindly.",
+    "Scaling CoreDNS only.",
+    "Ignoring AAAA queries."
+  ],
+  "followUps": [
+    "NodeLocal DNSCache?",
+    "autopath plugin?",
+    "Happy eyeballs and dual-stack?"
+  ]
+}

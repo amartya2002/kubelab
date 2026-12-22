@@ -1,0 +1,143 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-imagepullpolicy-never",
+  "version": "1.1.0",
+  "title": "ErrImageNeverPull: imagePullPolicy Never with an image absent on the node",
+  "type": "troubleshooting",
+  "difficulty": "beginner",
+  "description": "A Pod with imagePullPolicy: Never works on one machine (image cached) but fails on a fresh node.",
+  "collections": [
+    "ckad",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "imagepullpolicy",
+    "images",
+    "kubernetes"
+  ],
+  "estimatedMinutes": 20,
+  "points": 50,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"local\",\"labels\":{\"app\":\"local\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"local\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"local\"}},\"spec\":{\"containers\":[{\"name\":\"local\",\"image\":\"nginx:1.26.0-alpine-slim\",\"imagePullPolicy\":\"Never\"}],\"terminationGracePeriodSeconds\":1}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "STATUS ErrImageNeverPull.",
+    "Event: Container image \"nginx:1.26.0-alpine-slim\" is not present with pull policy of Never."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~10s, then confirm the broken state: `kubectl get pods -l app=local`"
+  ],
+  "setupCommands": [
+    "kubectl get pods -l app=local",
+    "kubectl describe pod -l app=local | sed -n '/Events/,$p'",
+    "kubectl get deploy local -o jsonpath='{.spec.template.spec.containers[0].imagePullPolicy}'",
+    "kubectl patch deployment local --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/imagePullPolicy\",\"value\":\"IfNotPresent\"}]'"
+  ],
+  "walkthrough": [
+    {
+      "title": "Status and event",
+      "why": "The kubelet will not contact a registry when the policy is Never.",
+      "commands": [
+        "kubectl get pods -l app=local",
+        "kubectl describe pod -l app=local | sed -n '/Events/,$p'"
+      ],
+      "expect": "is not present with pull policy of Never"
+    },
+    {
+      "title": "Understand policies",
+      "why": "Always: check registry every start. IfNotPresent: pull only if missing locally. Never: never pull.",
+      "commands": [
+        "kubectl get deploy local -o jsonpath='{.spec.template.spec.containers[0].imagePullPolicy}'"
+      ],
+      "expect": "Never"
+    },
+    {
+      "title": "Fix",
+      "why": "Use IfNotPresent (default for tagged images), or kind load docker-image for locally built images.",
+      "commands": [
+        "kubectl patch deployment local --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/imagePullPolicy\",\"value\":\"IfNotPresent\"}]'"
+      ],
+      "expect": "deployment.apps/local patched"
+    }
+  ],
+  "hints": [
+    "kind load docker-image NAME loads a local image into kind nodes."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Use IfNotPresent with a pinned tag, or preload with `kind load docker-image` for local dev images."
+    ],
+    "inefficientApproaches": [
+      "Leave Never and hope nodes have the image."
+    ],
+    "rootCause": "imagePullPolicy Never forbids pulling and the image is not preloaded on the node."
+  },
+  "solutionAnalysis": {
+    "optimized": "Use IfNotPresent with a pinned tag, or preload with `kind load docker-image` for local dev images.",
+    "optimizedWhy": "Matches how nodes actually obtain images.",
+    "unoptimized": "Leave Never and hope nodes have the image.",
+    "unoptimizedWhy": "New nodes will not have it, which fails during node replacement or scale-out."
+  },
+  "solutions": [
+    "Root cause: imagePullPolicy Never forbids pulling and the image is not preloaded on the node.",
+    "Correct approach: Use IfNotPresent with a pinned tag, or preload with `kind load docker-image` for local dev images."
+  ],
+  "fixCommands": [
+    "kubectl patch deployment local --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/imagePullPolicy\",\"value\":\"IfNotPresent\"}]'"
+  ],
+  "verifyCommands": [
+    "kubectl rollout status deployment/local --timeout=120s"
+  ],
+  "interviewAnswer": "imagePullPolicy controls when the kubelet contacts the registry. Never relies on the image already being on the node, which is fragile; IfNotPresent with pinned tags is the normal choice.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl rollout status deployment/local --timeout=120s   # expect: successfully rolled out"
+  ],
+  "brokenStateVerification": [
+    "kubectl get pods -l app=local   # expect: ErrImageNeverPull"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl rollout status deployment/local --timeout=120s"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 10,
+    "broken": {
+      "command": "kubectl get pods -l app=local",
+      "contains": "ErrImageNeverPull"
+    },
+    "fixed": {
+      "command": "kubectl rollout status deployment/local --timeout=120s",
+      "contains": "successfully rolled out"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "ckad": "Application Deployment"
+  }
+}

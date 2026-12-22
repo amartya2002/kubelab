@@ -1,0 +1,94 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-k8s-kustomize-vs-helm",
+  "version": "1.1.0",
+  "title": "Kustomize vs Helm: patches vs templates",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Your team has dev, staging and prod environments. Compare Kustomize overlays and Helm values for managing the differences.",
+  "collections": [
+    "ckad",
+    "devops-gitops",
+    "interview"
+  ],
+  "tags": [
+    "gitops",
+    "helm",
+    "kustomize"
+  ],
+  "estimatedMinutes": 12,
+  "points": 100,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Gives concrete features of each.",
+      "Knows they can be combined.",
+      "Mentions rendering/validation in CI."
+    ],
+    "inefficientApproaches": [
+      "Copying whole directories per environment."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Gives concrete features of each.\nKnows they can be combined.\nMentions rendering/validation in CI.",
+    "optimizedWhy": "Kustomize is template-free: a base of plain YAML plus overlays that patch (strategic merge, JSON6902), set images/replicas/namespaces and generate ConfigMaps/Secrets with content-hash suffixes that trigger rollouts. It is built into kubectl (apply -k). Helm uses Go templates and values for parameterised, distributable packages with release lifecycle (history, rollback, hooks). Choose Kustomize for in-house apps where YAML is the source of truth; Helm for third-party packages and when you need configurable charts with dependencies. They compose: kustomize can inflate a Helm chart, and Argo CD/Flux support both.",
+    "unoptimized": "Copying whole directories per environment.",
+    "unoptimizedWhy": "Drift between copies causes environment-specific bugs."
+  },
+  "solutions": [
+    "Kustomize is template-free: a base of plain YAML plus overlays that patch (strategic merge, JSON6902), set images/replicas/namespaces and generate ConfigMaps/Secrets with content-hash suffixes that trigger rollouts. It is built into kubectl (apply -k). Helm uses Go templates and values for parameterised, distributable packages with release lifecycle (history, rollback, hooks). Choose Kustomize for in-house apps where YAML is the source of truth; Helm for third-party packages and when you need configurable charts with dependencies. They compose: kustomize can inflate a Helm chart, and Argo CD/Flux support both."
+  ],
+  "interviewAnswer": "Kustomize is template-free: a base of plain YAML plus overlays that patch (strategic merge, JSON6902), set images/replicas/namespaces and generate ConfigMaps/Secrets with content-hash suffixes that trigger rollouts. It is built into kubectl (apply -k). Helm uses Go templates and values for parameterised, distributable packages with release lifecycle (history, rollback, hooks). Choose Kustomize for in-house apps where YAML is the source of truth; Helm for third-party packages and when you need configurable charts with dependencies. They compose: kustomize can inflate a Helm chart, and Argo CD/Flux support both.",
+  "deepDive": [
+    "Kustomize overlays reduce duplication without a templating language, so diffs stay readable. The risk is patches that silently fail to match when base resources are renamed.",
+    "Helm gives distribution (OCI registries, versions, dependencies) and lifecycle but templates can become hard to read and review; render in CI (helm template | kubeconform) and diff."
+  ],
+  "followUps": [
+    "How do configMapGenerator hash suffixes trigger rollouts?",
+    "How do Argo CD and Flux consume each?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Build a base and a prod overlay",
+      "why": "Replicas and image patched in the overlay.",
+      "commands": [
+        "mkdir -p /tmp/kl-kz/base /tmp/kl-kz/overlays/prod && cd /tmp/kl-kz",
+        "kubectl create deployment web --image=nginx:1.26-alpine --dry-run=client -o yaml > base/deploy.yaml",
+        "printf 'resources:\\n- deploy.yaml\\n' > base/kustomization.yaml",
+        "printf 'resources:\\n- ../../base\\nreplicas:\\n- name: web\\n  count: 3\\nimages:\\n- name: nginx\\n  newTag: 1.27-alpine\\n' > overlays/prod/kustomization.yaml",
+        "kubectl kustomize overlays/prod | grep -E 'replicas|image:'"
+      ],
+      "expect": "replicas: 3, image: nginx:1.27-alpine"
+    }
+  ],
+  "setupCommands": [
+    "mkdir -p /tmp/kl-kz/base /tmp/kl-kz/overlays/prod && cd /tmp/kl-kz",
+    "kubectl create deployment web --image=nginx:1.26-alpine --dry-run=client -o yaml > base/deploy.yaml",
+    "printf 'resources:\\n- deploy.yaml\\n' > base/kustomization.yaml",
+    "printf 'resources:\\n- ../../base\\nreplicas:\\n- name: web\\n  count: 3\\nimages:\\n- name: nginx\\n  newTag: 1.27-alpine\\n' > overlays/prod/kustomization.yaml",
+    "kubectl kustomize overlays/prod | grep -E 'replicas|image:'"
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab   # skip if you already created it",
+    "Build a base and a prod overlay: `mkdir -p /tmp/kl-kz/base /tmp/kl-kz/overlays/prod && cd /tmp/kl-kz`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "rm -rf /tmp/kl-kz"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  },
+  "certificationDomains": {
+    "ckad": "Application Deployment"
+  }
+}

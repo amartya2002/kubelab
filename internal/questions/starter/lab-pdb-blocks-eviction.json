@@ -1,0 +1,162 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-pdb-blocks-eviction",
+  "version": "1.1.0",
+  "title": "Eviction refused: PodDisruptionBudget leaves no disruptions allowed",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "kubectl drain hangs because a PodDisruptionBudget requires the only replica to stay up. Reproduce using the Eviction API (what drain calls) and fix without breaking availability promises.",
+  "collections": [
+    "cka",
+    "interview",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "drain",
+    "eviction",
+    "kubernetes",
+    "pdb"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\",\"labels\":{\"app\":\"web\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"containerPort\":80}]}],\"terminationGracePeriodSeconds\":1}}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"policy/v1\",\"kind\":\"PodDisruptionBudget\",\"metadata\":{\"name\":\"web-pdb\"},\"spec\":{\"minAvailable\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "Eviction returns: Cannot evict pod as it would violate the pod's disruption budget.",
+    "kubectl get pdb shows ALLOWED DISRUPTIONS 0."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~5s, then confirm the broken state: `NS=$(kubectl config view --minify -o jsonpath='{..namespace}'); POD=$(kubectl get pod -l app=web -o jsonpath='{.items[0].metadata.name}'); printf '{\"apiVersion\":\"policy/v1\",\"kind\":\"Eviction\",\"metadata\":{\"name\":\"%s\",\"namespace\":\"%s\"}}' $POD $NS | kubectl create --raw /api/v1/namespaces/$NS/pods/$POD/eviction -f - 2>&1`"
+  ],
+  "setupCommands": [
+    "kubectl get pdb web-pdb",
+    "NS=$(kubectl config view --minify -o jsonpath='{..namespace}'); POD=$(kubectl get pod -l app=web -o jsonpath='{.items[0].metadata.name}'); printf '{\"apiVersion\":\"policy/v1\",\"kind\":\"Eviction\",\"metadata\":{\"name\":\"%s\",\"namespace\":\"%s\"}}' $POD $NS | kubectl create --raw /api/v1/namespaces/$NS/pods/$POD/eviction -f - 2>&1",
+    "kubectl scale deployment web --replicas=2",
+    "kubectl rollout status deployment/web",
+    "kubectl get pdb web-pdb",
+    "NS=$(kubectl config view --minify -o jsonpath='{..namespace}'); POD=$(kubectl get pod -l app=web -o jsonpath='{.items[0].metadata.name}'); printf '{\"apiVersion\":\"policy/v1\",\"kind\":\"Eviction\",\"metadata\":{\"name\":\"%s\",\"namespace\":\"%s\"}}' $POD $NS | kubectl create --raw /api/v1/namespaces/$NS/pods/$POD/eviction -f - 2>&1"
+  ],
+  "walkthrough": [
+    {
+      "title": "Read the PDB",
+      "why": "ALLOWED DISRUPTIONS is currentHealthy - minAvailable.",
+      "commands": [
+        "kubectl get pdb web-pdb"
+      ],
+      "expect": "MIN AVAILABLE 1, ALLOWED DISRUPTIONS 0"
+    },
+    {
+      "title": "Call the Eviction API",
+      "why": "drain evicts Pods through this API, which honors PDBs. Direct delete does not.",
+      "commands": [
+        "NS=$(kubectl config view --minify -o jsonpath='{..namespace}'); POD=$(kubectl get pod -l app=web -o jsonpath='{.items[0].metadata.name}'); printf '{\"apiVersion\":\"policy/v1\",\"kind\":\"Eviction\",\"metadata\":{\"name\":\"%s\",\"namespace\":\"%s\"}}' $POD $NS | kubectl create --raw /api/v1/namespaces/$NS/pods/$POD/eviction -f - 2>&1"
+      ],
+      "expect": "Cannot evict pod as it would violate the pod's disruption budget"
+    },
+    {
+      "title": "Fix the real problem: not enough replicas",
+      "why": "A PDB protects availability, so give it replicas to spare rather than deleting it.",
+      "commands": [
+        "kubectl scale deployment web --replicas=2",
+        "kubectl rollout status deployment/web",
+        "kubectl get pdb web-pdb"
+      ],
+      "expect": "ALLOWED DISRUPTIONS 1"
+    },
+    {
+      "title": "Evict again",
+      "why": "Now one Pod can be evicted while one stays available.",
+      "commands": [
+        "NS=$(kubectl config view --minify -o jsonpath='{..namespace}'); POD=$(kubectl get pod -l app=web -o jsonpath='{.items[0].metadata.name}'); printf '{\"apiVersion\":\"policy/v1\",\"kind\":\"Eviction\",\"metadata\":{\"name\":\"%s\",\"namespace\":\"%s\"}}' $POD $NS | kubectl create --raw /api/v1/namespaces/$NS/pods/$POD/eviction -f - 2>&1"
+      ],
+      "expect": "\"status\": \"Success\""
+    }
+  ],
+  "hints": [
+    "Allowed disruptions = healthy Pods - minAvailable."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Run at least minAvailable+1 replicas (or use maxUnavailable) so the PDB can allow one disruption."
+    ],
+    "inefficientApproaches": [
+      "Delete the PDB before every drain.",
+      "Use --disable-eviction / --force deletes."
+    ],
+    "rootCause": "minAvailable: 1 with a single replica leaves zero allowed disruptions, so every voluntary eviction (drain, autoscaler, upgrade) is refused."
+  },
+  "solutionAnalysis": {
+    "optimized": "Run at least minAvailable+1 replicas (or use maxUnavailable) so the PDB can allow one disruption.",
+    "optimizedWhy": "The PDB then protects availability and nodes can still be drained.",
+    "unoptimized": "Delete the PDB before every drain.\nUse --disable-eviction / --force deletes.",
+    "unoptimizedWhy": "Bypasses the guarantee that the PDB exists to provide."
+  },
+  "solutions": [
+    "Root cause: minAvailable: 1 with a single replica leaves zero allowed disruptions, so every voluntary eviction (drain, autoscaler, upgrade) is refused.",
+    "Correct approach: Run at least minAvailable+1 replicas (or use maxUnavailable) so the PDB can allow one disruption."
+  ],
+  "fixCommands": [
+    "kubectl scale deployment web --replicas=2",
+    "kubectl rollout status deployment/web"
+  ],
+  "verifyCommands": [
+    "kubectl get pdb web-pdb   # ALLOWED DISRUPTIONS 1"
+  ],
+  "interviewAnswer": "PDBs only affect voluntary disruptions via the Eviction API (drain, autoscaler, upgrades). With minAvailable equal to replicas no eviction is allowed, so drains hang. I add replicas or use maxUnavailable rather than removing the PDB.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl get pdb web-pdb   # expect: 1         "
+  ],
+  "brokenStateVerification": [
+    "NS=$(kubectl config view --minify -o jsonpath='{..namespace}'); POD=$(kubectl get pod -l app=web -o jsonpath='{.items[0].metadata.name}'); printf '{\"apiVersion\":\"policy/v1\",\"kind\":\"Eviction\",\"metadata\":{\"name\":\"%s\",\"namespace\":\"%s\"}}' $POD $NS | kubectl create --raw /api/v1/namespaces/$NS/pods/$POD/eviction -f - 2>&1   # expect: disruption budget"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get pdb web-pdb"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 5,
+    "broken": {
+      "command": "NS=$(kubectl config view --minify -o jsonpath='{..namespace}'); POD=$(kubectl get pod -l app=web -o jsonpath='{.items[0].metadata.name}'); printf '{\"apiVersion\":\"policy/v1\",\"kind\":\"Eviction\",\"metadata\":{\"name\":\"%s\",\"namespace\":\"%s\"}}' $POD $NS | kubectl create --raw /api/v1/namespaces/$NS/pods/$POD/eviction -f - 2>&1",
+      "contains": "disruption budget"
+    },
+    "fixed": {
+      "command": "kubectl get pdb web-pdb",
+      "contains": "1         "
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "cka": "Cluster Architecture, Installation & Configuration",
+    "ckad": "Application Deployment"
+  }
+}

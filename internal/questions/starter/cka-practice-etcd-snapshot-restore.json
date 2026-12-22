@@ -1,0 +1,135 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "cka-practice-etcd-snapshot-restore",
+  "version": "1.0.0",
+  "title": "Create and verify an etcd snapshot",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "Back up a stacked etcd datastore on a kubeadm control-plane node and prove the snapshot is usable.",
+  "collections": [
+    "cka"
+  ],
+  "tags": [
+    "kubernetes",
+    "cka",
+    "practice",
+    "cluster-architecture-installation-configuration"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "sudo ETCDCTL_API=3 etcdctl snapshot save /var/lib/etcd/snapshot.db --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key; sudo ETCDCTL_API=3 etcdctl snapshot status /var/lib/etcd/snapshot.db -w table"
+  ],
+  "hints": [
+    "Take paths and endpoint from `/etc/kubernetes/manifests/etcd.yaml`, not from memory.",
+    "`etcdctl snapshot save` needs `--endpoints`, `--cacert`, `--cert` and `--key`.",
+    "Verify with `etcdutl snapshot status -w table`; zero keys means a failed backup.",
+    "Restore with `etcdutl snapshot restore --data-dir <new>` and point the etcd manifest's hostPath volume at it."
+  ],
+  "solutions": [
+    "Use the configured endpoint and trusted etcd client credentials; confirm snapshot status and record the file location and permissions."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Use the configured endpoint and trusted etcd client credentials; confirm snapshot status and record the file location and permissions.",
+    "optimizedWhy": "Using the configured endpoint and certificates, verifying the snapshot and recording where it is protected gives a backup that is proven usable.",
+    "unoptimized": "Copying the live etcd data directory can capture an inconsistent database and bypasses etcd snapshot metadata.",
+    "unoptimizedWhy": "Copying live data files or skipping verification can produce an inconsistent or empty backup that fails exactly when it is needed."
+  },
+  "certificationDomains": {
+    "cka": "Cluster Architecture, Installation & Configuration"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "etcd is a consistent key-value store; Kubernetes stores all objects under `/registry`. `etcdctl snapshot save` asks one member for a point-in-time snapshot of the whole keyspace (a boltdb file) over the client API, so it is consistent even while the cluster is serving. It must authenticate with the etcd client TLS files: `--cacert` (etcd CA), `--cert` and `--key` (a client or server certificate), and `--endpoints` (usually `https://127.0.0.1:2379` on a stacked control-plane node). On kubeadm clusters the files are in `/etc/kubernetes/pki/etcd/`, and the exact paths are in `/etc/kubernetes/manifests/etcd.yaml`.",
+    "Verification matters as much as saving. `etcdutl snapshot status <file> -w table` (or the deprecated `etcdctl snapshot status`) prints hash, revision, total keys and size; a snapshot of zero keys or a file that fails to open is not a backup. Store it off the node and protect it: it contains every Secret. Note the etcd version, since restore should be done with a matching or newer `etcdutl`.",
+    "Restore (exam and disaster recovery): stop the API server and etcd (move their static Pod manifests away), run `etcdutl snapshot restore <file> --data-dir /var/lib/etcd-restore`, edit `etcd.yaml` so its hostPath volume `etcd-data` points to the new directory (and `--data-dir` if changed), restore the manifests so the kubelet starts etcd and the API server, then verify with `kubectl get nodes` and your workloads. For multi-member etcd every member restores from the same snapshot with its own `--name`, `--initial-cluster` and `--initial-advertise-peer-urls`. Objects created after the snapshot are lost, and leases and resourceVersions reset logically, so controllers resync."
+  ],
+  "walkthrough": [
+    {
+      "title": "Find the endpoint and certificate paths from the etcd manifest",
+      "why": "Never guess; read them.",
+      "commands": [
+        "sudo grep -E 'listen-client-urls|--cert-file|--key-file|--trusted-ca-file|--data-dir' /etc/kubernetes/manifests/etcd.yaml"
+      ],
+      "expect": "`https://127.0.0.1:2379`, `/etc/kubernetes/pki/etcd/server.crt`, `server.key`, `ca.crt` and `--data-dir=/var/lib/etcd`."
+    },
+    {
+      "title": "Take the snapshot",
+      "why": "One command with the TLS flags.",
+      "commands": [
+        "sudo ETCDCTL_API=3 etcdctl snapshot save /var/backups/etcd-snapshot.db --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key"
+      ],
+      "expect": "`Snapshot saved at /var/backups/etcd-snapshot.db`."
+    },
+    {
+      "title": "Verify the snapshot",
+      "why": "Validity check; record the output for the runbook.",
+      "commands": [
+        "sudo etcdutl snapshot status /var/backups/etcd-snapshot.db -w table",
+        "sudo ls -l /var/backups/etcd-snapshot.db && sudo chmod 600 /var/backups/etcd-snapshot.db"
+      ],
+      "expect": "A table with HASH, REVISION, TOTAL KEYS (thousands for a real cluster) and TOTAL SIZE."
+    },
+    {
+      "title": "Create a marker object after the snapshot",
+      "why": "It must disappear after the restore, which proves the restore really happened.",
+      "commands": [
+        "kubectl create namespace kl-after-snapshot",
+        "kubectl get namespace kl-after-snapshot"
+      ],
+      "expect": "The namespace exists now."
+    },
+    {
+      "title": "Restore into a new data directory and repoint etcd",
+      "why": "Stop the control plane writers first so nothing writes during the swap.",
+      "commands": [
+        "cd /etc/kubernetes/manifests && sudo mkdir -p /root/stopped && sudo mv kube-apiserver.yaml etcd.yaml /root/stopped/",
+        "sleep 20",
+        "sudo etcdutl snapshot restore /var/backups/etcd-snapshot.db --data-dir /var/lib/etcd-restored",
+        "sudo sed -i 's|path: /var/lib/etcd$|path: /var/lib/etcd-restored|' /root/stopped/etcd.yaml",
+        "sudo mv /root/stopped/etcd.yaml /root/stopped/kube-apiserver.yaml /etc/kubernetes/manifests/"
+      ],
+      "expect": "etcd restarts using `/var/lib/etcd-restored` (the hostPath `etcd-data` volume path changed; leave `--data-dir=/var/lib/etcd` inside the container as is)."
+    },
+    {
+      "title": "Verify the restore",
+      "why": "State should match the snapshot time.",
+      "commands": [
+        "sleep 60",
+        "kubectl get nodes",
+        "kubectl get namespace kl-after-snapshot",
+        "kubectl -n kube-system get pods"
+      ],
+      "expect": "The cluster works; `kl-after-snapshot` is NotFound (it was created after the snapshot). Remember to take a fresh backup afterward."
+    }
+  ],
+  "interviewAnswer": "I read the etcd static Pod manifest for the endpoint and certificate paths, then run etcdctl snapshot save with --endpoints, --cacert, --cert and --key, and verify it with etcdutl snapshot status, storing it securely off the node. To restore I stop the API server and etcd by moving their manifests, run etcdutl snapshot restore into a new data directory, point the etcd static Pod's data volume to that directory, restore the manifests, and verify that cluster state matches the snapshot time. A backup is only proven by a restore drill, and I treat the file as sensitive because it contains all Secrets.",
+  "commonMistakes": [
+    "Omitting TLS flags and getting a connection or authentication error.",
+    "Copying the etcd data directory instead of taking a snapshot.",
+    "Restoring into the live data directory while etcd is still running.",
+    "Editing `--data-dir` inside the container but not the hostPath volume (or the reverse).",
+    "Never testing the restore."
+  ],
+  "followUps": [
+    "How do you restore a multi-member etcd cluster from one snapshot?",
+    "What happens to objects created after the snapshot?",
+    "How do `etcdctl` and `etcdutl` differ in recent etcd versions?",
+    "How do you automate and monitor backups (CronJob, systemd timer, age alert)?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

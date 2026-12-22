@@ -1,0 +1,154 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "lab-liveness-probe-wrong-path",
+  "version": "1.1.0",
+  "title": "Liveness probe returns 404 and kills a healthy container",
+  "type": "troubleshooting",
+  "difficulty": "beginner",
+  "description": "A new liveness probe uses /healthz, which the app does not serve. The container is restarted every ~20 seconds.",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview",
+    "production-troubleshooting"
+  ],
+  "tags": [
+    "kubernetes",
+    "liveness",
+    "probes"
+  ],
+  "estimatedMinutes": 20,
+  "points": 50,
+  "objectives": [
+    "Reproduce the failure on a disposable cluster.",
+    "Investigate with kubectl and name the root cause.",
+    "Apply the minimal fix, verify recovery, then delete everything you created."
+  ],
+  "prerequisites": [
+    "A disposable cluster (kind) and kubectl. Never run these labs on production."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\",\"labels\":{\"app\":\"web\"}},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"livenessProbe\":{\"httpGet\":{\"path\":\"/healthz\",\"port\":80},\"initialDelaySeconds\":2,\"periodSeconds\":3,\"failureThreshold\":2},\"ports\":[{\"containerPort\":80}]}],\"terminationGracePeriodSeconds\":1}}}}"
+      }
+    ]
+  },
+  "expectedSymptoms": [
+    "RESTARTS climbs steadily.",
+    "Event: Liveness probe failed: HTTP probe failed with statuscode: 404."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab",
+    "Download the scenario YAML below (scenario.yaml) and apply it: `kubectl apply -n kl-lab -f scenario.yaml`",
+    "Wait ~12s, then confirm the broken state: `kubectl describe pod -l app=web`"
+  ],
+  "setupCommands": [
+    "kubectl get pods -l app=web",
+    "kubectl describe pod -l app=web | grep -i -B1 -A1 'liveness'",
+    "kubectl exec deploy/web -- wget -qS -O /dev/null http://localhost/healthz 2>&1 | head -3",
+    "kubectl patch deployment web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/livenessProbe/httpGet/path\",\"value\":\"/\"}]'"
+  ],
+  "walkthrough": [
+    {
+      "title": "Restart count",
+      "why": "A healthy app with restarts suggests probes.",
+      "commands": [
+        "kubectl get pods -l app=web"
+      ],
+      "expect": "RESTARTS > 0"
+    },
+    {
+      "title": "Read probe events",
+      "why": "Shows probe type and status code.",
+      "commands": [
+        "kubectl describe pod -l app=web | grep -i -B1 -A1 'liveness'"
+      ],
+      "expect": "Liveness probe failed: HTTP probe failed with statuscode: 404"
+    },
+    {
+      "title": "Reproduce the probe",
+      "why": "Call the same path from inside.",
+      "commands": [
+        "kubectl exec deploy/web -- wget -qS -O /dev/null http://localhost/healthz 2>&1 | head -3"
+      ],
+      "expect": "404 Not Found"
+    },
+    {
+      "title": "Fix the path",
+      "why": "Use an endpoint the app really serves; add /healthz in the app for production.",
+      "commands": [
+        "kubectl patch deployment web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/livenessProbe/httpGet/path\",\"value\":\"/\"}]'"
+      ],
+      "expect": "deployment.apps/web patched"
+    }
+  ],
+  "hints": [
+    "Statuses 200-399 pass an HTTP probe."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Fix the probe path (or implement the endpoint), keep liveness cheap and independent of downstream dependencies."
+    ],
+    "inefficientApproaches": [
+      "Raise failureThreshold to 100."
+    ],
+    "rootCause": "The probe path returns 404, which is outside 200-399, so the kubelet considers the container dead and restarts it."
+  },
+  "solutionAnalysis": {
+    "optimized": "Fix the probe path (or implement the endpoint), keep liveness cheap and independent of downstream dependencies.",
+    "optimizedWhy": "Liveness failures restart containers, so a wrong probe causes self-inflicted outages.",
+    "unoptimized": "Raise failureThreshold to 100.",
+    "unoptimizedWhy": "Delays real hang detection while the probe is still wrong."
+  },
+  "solutions": [
+    "Root cause: The probe path returns 404, which is outside 200-399, so the kubelet considers the container dead and restarts it.",
+    "Correct approach: Fix the probe path (or implement the endpoint), keep liveness cheap and independent of downstream dependencies."
+  ],
+  "fixCommands": [
+    "kubectl patch deployment web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/livenessProbe/httpGet/path\",\"value\":\"/\"}]'"
+  ],
+  "verifyCommands": [
+    "kubectl rollout status deployment/web",
+    "kubectl get pods -l app=web   # RESTARTS 0 after a minute"
+  ],
+  "interviewAnswer": "HTTP probes pass on status 200-399. A wrong path returns 404 and the kubelet restarts the container if it is a liveness probe, or removes it from endpoints if readiness.",
+  "commonMistakes": [],
+  "healthyStateChecks": [
+    "kubectl rollout status deployment/web --timeout=90s   # expect: successfully rolled out"
+  ],
+  "brokenStateVerification": [
+    "kubectl describe pod -l app=web   # expect: statuscode: 404"
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl rollout status deployment/web --timeout=90s"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the whole lab namespace; every resource from this scenario lives in it: kubectl delete namespace kl-lab"
+  },
+  "labCheck": {
+    "wait": 12,
+    "broken": {
+      "command": "kubectl describe pod -l app=web",
+      "contains": "statuscode: 404"
+    },
+    "fixed": {
+      "command": "kubectl rollout status deployment/web --timeout=90s",
+      "contains": "successfully rolled out"
+    }
+  },
+  "contentStatus": "live-verified",
+  "certificationDomains": {
+    "ckad": "Application Observability and Maintenance",
+    "cka": "Troubleshooting"
+  }
+}

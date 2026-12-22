@@ -1,0 +1,166 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-crashloop-bad-probe-path",
+  "version": "1.0.0",
+  "title": "Liveness probe kills a healthy web process",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A healthy nginx process is restarted because its liveness probe requests a path that nginx does not serve. Correct the probe and distinguish liveness from readiness.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "crashloop"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure from the included Kubernetes manifests.",
+    "Use API status, controller events, and kubectl output to find the failing dependency.",
+    "Apply a scoped repair and verify the healthy state."
+  ],
+  "prerequisites": [
+    "A disposable cluster with kubectl access and permission to create namespace-scoped workloads.",
+    "Some image-based cases require outbound registry access."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"name\":\"http\",\"containerPort\":80}],\"livenessProbe\":{\"httpGet\":{\"path\":\"/healthz\",\"port\":\"http\"},\"periodSeconds\":3,\"failureThreshold\":1}}],\"terminationGracePeriodSeconds\":1}}}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl describe pod -n kl-question-lab -l app=web",
+    "kubectl logs -n kl-question-lab deploy/web --previous"
+  ],
+  "expectedSymptoms": [
+    "Events report liveness probe failures and the container restarts despite nginx serving `/`."
+  ],
+  "reproductionSteps": [
+    "Create an isolated namespace: `kubectl create namespace kl-question-lab`",
+    "Download the setup YAML from this question, then apply it: `kubectl apply --namespace kl-question-lab --filename trouble-crashloop-bad-probe-path.yaml`",
+    "Observe the broken state with the investigation commands shown below.",
+    "Apply the optimized repair, then check the healthy-state conditions.",
+    "Remove the scenario: `kubectl delete namespace kl-question-lab`"
+  ],
+  "hints": [
+    "Events say `Liveness probe failed`.",
+    "Exit code 137/143 means killed, not crashed.",
+    "Curl the probe path inside the Pod."
+  ],
+  "solutions": [
+    "Patch the liveness probe path to `/` with `kubectl patch deployment web -n kl-question-lab --type=merge -p '{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"web\",\"livenessProbe\":{\"httpGet\":{\"path\":\"/\",\"port\":\"http\"},\"periodSeconds\":3,\"failureThreshold\":1}}]}}}}'`; verify restart count stops increasing.",
+    "Root cause: A healthy nginx process is restarted because its liveness probe requests a path that nginx does not serve. Correct the probe and distinguish liveness from readiness."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Patch the liveness probe path to `/` with `kubectl patch deployment web -n kl-question-lab --type=merge -p '{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"web\",\"livenessProbe\":{\"httpGet\":{\"path\":\"/\",\"port\":\"http\"},\"periodSeconds\":3,\"failureThreshold\":1}}]}}}}'`; verify restart count stops increasing.",
+    "optimizedWhy": "Fixing the probe target removes the restart loop while keeping failure detection.",
+    "unoptimized": "Increase the failure threshold indefinitely or restart Pods while the bad probe remains.",
+    "unoptimizedWhy": "Changing the image or resources does not address the probe."
+  },
+  "healthyStateChecks": [
+    "The owning workload reaches its intended Available/Complete state.",
+    "The resource-specific condition described in the scenario is cleared."
+  ],
+  "brokenStateVerification": [
+    "Events report liveness probe failures and the container restarts despite nginx serving `/`."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl describe pod -n kl-question-lab -l app=web",
+      "kubectl logs -n kl-question-lab deploy/web --previous"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the disposable scenario namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Observability and Maintenance"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "A failing liveness probe makes the kubelet kill and restart a healthy container. The restart pattern looks like a crash, but `lastState.terminated` shows exit code 137 or 143 (SIGKILL/SIGTERM from the kubelet) and events say `Liveness probe failed`.",
+    "To distinguish app crash from probe kill: read events (`Liveness probe failed: HTTP probe failed with statuscode: 404`, `Container failed liveness probe, will be restarted`), check the previous logs (app was healthy, no error), and test the probe path yourself with curl from inside the Pod.",
+    "Fix the probe path or port (the probe must target an endpoint that really returns 2xx/3xx); do not remove liveness without reason."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "nginx with a liveness probe on /healthz, which nginx does not serve.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  replicas: 1\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      containers:\n      - name: c\n        image: nginx:1.27-alpine\n        livenessProbe: {httpGet: {path: /healthz, port: 80}, periodSeconds: 3, failureThreshold: 2}\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 30",
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "RESTARTS increasing."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab describe pod -l app=web | grep -E 'Liveness|Killing|Exit Code|Reason' | head",
+        "kubectl -n kl-lab logs deploy/web --previous | tail -3",
+        "kubectl -n kl-lab exec deploy/web -- wget -S -qO- http://127.0.0.1/healthz 2>&1 | head -1"
+      ],
+      "expect": "`Liveness probe failed ... 404`, exit 137/143, app logs healthy, 404 from the path."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab patch deployment web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/livenessProbe/httpGet/path\",\"value\":\"/\"}]'",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s"
+      ],
+      "expect": "New Pod rolls out."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "sleep 20",
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "Running with 0 restarts."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "The process is healthy but the kubelet kills it because liveness hits a missing path. I confirm via events, exit code 137/143, clean previous logs and a direct request to the path, then correct the probe to a real endpoint and verify zero restarts.",
+  "commonMistakes": [
+    "Debugging the app when it is healthy.",
+    "Deleting the probe instead of fixing the path.",
+    "Using a heavy dependency check as liveness."
+  ],
+  "followUps": [
+    "Liveness vs readiness vs startup?",
+    "What failureThreshold is sensible?",
+    "Why shouldn't liveness check dependencies?"
+  ]
+}

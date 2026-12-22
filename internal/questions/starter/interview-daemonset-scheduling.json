@@ -1,0 +1,133 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-daemonset-scheduling",
+  "version": "1.0.0",
+  "title": "How does a DaemonSet differ from a Deployment, and why might a node lack its Pod?",
+  "type": "interview",
+  "difficulty": "beginner",
+  "description": "A DaemonSet aims to run a Pod on each eligible node, while a Deployment manages a replica count independent of node count. Node selectors, affinity, taints and tolerations, unschedulable nodes, resource pressure, and DaemonSet update state determine eligibility and placement. System-critical DaemonSets may tolerate specific taints intentionally.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes control-plane or workload behavior.",
+    "Name the evidence that distinguishes likely causes.",
+    "Choose a safe, scoped remediation and describe how to verify it."
+  ],
+  "hints": [
+    "Compare `desiredNumberScheduled`, `currentNumberScheduled` and `numberReady` in `kubectl get ds`.",
+    "If desired is lower than the node count, selectors, affinity or taints exclude nodes. List node taints and labels.",
+    "If desired matches but ready is lower, check the Pods on those nodes: events, image pulls, resources.",
+    "Remember DaemonSet Pods tolerate node condition taints automatically but not custom or control-plane taints."
+  ],
+  "solutions": [
+    "Fix the scheduling constraint or capacity issue rather than scaling replicas as if this were a Deployment."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling"
+  },
+  "solutionAnalysis": {
+    "optimized": "Fix the scheduling constraint or capacity issue rather than scaling replicas as if this were a Deployment.",
+    "optimizedWhy": "Reading the DaemonSet status counts and the node taints, labels and capacity identifies the specific eligibility rule that excludes a node, so you change that rule and the controller places the Pod automatically.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Scaling or recreating the DaemonSet as if it were a Deployment changes nothing, because placement is driven by node eligibility, not a replica count."
+  },
+  "deepDive": [
+    "A DaemonSet's goal is one Pod per eligible node. The DaemonSet controller creates a Pod for every node that matches `nodeSelector` and `nodeAffinity`, and the default scheduler binds it (DaemonSet Pods get node affinity injected for their target node). New nodes get a Pod automatically; removed nodes lose theirs. A Deployment instead keeps N replicas anywhere, independent of the node count.",
+    "Eligibility is decided by the same rules as other Pods, plus DaemonSet specifics. DaemonSet Pods automatically tolerate `node.kubernetes.io/not-ready`, `unreachable`, `disk-pressure`, `memory-pressure`, `pid-pressure`, and `unschedulable`, but not custom taints like `dedicated=gpu:NoSchedule` or the control-plane taint, unless you add tolerations. Node selectors and affinity, resource requests that exceed what is free on the node (a DaemonSet Pod is still subject to resource fit), and priority (system-node-critical agents can preempt) all matter.",
+    "The status fields tell the story: `desiredNumberScheduled` (nodes that should run it), `currentNumberScheduled`, `numberReady`, `numberAvailable`, `numberMisscheduled` (running where they should not). If desired is lower than your node count, selectors or affinity exclude nodes; if desired matches but current is lower, Pods exist but cannot be placed or started (taints, resources, image pulls).",
+    "Updates use `RollingUpdate` (default, `maxUnavailable` 1 per node) or `OnDelete`. A stuck rollout usually means a node's Pod is not becoming Ready, which pauses the whole rollout."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a DaemonSet and compare counts with node count",
+      "why": "Baseline: desired should equal the number of schedulable nodes.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: DaemonSet\nmetadata: {name: agent}\nspec:\n  selector: {matchLabels: {app: agent}}\n  template:\n    metadata: {labels: {app: agent}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      containers:\n      - name: a\n        image: busybox:1.36\n        command: [sleep, '3600']\n        resources: {requests: {cpu: 10m, memory: 8Mi}}\nEOF",
+        "kubectl get nodes",
+        "kubectl -n kl-lab get daemonset agent"
+      ],
+      "expect": "DESIRED equals the number of nodes without NoSchedule taints that the DaemonSet does not tolerate (the control-plane node is usually excluded)."
+    },
+    {
+      "title": "See the control-plane exclusion explained by taints",
+      "why": "The taint is why one node is missing, not a bug.",
+      "commands": [
+        "kubectl get nodes -o custom-columns=NAME:.metadata.name,TAINTS:.spec.taints[*].key",
+        "kubectl -n kl-lab get pods -l app=agent -o wide"
+      ],
+      "expect": "Control-plane nodes show `node-role.kubernetes.io/control-plane`; Pods run only on the others."
+    },
+    {
+      "title": "Include the tainted node with a toleration",
+      "why": "A toleration lets the Pod land on the tainted node, like system agents do.",
+      "commands": [
+        "kubectl -n kl-lab patch daemonset agent --type merge -p '{\"spec\":{\"template\":{\"spec\":{\"tolerations\":[{\"key\":\"node-role.kubernetes.io/control-plane\",\"operator\":\"Exists\",\"effect\":\"NoSchedule\"}]}}}}'",
+        "kubectl -n kl-lab rollout status daemonset/agent --timeout=90s",
+        "kubectl -n kl-lab get daemonset agent"
+      ],
+      "expect": "DESIRED now equals the full node count."
+    },
+    {
+      "title": "Restrict by nodeSelector and watch desired shrink",
+      "why": "Selectors are the other reason counts differ from node count.",
+      "commands": [
+        "kubectl label node $(kubectl get nodes -o jsonpath='{.items[0].metadata.name}') kl-role=edge --overwrite",
+        "kubectl -n kl-lab patch daemonset agent --type merge -p '{\"spec\":{\"template\":{\"spec\":{\"nodeSelector\":{\"kl-role\":\"edge\"}}}}}'",
+        "sleep 8",
+        "kubectl -n kl-lab get daemonset agent"
+      ],
+      "expect": "DESIRED is 1, only the labeled node."
+    },
+    {
+      "title": "Read why a node has no Pod",
+      "why": "`describe` and events list reasons; status counts quantify them.",
+      "commands": [
+        "kubectl -n kl-lab describe daemonset agent | sed -n '/Pods Status/,/Events/p'",
+        "kubectl -n kl-lab get daemonset agent -o jsonpath='{.status}{\"\\n\"}'"
+      ],
+      "expect": "Counts for desired, current, ready, available and misscheduled."
+    },
+    {
+      "title": "Clean up, including the node label",
+      "why": "Node labels live outside the namespace, so they are not removed by the namespace deletion.",
+      "commands": [
+        "kubectl label node $(kubectl get nodes -o jsonpath='{.items[0].metadata.name}') kl-role-",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "The label is removed and the namespace deletion starts."
+    }
+  ],
+  "interviewAnswer": "A DaemonSet runs one Pod on every eligible node, so the replica count follows the node count, while a Deployment holds a fixed number of replicas anywhere. When a node lacks the Pod I compare desired, current and ready counts in the DaemonSet status, then check nodeSelector and affinity, taints versus tolerations (the control-plane taint and custom taints are not tolerated by default), node resource availability, and whether the Pod exists but is failing to start. I fix the constraint or capacity instead of treating it like a replica problem.",
+  "commonMistakes": [
+    "Trying to scale a DaemonSet; it has no replicas field.",
+    "Forgetting tolerations for tainted nodes (control plane, GPU, dedicated pools) and wondering why agents are missing there.",
+    "Using a nodeSelector label that no node has, which silently gives zero desired Pods.",
+    "Giving agent Pods large requests so they do not fit on small nodes.",
+    "Ignoring a stuck RollingUpdate caused by one unhealthy node."
+  ],
+  "followUps": [
+    "How do you roll out a DaemonSet safely with maxUnavailable and maxSurge?",
+    "Why do log and monitoring agents usually tolerate all taints and set a high priority class?",
+    "How does a DaemonSet differ from a static Pod?",
+    "How would you run a Pod on every node of a specific pool only?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

@@ -1,0 +1,145 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "cks-audit-logging",
+  "version": "1.0.0",
+  "title": "Who deleted the production Deployment?",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "A Deployment vanished overnight. How do you find who did it, and how should the cluster be configured so you always can?",
+  "collections": [
+    "cks",
+    "interview"
+  ],
+  "tags": [
+    "audit",
+    "kubernetes",
+    "security"
+  ],
+  "estimatedMinutes": 15,
+  "points": 150,
+  "source": "certification",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "reproductionSteps": [
+    "# kube-apiserver flags: --audit-policy-file=/etc/kubernetes/audit-policy.yaml --audit-log-path=/var/log/kubernetes/audit.log"
+  ],
+  "setupCommands": [
+    "sudo jq 'select(.verb==\"delete\" and .objectRef.resource==\"deployments\") | {user:.user.username, name:.objectRef.name, time:.stageTimestamp}' /var/log/kubernetes/audit.log"
+  ],
+  "hints": [
+    "Audit logs, not events.",
+    "First matching rule wins.",
+    "Do not log Secret contents."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Enable API server audit logging with a policy: Metadata level for most resources, RequestResponse for sensitive writes, None for noisy reads. Ship logs to a SIEM. Investigate with jq on verb/objectRef/user."
+    ],
+    "inefficientApproaches": [
+      "Check kubectl get events.",
+      "Ask in Slack."
+    ],
+    "rootCause": "Without an audit policy the API server records no request history."
+  },
+  "solutionAnalysis": {
+    "optimized": "Enable API server audit logging with a policy: Metadata level for most resources, RequestResponse for sensitive writes, None for noisy reads. Ship logs to a SIEM. Investigate with jq on verb/objectRef/user.",
+    "optimizedWhy": "Audit logs give attributable, durable evidence.",
+    "unoptimized": "Check kubectl get events.\nAsk in Slack.",
+    "unoptimizedWhy": "Events expire and do not identify users."
+  },
+  "solutions": [
+    "Root cause: Without an audit policy the API server records no request history.",
+    "Correct approach: Enable API server audit logging with a policy: Metadata level for most resources, RequestResponse for sensitive writes, None for noisy reads. Ship logs to a SIEM. Investigate with jq on verb/objectRef/user."
+  ],
+  "fixCommands": [
+    "# audit-policy.yaml: rules: [{level: RequestResponse, resources: [{group: apps, resources: [deployments]}], verbs: [delete, patch, update]}, {level: Metadata}]"
+  ],
+  "verifyCommands": [
+    "kubectl delete deploy test && sudo tail -1 /var/log/kubernetes/audit.log | jq .user"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Kubernetes audit logging records API requests: who (`user.username`, groups), what (`verb`, `objectRef`), when and the response status, per stage. It is configured on the API server with `--audit-policy-file` and a backend (`--audit-log-path` with rotation flags, or a webhook), and the policy chooses levels per rule: `None`, `Metadata`, `Request`, `RequestResponse`. The first matching rule wins.",
+    "To answer 'who deleted the Deployment', search the audit log for `verb==delete` and `objectRef.resource==deployments` and the name; the `user.username` and `sourceIPs`/`userAgent` identify the actor. Without an audit policy there is no record (events expire in an hour). A sensible policy: `Metadata` for most resources, `RequestResponse` for sensitive RBAC changes, exclude noisy read-only paths, and never log Secret contents (use Metadata for secrets).",
+    "Static Pod change: edit kube-apiserver.yaml to add flags and mount the policy and log directory via hostPath volumes; keep a backup, since a mistake takes down the API. Ship logs off-node and alert on destructive verbs in production namespaces."
+  ],
+  "walkthrough": [
+    {
+      "title": "Search the audit log for the deletion",
+      "why": "If auditing is already on.",
+      "commands": [
+        "sudo jq 'select(.verb==\"delete\" and .objectRef.resource==\"deployments\") | {time:.requestReceivedTimestamp, user:.user.username, ns:.objectRef.namespace, name:.objectRef.name, ip:.sourceIPs[0], ua:.userAgent}' /var/log/kubernetes/audit/audit.log"
+      ],
+      "expect": "The actor, time, source IP and client."
+    },
+    {
+      "title": "Check whether auditing is enabled",
+      "why": "No flags means no data.",
+      "commands": [
+        "sudo grep -E 'audit-policy-file|audit-log-path' /etc/kubernetes/manifests/kube-apiserver.yaml",
+        "kubectl get events -A --field-selector reason=ScalingReplicaSet | head -3"
+      ],
+      "expect": "Flags present or absent; events are short-lived."
+    },
+    {
+      "title": "Write a policy",
+      "why": "Levels by sensitivity.",
+      "commands": [
+        "sudo mkdir -p /etc/kubernetes/audit && sudo tee /etc/kubernetes/audit/policy.yaml >/dev/null <<'EOF'\napiVersion: audit.k8s.io/v1\nkind: Policy\nomitStages: [RequestReceived]\nrules:\n- level: None\n  users: [\"system:kube-proxy\"]\n  verbs: [watch]\n- level: Metadata\n  resources: [{group: \"\", resources: [\"secrets\", \"configmaps\"]}]\n- level: RequestResponse\n  resources: [{group: \"rbac.authorization.k8s.io\"}]\n- level: Metadata\nEOF"
+      ],
+      "expect": "Policy file created."
+    },
+    {
+      "title": "Enable it on the API server (back up first)",
+      "why": "Add flags and mounts to the static Pod.",
+      "commands": [
+        "sudo cp /etc/kubernetes/manifests/kube-apiserver.yaml /root/kube-apiserver.yaml.bak",
+        "# add: --audit-policy-file=/etc/kubernetes/audit/policy.yaml --audit-log-path=/var/log/kubernetes/audit/audit.log --audit-log-maxage=30 --audit-log-maxbackup=10 --audit-log-maxsize=100",
+        "# add hostPath volumes+mounts for /etc/kubernetes/audit (readOnly) and /var/log/kubernetes/audit",
+        "watch 'sudo crictl ps | grep kube-apiserver'"
+      ],
+      "expect": "API server restarts with auditing."
+    },
+    {
+      "title": "Generate and find an event",
+      "why": "Prove it works.",
+      "commands": [
+        "kubectl create deployment audit-test --image=nginx:1.27-alpine",
+        "kubectl delete deployment audit-test",
+        "sudo jq 'select(.verb==\"delete\" and .objectRef.name==\"audit-test\") | {user:.user.username, verb, code:.responseStatus.code}' /var/log/kubernetes/audit/audit.log"
+      ],
+      "expect": "Your user and code 200."
+    },
+    {
+      "title": "Operate it",
+      "why": "Ship and alert.",
+      "commands": [
+        "# ship to central logging (Fluent Bit/Vector), retain per policy",
+        "# alert: verb in [delete] on deployments/namespaces in production by non-CI users"
+      ],
+      "expect": "Deletions are attributable and alertable."
+    }
+  ],
+  "interviewAnswer": "I search the API audit log for delete verbs on deployments, which gives the user, groups, source IP, client and time. If auditing is not enabled there is no record, so I enable it with an audit policy and log path on the API server (policy rules per sensitivity: Metadata for most and Secrets, RequestResponse for RBAC changes, with noisy reads excluded), mounting the files into the static Pod carefully with a backup, then ship logs off-node with retention and alert on destructive verbs in production.",
+  "commonMistakes": [
+    "Logging everything at RequestResponse.",
+    "No log rotation.",
+    "Forgetting hostPath mounts."
+  ],
+  "followUps": [
+    "Webhook backend?",
+    "Audit stages?",
+    "Cloud-managed audit logs (EKS/GKE)?"
+  ]
+}

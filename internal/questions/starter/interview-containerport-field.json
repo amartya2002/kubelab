@@ -1,0 +1,126 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-containerport-field",
+  "version": "1.0.0",
+  "title": "Does setting containerPort make an application listen on that port?",
+  "type": "interview",
+  "difficulty": "beginner",
+  "description": "No. The containerPort field documents a port and can support named-port references; it does not configure the process or publish a host port by itself. The process must bind the expected address and port, and the Service targetPort must resolve to that listener. Verify sockets and actual requests rather than trusting the declaration.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Separate declaration from reality: look at the process's listening socket, not only the manifest.",
+    "Compare Service `targetPort`, the EndpointSlice port and the port the container actually listens on.",
+    "Test the Pod IP and port directly from another Pod. If it works, the app is fine and the Service mapping is wrong.",
+    "Check the bind address: a server on 127.0.0.1 is invisible outside the Pod."
+  ],
+  "solutions": [
+    "Configure the application and Service consistently, preferably with a named port where that improves clarity."
+  ],
+  "contentStatus": "draft-unverified",
+  "solutionAnalysis": {
+    "optimized": "Configure the application and Service consistently, preferably with a named port where that improves clarity.",
+    "optimizedWhy": "Matching the process's real listener, the declared (preferably named) port and the Service targetPort makes the path explicit and verifiable, so the fix is one consistent change.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Trusting the declaration alone hides mismatches until traffic fails, and editing the Service to a guessed number without checking the listener only moves the problem."
+  },
+  "deepDive": [
+    "`ports[].containerPort` is metadata. It is informational for humans and tools, and it enables named ports (`name: http`) that Services, probes and NetworkPolicies can reference. It does not open, bind or publish anything: a container that does not list any port can still receive traffic on any port its process listens on, and a container that lists `containerPort: 8080` while the process listens on 3000 is simply misdocumented.",
+    "Traffic reaches a process only when three things agree. The process must listen on the right address and port (`0.0.0.0:3000`, not `127.0.0.1:3000`, which is not reachable from outside the Pod's network namespace). A Service's `targetPort` must resolve to that port (a number, or a name matching a container port name). And nothing in between (NetworkPolicy, mesh sidecar, probes) may block it. `hostPort` is the field that actually maps a node port to the container, and it has scheduling consequences, so it is discouraged.",
+    "The mismatch is one of the most common production issues: Service `targetPort: 8080` and the app on 3000 gives connection refused through the Service, while `kubectl port-forward pod/x 3000` works. Another is a process bound to localhost, where it works from `kubectl exec` and fails from every other Pod. Named ports make the Service-to-Pod mapping robust because you can change the number in one place.",
+    "To verify, look at the socket (`ss -ltn`/`netstat`) or probe from another Pod, not at the manifest."
+  ],
+  "walkthrough": [
+    {
+      "title": "Run a server on port 3000 but declare containerPort 8080",
+      "why": "The declaration is wrong on purpose. If containerPort configured anything, the Pod would listen on 8080.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: server\n  labels: {app: server}\nspec:\n  terminationGracePeriodSeconds: 1\n  containers:\n  - name: c\n    image: busybox:1.36\n    command: [sh, -c, 'while true; do echo -e \"HTTP/1.1 200 OK\\r\\n\\r\\nhello\" | nc -l -p 3000; done']\n    ports:\n    - {name: http, containerPort: 8080}\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/server --timeout=90s"
+      ],
+      "expect": "Pod Running, declared port 8080, actual listener 3000."
+    },
+    {
+      "title": "Look at the actual listening sockets",
+      "why": "Sockets are the ground truth for what the process serves.",
+      "commands": [
+        "kubectl -n kl-lab exec server -- sh -c 'netstat -ltn'"
+      ],
+      "expect": "A LISTEN entry on `:::3000` (all addresses). There is nothing on 8080 even though containerPort says so."
+    },
+    {
+      "title": "Create a Service that follows the declaration (the usual mistake)",
+      "why": "A Service using the named port resolves to 8080, which nothing listens on.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Service\nmetadata: {name: server}\nspec:\n  selector: {app: server}\n  ports:\n  - {port: 80, targetPort: http}\nEOF",
+        "kubectl -n kl-lab run client --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/client --timeout=90s",
+        "kubectl -n kl-lab exec client -- wget -qO- -T 3 http://server"
+      ],
+      "expect": "`wget: can't connect to remote host: Connection refused`: DNS and the Service are fine, but the target port has no listener."
+    },
+    {
+      "title": "Find the mismatch from evidence",
+      "why": "Compare EndpointSlice ports with the process's real listener.",
+      "commands": [
+        "kubectl -n kl-lab get endpointslice -l kubernetes.io/service-name=server -o jsonpath='{.items[0].ports}{\"\\n\"}'",
+        "kubectl -n kl-lab exec client -- wget -qO- -T 3 http://$(kubectl -n kl-lab get pod server -o jsonpath='{.status.podIP}'):3000"
+      ],
+      "expect": "The EndpointSlice port is 8080. The direct request to Pod IP:3000 prints `hello`, proving the app works and only the declared mapping is wrong."
+    },
+    {
+      "title": "Fix the declaration and the Service together",
+      "why": "Keep the port name and the number consistent so future changes happen in one place.",
+      "commands": [
+        "kubectl -n kl-lab delete pod server --wait=true",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: server\n  labels: {app: server}\nspec:\n  terminationGracePeriodSeconds: 1\n  containers:\n  - name: c\n    image: busybox:1.36\n    command: [sh, -c, 'while true; do echo -e \"HTTP/1.1 200 OK\\r\\n\\r\\nhello\" | nc -l -p 3000; done']\n    ports:\n    - {name: http, containerPort: 3000}\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/server --timeout=90s"
+      ],
+      "expect": "Pod is recreated with containerPort 3000."
+    },
+    {
+      "title": "Verify through the Service",
+      "why": "The test must use the same path as real clients.",
+      "commands": [
+        "kubectl -n kl-lab exec client -- wget -qO- -T 3 http://server"
+      ],
+      "expect": "`hello`."
+    }
+  ],
+  "interviewAnswer": "No. containerPort is documentation and enables named ports; the process must actually bind the port, and it must listen on 0.0.0.0, not only on localhost. Traffic works when three things agree: the listener, the Service targetPort (number or port name) and any policy or mesh in between. When a Service returns connection refused I compare the EndpointSlice port with the real listening socket and test the Pod IP directly. I prefer named ports so the Service references a name and the number lives in one place.",
+  "commonMistakes": [
+    "Believing that adding containerPort makes the application listen on that port or exposes it outside the Pod.",
+    "Setting Service targetPort to a number that differs from the app's real listening port.",
+    "Binding the server to localhost and testing only from inside the container.",
+    "Using hostPort as a general exposure mechanism; it limits scheduling and bypasses Services.",
+    "Using a port name in the Service that does not exist in the Pod, which leaves the Service with no resolvable endpoints."
+  ],
+  "followUps": [
+    "What does `hostPort` do and why is it discouraged?",
+    "How do named ports make rolling upgrades with changed port numbers safer?",
+    "How does `kubectl port-forward` differ from a Service for debugging?",
+    "Why does a server bound to 127.0.0.1 fail readiness probes that use the Pod IP?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

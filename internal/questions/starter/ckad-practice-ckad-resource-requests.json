@@ -1,0 +1,143 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "ckad-practice-ckad-resource-requests",
+  "version": "1.0.0",
+  "title": "Set workload resource requests and limits",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "A namespace experiences noisy-neighbor CPU use and memory OOM kills; define realistic container resources.",
+  "collections": [
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "ckad",
+    "practice",
+    "application-environment-configuration-and-security"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl top pods -n app; kubectl describe pod POD -n app"
+  ],
+  "hints": [
+    "Requests drive scheduling; limits enforce: CPU is throttled, memory exceeding the limit is OOM-killed.",
+    "Measure with `kubectl top`, monitoring history and `lastState.terminated.reason`.",
+    "QoS classes: Guaranteed, Burstable, BestEffort; BestEffort is evicted first.",
+    "Add `LimitRange` defaults and a `ResourceQuota` to keep the namespace consistent."
+  ],
+  "solutions": [
+    "Set measured CPU/memory requests and a justified memory limit per container; compare observed usage and scheduling outcomes."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Set measured CPU/memory requests and a justified memory limit per container; compare observed usage and scheduling outcomes.",
+    "optimizedWhy": "Measured requests and limits give accurate scheduling, fair sharing and protection from OOM kills without wasting capacity.",
+    "unoptimized": "Copying huge limits from node capacity can allow one workload to starve neighbors.",
+    "unoptimizedWhy": "Guessed or missing values cause noisy neighbors, throttling, OOM kills and poor bin-packing."
+  },
+  "certificationDomains": {
+    "ckad": "Application Environment, Configuration and Security"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "Requests are what the scheduler reserves and what the cgroup uses for CPU weight; limits are enforcement ceilings. A container exceeding its CPU limit is throttled (slowed); exceeding its memory limit is OOM-killed (`OOMKilled`, exit code 137). Memory is not compressible, CPU is. QoS classes derive from these: Guaranteed (requests equal limits for all containers and both resources), Burstable (some request set), BestEffort (none); under node pressure BestEffort and over-request Burstable Pods are evicted first.",
+    "'Noisy neighbor CPU use and memory OOM kills' suggests missing or unrealistic values. Measure first: `kubectl top pods` (needs metrics-server), historical usage from monitoring (p95/p99 over a week), and OOM evidence from `kubectl describe pod` (`Last State: Terminated Reason: OOMKilled`). Then set requests near typical steady usage (p50-p90) so scheduling is realistic, memory limit above the peak with headroom (often equal to the request for predictability), and consider omitting CPU limits or setting them generously to avoid throttling while keeping CPU requests accurate so the share is fair.",
+    "Complement with namespace controls: `LimitRange` for defaults and min/max per container, and `ResourceQuota` for namespace totals. Requests that are too high waste capacity; too low causes overcommit and evictions. JVM and similar runtimes need memory limits aligned with heap settings. VPA in recommendation mode helps tune values; HPA scales replicas on CPU utilization relative to requests, so requests influence autoscaling."
+  ],
+  "walkthrough": [
+    {
+      "title": "Observe current usage",
+      "why": "Needs metrics-server; on kind install it or skip to describe.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl top nodes 2>&1 | head -3",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab get pod -l app=web -o jsonpath='{.items[0].status.qosClass}{\"\\n\"}'"
+      ],
+      "expect": "`BestEffort`: no requests or limits."
+    },
+    {
+      "title": "Set requests and limits",
+      "why": "Realistic requests and a memory limit with headroom.",
+      "commands": [
+        "kubectl -n kl-lab set resources deployment/web --requests=cpu=50m,memory=64Mi --limits=memory=128Mi",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s",
+        "kubectl -n kl-lab get pod -l app=web -o jsonpath='{.items[0].status.qosClass} {.items[0].spec.containers[0].resources}{\"\\n\"}'"
+      ],
+      "expect": "`Burstable` and the resource block."
+    },
+    {
+      "title": "Reproduce an OOM kill with a too-small memory limit",
+      "why": "The container exceeds its limit and is killed.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: hog}\nspec:\n  terminationGracePeriodSeconds: 1\n  containers:\n  - name: c\n    image: polinux/stress:1.0.4\n    command: [stress]\n    args: ['--vm', '1', '--vm-bytes', '150M', '--vm-hang', '1']\n    resources:\n      requests: {memory: 32Mi}\n      limits: {memory: 64Mi}\nEOF",
+        "sleep 20",
+        "kubectl -n kl-lab get pod hog",
+        "kubectl -n kl-lab get pod hog -o jsonpath='{.status.containerStatuses[0].lastState.terminated.reason} exit={.status.containerStatuses[0].lastState.terminated.exitCode}{\"\\n\"}'"
+      ],
+      "expect": "`OOMKilled` with exit code 137 and CrashLoopBackOff."
+    },
+    {
+      "title": "Fix by raising the memory limit to a measured value",
+      "why": "Use observed peak plus headroom; here the peak is about 150M.",
+      "commands": [
+        "kubectl -n kl-lab delete pod hog --wait=true",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: hog}\nspec:\n  terminationGracePeriodSeconds: 1\n  containers:\n  - name: c\n    image: polinux/stress:1.0.4\n    command: [stress]\n    args: ['--vm', '1', '--vm-bytes', '150M', '--vm-hang', '1']\n    resources:\n      requests: {memory: 200Mi}\n      limits: {memory: 256Mi}\nEOF",
+        "sleep 20",
+        "kubectl -n kl-lab get pod hog"
+      ],
+      "expect": "Running, no restarts."
+    },
+    {
+      "title": "Observe CPU throttling with a limit",
+      "why": "CPU limits slow the process rather than kill it.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: cpuhog}\nspec:\n  terminationGracePeriodSeconds: 1\n  containers:\n  - name: c\n    image: polinux/stress:1.0.4\n    command: [stress]\n    args: ['--cpu', '2']\n    resources: {requests: {cpu: 100m}, limits: {cpu: 200m}}\nEOF",
+        "sleep 20",
+        "kubectl -n kl-lab exec cpuhog -- sh -c 'cat /sys/fs/cgroup/cpu.stat | grep -E \"nr_throttled|throttled_usec\"'"
+      ],
+      "expect": "`nr_throttled` growing: the container is throttled to 0.2 CPU."
+    },
+    {
+      "title": "Add namespace defaults with a LimitRange, then clean up",
+      "why": "Defaults prevent BestEffort Pods.",
+      "commands": [
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: LimitRange\nmetadata: {name: defaults}\nspec:\n  limits:\n  - type: Container\n    defaultRequest: {cpu: 50m, memory: 64Mi}\n    default: {memory: 256Mi}\nEOF",
+        "kubectl -n kl-lab run defaulted --image=busybox:1.36 --restart=Never --overrides='{\"spec\":{\"terminationGracePeriodSeconds\":1,\"containers\":[{\"name\":\"c\",\"image\":\"busybox:1.36\",\"command\":[\"sleep\",\"3600\"]}]}}'",
+        "kubectl -n kl-lab get pod defaulted -o jsonpath='{.spec.containers[0].resources}{\"\\n\"}'",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Defaults injected into the new Pod. Lab removed."
+    }
+  ],
+  "interviewAnswer": "I measure first with kubectl top, monitoring history and OOMKilled evidence, then set requests near typical steady usage so scheduling and fair CPU sharing are realistic, and a memory limit with headroom above the observed peak, usually equal to or modestly above the request. I treat CPU limits carefully because they throttle, often keeping accurate CPU requests and generous or no CPU limits, and I add LimitRange defaults and ResourceQuota at the namespace level. I verify QoS class, restarts and OOM events afterwards and revisit values with usage data over time.",
+  "commonMistakes": [
+    "Guessing values instead of measuring.",
+    "Setting memory limits below real peaks.",
+    "Tight CPU limits that cause latency from throttling.",
+    "Requests far above usage, wasting capacity.",
+    "No defaults at namespace level, so BestEffort Pods appear."
+  ],
+  "followUps": [
+    "How does the HPA use CPU requests?",
+    "What does the Vertical Pod Autoscaler recommend and how do you use it?",
+    "How does the kubelet choose eviction order under memory pressure?",
+    "Why do JVM-based apps need heap settings aligned with limits?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

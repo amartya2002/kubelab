@@ -1,0 +1,172 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-namespace-resourcequota-exceeded",
+  "version": "1.0.0",
+  "title": "Pod creation is denied by namespace ResourceQuota",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A ResourceQuota limits requests.memory to 256Mi while the Deployment asks for 512Mi per replica. Compare quota usage with Pod requests and make an authorized, scoped adjustment.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "namespace"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure from the included Kubernetes manifests.",
+    "Use API status, controller events, and kubectl output to find the failing dependency.",
+    "Apply a scoped repair and verify the healthy state."
+  ],
+  "prerequisites": [
+    "A disposable cluster with kubectl access and permission to create namespace-scoped workloads.",
+    "Some image-based cases require outbound registry access."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"ResourceQuota\",\"metadata\":{\"name\":\"compute-budget\"},\"spec\":{\"hard\":{\"requests.memory\":\"256Mi\",\"pods\":\"10\"}}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"name\":\"http\",\"containerPort\":80}],\"resources\":{\"requests\":{\"memory\":\"512Mi\"}}}],\"terminationGracePeriodSeconds\":1}}}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl describe resourcequota compute-budget -n kl-question-lab",
+    "kubectl get events -n kl-question-lab --sort-by=.lastTimestamp",
+    "kubectl get deployment web -n kl-question-lab"
+  ],
+  "expectedSymptoms": [
+    "ReplicaSet events show Pod admission rejected because the memory request exceeds quota."
+  ],
+  "reproductionSteps": [
+    "Create an isolated namespace: `kubectl create namespace kl-question-lab`",
+    "Download the setup YAML from this question, then apply it: `kubectl apply --namespace kl-question-lab --filename trouble-namespace-resourcequota-exceeded.yaml`",
+    "Observe the broken state with the investigation commands shown below.",
+    "Apply the optimized repair, then check the healthy-state conditions.",
+    "Remove the scenario: `kubectl delete namespace kl-question-lab`"
+  ],
+  "hints": [
+    "The Deployment is accepted; the ReplicaSet reports the failure.",
+    "Event shows requested/used/limited.",
+    "Right-size before raising quota."
+  ],
+  "solutions": [
+    "Right-size the workload request to its measured need or have the quota owner revise the namespace budget; verify a ReplicaSet Pod is admitted. Do not remove resource accounting blindly.",
+    "Root cause: A ResourceQuota limits requests.memory to 256Mi while the Deployment asks for 512Mi per replica. Compare quota usage with Pod requests and make an authorized, scoped adjustment."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Right-size the workload request to its measured need or have the quota owner revise the namespace budget; verify a ReplicaSet Pod is admitted. Do not remove resource accounting blindly.",
+    "optimizedWhy": "Reducing demand to fit the approved budget restores the workload without weakening controls.",
+    "unoptimized": "Remove all requests from workloads or delete the quota without confirming namespace ownership and capacity.",
+    "unoptimizedWhy": "Removing the quota defeats fairness for the whole cluster."
+  },
+  "healthyStateChecks": [
+    "The owning workload reaches its intended Available/Complete state.",
+    "The resource-specific condition described in the scenario is cleared."
+  ],
+  "brokenStateVerification": [
+    "ReplicaSet events show Pod admission rejected because the memory request exceeds quota."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl describe resourcequota compute-budget -n kl-question-lab",
+      "kubectl get events -n kl-question-lab --sort-by=.lastTimestamp",
+      "kubectl get deployment web -n kl-question-lab"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the disposable scenario namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Environment, Configuration and Security"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "ResourceQuota is enforced at admission. A Deployment is accepted, but its ReplicaSet fails to create Pods with `forbidden: exceeded quota` when requests exceed what is left (`requests.memory` hard 256Mi vs 512Mi per replica means zero Pods can ever fit).",
+    "The message states requested, used and limited values. Fix demand (lower requests) or have the quota raised through approval, not by deleting the quota.",
+    "If the quota covers limits/requests, every Pod must declare them or get LimitRange defaults."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Quota of 256Mi requested memory; Pods each ask for 512Mi.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: ResourceQuota\nmetadata: {name: compute-budget}\nspec:\n  hard: {requests.memory: 256Mi, requests.cpu: '2', limits.memory: 1Gi}\nEOF",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  replicas: 2\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      containers:\n      - name: c\n        image: nginx:1.27-alpine\n        resources: {requests: {memory: 512Mi, cpu: 50m}, limits: {memory: 512Mi}}\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 8",
+        "kubectl -n kl-lab get deploy web",
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "READY 0/2, no Pods."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab describe resourcequota compute-budget",
+        "kubectl -n kl-lab get events --sort-by=.lastTimestamp | grep -i quota | tail -2"
+      ],
+      "expect": "`exceeded quota: compute-budget, requested: requests.memory=512Mi, used: 0, limited: requests.memory=256Mi`."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab set resources deployment/web --requests=cpu=50m,memory=96Mi --limits=memory=128Mi",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s"
+      ],
+      "expect": "Two Pods at 96Mi each fit within 256Mi."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab describe resourcequota compute-budget | sed -n '/Resource/,$p'",
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "Used below Hard; 2/2 Running."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "Pods are rejected at admission because requests exceed the namespace quota. I read the quota's Used and Hard values and the exceeded-quota event, fix the demand by right-sizing requests (or request a quota increase through the proper process), and verify the Pods run and usage is below the hard limit.",
+  "commonMistakes": [
+    "Deleting the quota.",
+    "Looking only at the Deployment.",
+    "Ignoring rollout surge headroom."
+  ],
+  "followUps": [
+    "How do LimitRanges interact?",
+    "Scoped quotas?",
+    "How to alert before quota is hit?"
+  ]
+}

@@ -1,0 +1,150 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "k8s-pod-anti-affinity-ha",
+  "version": "1.0.0",
+  "title": "All replicas land on the same node",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A 3-replica API went fully down when one node died: all replicas were on that node. Prevent this.",
+  "collections": [
+    "cka",
+    "ckad",
+    "interview"
+  ],
+  "tags": [
+    "high-availability",
+    "kubernetes",
+    "scheduling"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "kubectl get pods -o wide shows the same NODE for all replicas."
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab && kubectl config set-context --current --namespace kl-lab",
+    "kubectl create deployment api --image=nginx:1.27-alpine --replicas=3",
+    "kubectl get pods -o wide"
+  ],
+  "setupCommands": [
+    "kubectl get pods -l app=api -o wide"
+  ],
+  "hints": [
+    "Look at node placement.",
+    "Spread constraints vs anti-affinity.",
+    "Mind capacity."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Add topologySpreadConstraints (maxSkew 1, topologyKey kubernetes.io/hostname and topology.kubernetes.io/zone) or preferred podAntiAffinity; add a PDB."
+    ],
+    "inefficientApproaches": [
+      "Use required anti-affinity with more replicas than nodes."
+    ],
+    "rootCause": "Default scheduling scores spread but does not guarantee it."
+  },
+  "solutionAnalysis": {
+    "optimized": "Add topologySpreadConstraints (maxSkew 1, topologyKey kubernetes.io/hostname and topology.kubernetes.io/zone) or preferred podAntiAffinity; add a PDB.",
+    "optimizedWhy": "Spread across failure domains removes the single-node failure.",
+    "unoptimized": "Use required anti-affinity with more replicas than nodes.",
+    "unoptimizedWhy": "Default scheduling can colocate everything."
+  },
+  "solutions": [
+    "Root cause: Default scheduling scores spread but does not guarantee it.",
+    "Correct approach: Add topologySpreadConstraints (maxSkew 1, topologyKey kubernetes.io/hostname and topology.kubernetes.io/zone) or preferred podAntiAffinity; add a PDB."
+  ],
+  "fixCommands": [
+    "kubectl patch deploy api -p '{\"spec\":{\"template\":{\"spec\":{\"topologySpreadConstraints\":[{\"maxSkew\":1,\"topologyKey\":\"kubernetes.io/hostname\",\"whenUnsatisfiable\":\"ScheduleAnyway\",\"labelSelector\":{\"matchLabels\":{\"app\":\"api\"}}}]}}}}'"
+  ],
+  "verifyCommands": [
+    "kubectl get pods -l app=api -o wide"
+  ],
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling"
+  },
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false",
+      "kubectl get namespace kl-lab   # NotFound once finished"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Without constraints the scheduler may place all replicas on one node, making that node a single point of failure. Use `podAntiAffinity` (required for hard guarantees, preferred for soft) or, better, `topologySpreadConstraints` keyed on hostname and zone.",
+    "Hard anti-affinity with more replicas than nodes leaves Pods Pending; spread constraints with `maxSkew: 1` allow more than one per domain while staying balanced. Add a PDB and enough capacity.",
+    "Check placement with `get pods -o wide`."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "No placement constraints.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment api --image=nginx:1.27-alpine --replicas=3",
+        "kubectl -n kl-lab rollout status deployment/api --timeout=90s"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab get pods -l app=api -o wide"
+      ],
+      "expect": "Replicas may share nodes."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get deploy api -o jsonpath='{.spec.template.spec.affinity} {.spec.template.spec.topologySpreadConstraints}{\"\\n\"}'"
+      ],
+      "expect": "No affinity or spread constraints."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab patch deployment api --type=merge -p '{\"spec\":{\"template\":{\"spec\":{\"topologySpreadConstraints\":[{\"maxSkew\":1,\"topologyKey\":\"kubernetes.io/hostname\",\"whenUnsatisfiable\":\"DoNotSchedule\",\"labelSelector\":{\"matchLabels\":{\"app\":\"api\"}}}]}}}}'",
+        "kubectl -n kl-lab rollout status deployment/api --timeout=120s"
+      ],
+      "expect": "Spread across nodes."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get pods -l app=api -o wide",
+        "kubectl -n kl-lab get pods -l app=api -o jsonpath='{range .items[*]}{.spec.nodeName}{\"\\n\"}{end}' | sort | uniq -c"
+      ],
+      "expect": "As evenly spread as the node count allows."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "I add topologySpreadConstraints on hostname (and zone) with maxSkew 1, or podAntiAffinity when one-per-node is required, add a PDB and enough capacity, and verify with get pods -o wide that replicas span nodes. Hard anti-affinity beyond node count would leave Pods Pending.",
+  "commonMistakes": [
+    "Hard anti-affinity with too many replicas.",
+    "Wrong selector.",
+    "Forgetting zones."
+  ],
+  "followUps": [
+    "minDomains?",
+    "Descheduler?",
+    "Cluster autoscaler?"
+  ]
+}

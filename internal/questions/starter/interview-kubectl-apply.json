@@ -1,0 +1,129 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-kubectl-apply",
+  "version": "1.0.0",
+  "title": "What is the difference between declarative apply and imperative create/edit workflows?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Declarative apply communicates desired object configuration and is suited to repeatable, version-controlled changes, though behavior depends on the apply mode and field ownership. Imperative commands are useful for targeted operations and inspection but can make configuration drift harder to reproduce. Server-side apply tracks field managers and conflicts. Choose an approach that preserves a clear source of truth and review the diff before high-impact changes.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes behavior.",
+    "Identify the evidence that distinguishes likely causes.",
+    "Choose a safe remediation and state how to verify it."
+  ],
+  "hints": [
+    "Ask where the desired state lives and how another operator would reproduce the change.",
+    "`kubectl diff -f` and `--dry-run=server` show what an apply would do without persisting it.",
+    "Check `metadata.managedFields` and the last-applied annotation when a field changes back or conflicts.",
+    "Decide field ownership explicitly (for example HPA owns replicas, so omit it from manifests)."
+  ],
+  "solutions": [
+    "Keep manifests or another declarative source under review, use server-side dry-run/diff where supported, and understand field ownership before resolving apply conflicts."
+  ],
+  "contentStatus": "draft-unverified",
+  "solutionAnalysis": {
+    "optimized": "Keep manifests or another declarative source under review, use server-side dry-run/diff where supported, and understand field ownership before resolving apply conflicts.",
+    "optimizedWhy": "Reviewed manifests, diffs and dry-runs make every change visible and reproducible, and explicit field ownership prevents controllers and humans from silently overwriting one another.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Ad hoc imperative edits cannot be reviewed or reproduced, and they are silently reverted or conflict the next time a declarative tool applies the manifest."
+  },
+  "deepDive": [
+    "Imperative commands (`kubectl create`, `run`, `expose`, `scale`, `edit`, `patch`) change the live object directly. They are quick for inspection, experiments and emergency fixes, but the intent is not recorded anywhere reviewable, so another person cannot reproduce the state and drift appears. Declarative workflows (`kubectl apply -f`, Kustomize, Helm, GitOps tools) keep manifests in version control as the source of truth and apply them repeatedly.",
+    "Client-side apply stores the last applied configuration in the `kubectl.kubernetes.io/last-applied-configuration` annotation and computes a three-way merge between the last applied, the live object and the new manifest. Fields removed from the manifest are deleted from the object only if they were in the last-applied annotation, which explains why a manually added field survives apply. Server-side apply (`--server-side`) moves that logic into the API server: each field has a manager recorded in `metadata.managedFields`, and applying different values for a field owned by another manager returns a conflict, which you resolve with `--force-conflicts` after deciding who should own it.",
+    "Use `kubectl diff -f` to see what apply would change, and `--dry-run=server` to run admission and validation without persisting. Use `kubectl apply --prune` or tools with garbage collection (Argo CD, Flux) to delete resources removed from Git. Mixing `kubectl edit` or `scale` with applied manifests creates drift; GitOps controllers will revert it, which looks like 'my change disappeared'.",
+    "Rules of thumb: production state comes from reviewed manifests, imperative commands are for read-only debugging or declared break-glass actions that are afterward written back to Git, and ownership conflicts (HPA vs `replicas`, operator vs manual edit) are resolved by deciding the single owner of each field."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create an object imperatively and look at what is stored",
+      "why": "No last-applied annotation exists for imperative create.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create deployment web --image=nginx:1.27-alpine --replicas=2",
+        "kubectl -n kl-lab get deployment web -o jsonpath='{.metadata.annotations}{\"\\n\"}'"
+      ],
+      "expect": "No `kubectl.kubernetes.io/last-applied-configuration` annotation."
+    },
+    {
+      "title": "Apply a manifest declaratively and see the annotation",
+      "why": "Client-side apply records the applied config.",
+      "commands": [
+        "cat > /tmp/web.yaml <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web2}\nspec:\n  replicas: 2\n  selector: {matchLabels: {app: web2}}\n  template:\n    metadata: {labels: {app: web2}}\n    spec:\n      containers:\n      - {name: web, image: 'nginx:1.27-alpine'}\nEOF",
+        "kubectl -n kl-lab apply -f /tmp/web.yaml",
+        "kubectl -n kl-lab get deployment web2 -o jsonpath='{.metadata.annotations.kubectl\\.kubernetes\\.io/last-applied-configuration}{\"\\n\"}' | head -c 200"
+      ],
+      "expect": "`deployment.apps/web2 created` and a JSON annotation with the applied configuration."
+    },
+    {
+      "title": "Preview a change with diff before applying",
+      "why": "Review the change before it happens.",
+      "commands": [
+        "sed -i.bak 's/replicas: 2/replicas: 3/' /tmp/web.yaml",
+        "kubectl -n kl-lab diff -f /tmp/web.yaml",
+        "kubectl -n kl-lab apply --dry-run=server -f /tmp/web.yaml"
+      ],
+      "expect": "A unified diff showing `-  replicas: 2` and `+  replicas: 3`, and `deployment.apps/web2 configured (server dry run)`."
+    },
+    {
+      "title": "Create drift imperatively, then re-apply",
+      "why": "A manual change that the manifest also manages is overwritten; one it does not manage survives.",
+      "commands": [
+        "kubectl -n kl-lab scale deployment web2 --replicas=5",
+        "kubectl -n kl-lab label deployment web2 owner=hand",
+        "kubectl -n kl-lab apply -f /tmp/web.yaml",
+        "kubectl -n kl-lab get deployment web2 -o jsonpath='replicas={.spec.replicas} labels={.metadata.labels}{\"\\n\"}'"
+      ],
+      "expect": "replicas returns to 3 (managed by the manifest) while the label `owner=hand` survives (not in last-applied)."
+    },
+    {
+      "title": "Use server-side apply and see field ownership",
+      "why": "managedFields records who owns what, and conflicts become explicit.",
+      "commands": [
+        "kubectl -n kl-lab apply --server-side --field-manager=gitops -f /tmp/web.yaml --force-conflicts",
+        "kubectl -n kl-lab get deployment web2 --show-managed-fields -o jsonpath='{range .metadata.managedFields[*]}{.manager}{\" \"}{.operation}{\"\\n\"}{end}'"
+      ],
+      "expect": "Several managers listed, including `gitops` with operation Apply."
+    },
+    {
+      "title": "Provoke a conflict",
+      "why": "A different manager applying a different value for an owned field fails unless forced.",
+      "commands": [
+        "kubectl -n kl-lab apply --server-side --field-manager=someone-else -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web2}\nspec: {replicas: 7}\nEOF",
+        "kubectl delete namespace kl-lab --wait=false; rm -f /tmp/web.yaml /tmp/web.yaml.bak"
+      ],
+      "expect": "`Apply failed with 1 conflict: conflict with \"gitops\": .spec.replicas`. Then the lab is removed."
+    }
+  ],
+  "interviewAnswer": "Declarative apply records desired state in manifests that can be reviewed, versioned and reapplied, so the source of truth is clear and others can reproduce it. Imperative create, edit and scale are fine for inspection and emergency fixes but leave no record and cause drift. Client-side apply uses a last-applied annotation for three-way merges; server-side apply tracks field managers and reports conflicts, which I resolve by deciding the single owner of each field. I use diff and server-side dry-run before changes, and for GitOps I make Git the only writer, so manual edits are either written back to Git or reverted by the controller.",
+  "commonMistakes": [
+    "Fixing production with `kubectl edit` and never updating Git, so the next deployment reverts the fix.",
+    "Mixing imperative and declarative changes on the same fields, then being surprised by overwrites.",
+    "Using `--force-conflicts` or `kubectl replace --force` without understanding which manager loses a field.",
+    "Keeping `replicas` in the manifest while an HPA also manages it.",
+    "Applying without a diff or dry-run to a shared cluster."
+  ],
+  "followUps": [
+    "What is the difference between client-side and server-side apply?",
+    "How does Kustomize or Helm change this workflow?",
+    "How does `kubectl apply --prune` decide what to delete?",
+    "How do GitOps controllers detect and correct drift?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

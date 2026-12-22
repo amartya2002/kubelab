@@ -1,0 +1,163 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-pod-oversized-cpu-request",
+  "version": "1.0.0",
+  "title": "Pod is unschedulable because its CPU request exceeds node capacity",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "The Pod requests more CPU than any node can provide. Compare requests to allocatable capacity and correct the workload sizing or capacity plan.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "pod"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure from the included Kubernetes manifests.",
+    "Use controller status and recent events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster with kubectl access and permission to create namespaced resources."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"web\",\"labels\":{\"app\":\"web\"}},\"spec\":{\"restartPolicy\":\"Always\",\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"resources\":{\"requests\":{\"cpu\":\"100\"}}}]}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl describe pod web -n kl-question-lab",
+    "kubectl get nodes -o custom-columns=NAME:.metadata.name,CPU:.status.allocatable.cpu"
+  ],
+  "expectedSymptoms": [
+    "Scheduler reports Insufficient cpu for every eligible node."
+  ],
+  "reproductionSteps": [
+    "Create an isolated namespace: `kubectl create namespace kl-question-lab`",
+    "Download this question’s YAML and apply it: `kubectl apply --namespace kl-question-lab --filename trouble-pod-oversized-cpu-request.yaml`",
+    "Observe the failure using the investigation commands shown below.",
+    "Apply the repair, verify the healthy-state checks, then remove the namespace: `kubectl delete namespace kl-question-lab`"
+  ],
+  "hints": [
+    "`Insufficient cpu`.",
+    "Compare with allocatable.",
+    "Check units: 100 vs 100m."
+  ],
+  "solutions": [
+    "Set a realistic CPU request based on the workload and node allocatable capacity, then verify scheduling and usage. Do not infer a production value from this deliberately impossible 100-core request.",
+    "Root cause: The Pod requests more CPU than any node can provide. Compare requests to allocatable capacity and correct the workload sizing or capacity plan."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Set a realistic CPU request based on the workload and node allocatable capacity, then verify scheduling and usage. Do not infer a production value from this deliberately impossible 100-core request.",
+    "optimizedWhy": "Right-sized requests schedule and keep accurate capacity planning.",
+    "unoptimized": "Remove all requests from workloads or add arbitrary nodes before checking resource requirements.",
+    "unoptimizedWhy": "Deleting requests yields BestEffort Pods and poor scheduling."
+  },
+  "healthyStateChecks": [
+    "The controller reports the expected healthy/available state.",
+    "The scenario-specific failure condition is cleared."
+  ],
+  "brokenStateVerification": [
+    "Scheduler reports Insufficient cpu for every eligible node."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl describe pod web -n kl-question-lab",
+      "kubectl get nodes -o custom-columns=NAME:.metadata.name,CPU:.status.allocatable.cpu"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the isolated namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Workloads & Scheduling"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "The scheduler places Pods only where `allocatable - already requested` covers the Pod's requests. A CPU request larger than any node's allocatable yields `Insufficient cpu` and Pending forever; preemption cannot help.",
+    "Compare with `kubectl get nodes -o custom-columns=...allocatable.cpu`. Fix by right-sizing the request to real usage (millicores), or add nodes with enough capacity if the need is genuine.",
+    "Remember 1 CPU = 1000m; a typo like `cpu: 100` means 100 cores."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Request `cpu: 100` (100 cores) instead of 100m.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: web}\nspec:\n  terminationGracePeriodSeconds: 1\n  containers: [{name: c, image: 'nginx:1.27-alpine', resources: {requests: {cpu: '100'}}}]\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 6",
+        "kubectl -n kl-lab get pod web"
+      ],
+      "expect": "`Pending`."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab describe pod web | grep -A2 FailedScheduling",
+        "kubectl get nodes -o custom-columns=NAME:.metadata.name,CPU:.status.allocatable.cpu"
+      ],
+      "expect": "`Insufficient cpu`; nodes have a few cores."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab delete pod web --wait=true",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata: {name: web}\nspec:\n  terminationGracePeriodSeconds: 1\n  containers: [{name: c, image: 'nginx:1.27-alpine', resources: {requests: {cpu: 100m}}}]\nEOF",
+        "kubectl -n kl-lab wait --for=condition=Ready pod/web --timeout=60s"
+      ],
+      "expect": "Runs."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get pod web -o wide"
+      ],
+      "expect": "Running on a node."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "The CPU request exceeds every node's allocatable CPU, so the scheduler cannot place the Pod. I compare the FailedScheduling message with node allocatable, check for a unit typo, right-size the request (or add capacity if the demand is real), and verify placement.",
+  "commonMistakes": [
+    "Unit typos.",
+    "Removing requests entirely.",
+    "Expecting preemption to help."
+  ],
+  "followUps": [
+    "Allocatable vs capacity?",
+    "How do requests affect HPA?",
+    "Cluster autoscaler behavior?"
+  ]
+}

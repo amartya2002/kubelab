@@ -1,0 +1,165 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-readiness-probe-wrong-host",
+  "version": "1.0.0",
+  "title": "Readiness probe fails because it sends an incorrect Host header",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "The application serves requests only for its configured virtual host, but the readiness probe uses an unrelated Host header. Match the probe to the app contract.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "readiness"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the failure from the included Kubernetes manifests.",
+    "Use controller status and recent events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster with kubectl access and permission to create namespaced resources."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"web\"}},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"nginx:1.27-alpine\",\"ports\":[{\"name\":\"http\",\"containerPort\":80}],\"readinessProbe\":{\"httpGet\":{\"path\":\"/\",\"port\":\"http\",\"httpHeaders\":[{\"name\":\"Host\",\"value\":\"missing.example.test\"}]},\"periodSeconds\":3,\"failureThreshold\":1}}]}}}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl describe pod -n kl-question-lab -l app=web",
+    "kubectl get endpointslices -n kl-question-lab -l kubernetes.io/service-name=web"
+  ],
+  "expectedSymptoms": [
+    "Pod remains Running but Ready=False, so it is excluded from normal Service endpoints."
+  ],
+  "reproductionSteps": [
+    "Create an isolated namespace: `kubectl create namespace kl-question-lab`",
+    "Download this question’s YAML and apply it: `kubectl apply --namespace kl-question-lab --filename trouble-readiness-probe-wrong-host.yaml`",
+    "Observe the failure using the investigation commands shown below.",
+    "Apply the repair, verify the healthy-state checks, then remove the namespace: `kubectl delete namespace kl-question-lab`"
+  ],
+  "hints": [
+    "Probe sends Host=<podIP> by default.",
+    "Curl with and without the header.",
+    "Use httpHeaders."
+  ],
+  "solutions": [
+    "Remove the incorrect Host override or set the expected host; verify the Pod becomes Ready and is added to Service EndpointSlices.",
+    "Root cause: The application serves requests only for its configured virtual host, but the readiness probe uses an unrelated Host header. Match the probe to the app contract."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Remove the incorrect Host override or set the expected host; verify the Pod becomes Ready and is added to Service EndpointSlices.",
+    "optimizedWhy": "Matching the probe to the real contract keeps readiness meaningful.",
+    "unoptimized": "Force the Pod Ready by deleting probes or changing the Service selector to include unready Pods.",
+    "unoptimizedWhy": "Disabling readiness removes traffic protection."
+  },
+  "healthyStateChecks": [
+    "The controller reports the expected healthy/available state.",
+    "The scenario-specific failure condition is cleared."
+  ],
+  "brokenStateVerification": [
+    "Pod remains Running but Ready=False, so it is excluded from normal Service endpoints."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl describe pod -n kl-question-lab -l app=web",
+      "kubectl get endpointslices -n kl-question-lab -l kubernetes.io/service-name=web"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the isolated namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Observability and Maintenance"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "An `httpGet` probe sends `Host: <podIP>` by default. Servers that route by virtual host (nginx `server_name`, Spring/Ingress-style host matching) may reject or return 404/421 for a host they do not know, so readiness fails although the app is healthy. The probe can set `httpHeaders: [{name: Host, value: app.example.test}]`.",
+    "Diagnose by curling the endpoint from inside the Pod with and without the Host header, and read events (`Readiness probe failed: HTTP probe failed with statuscode: 404`).",
+    "Fix the probe's Host header (or add a default server / dedicated health path that ignores Host)."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "nginx answers 200 only for Host app.example.test; any other Host gets 404.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create configmap vhost --from-literal=default.conf='server { listen 80; server_name app.example.test; location / { return 200 ok; } }\nserver { listen 80 default_server; return 404; }'",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  replicas: 1\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      volumes: [{name: v, configMap: {name: vhost}}]\n      containers:\n      - name: c\n        image: nginx:1.27-alpine\n        volumeMounts: [{name: v, mountPath: /etc/nginx/conf.d}]\n        readinessProbe: {httpGet: {path: /, port: 80}, periodSeconds: 3}\nEOF"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "sleep 15",
+        "kubectl -n kl-lab get pods"
+      ],
+      "expect": "READY 0/1."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab describe pod -l app=web | grep 'Readiness probe failed' | head -2",
+        "kubectl -n kl-lab exec deploy/web -- wget -S -qO- http://127.0.0.1/ 2>&1 | head -1",
+        "kubectl -n kl-lab exec deploy/web -- wget -S -qO- --header='Host: app.example.test' http://127.0.0.1/ 2>&1 | head -1"
+      ],
+      "expect": "404 without the Host header, 200 with it."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab patch deployment web --type=json -p '[{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/readinessProbe/httpGet/httpHeaders\",\"value\":[{\"name\":\"Host\",\"value\":\"app.example.test\"}]}]'",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=90s"
+      ],
+      "expect": "New Pod becomes ready."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab get pods",
+        "kubectl -n kl-lab get endpointslices -l app=web 2>/dev/null | head -2"
+      ],
+      "expect": "READY 1/1."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "The probe sends the Pod IP as Host and the virtual-host server rejects it. I reproduce with and without the Host header from inside the Pod, then set httpHeaders on the probe to the expected host (or use a host-agnostic health path) and verify Ready.",
+  "commonMistakes": [
+    "Loosening the app's host matching.",
+    "Disabling readiness.",
+    "Blaming networking."
+  ],
+  "followUps": [
+    "Do probes honor Service DNS?",
+    "gRPC probes?",
+    "Health endpoints on a separate port?"
+  ]
+}

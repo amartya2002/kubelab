@@ -1,0 +1,134 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "interview-rbac-debug",
+  "version": "1.0.0",
+  "title": "How do you diagnose a Kubernetes API request that returns Forbidden?",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "Identify the effective user, groups, verb, API group, resource, namespace, and resource name. Check RoleBindings and ClusterRoleBindings that refer to that subject, then follow their Role or ClusterRole rules. Use `kubectl auth can-i` with the relevant identity where impersonation is authorized. A Role is namespace-scoped; a ClusterRole can be bound cluster-wide or within a namespace.",
+  "tags": [
+    "kubernetes",
+    "interview",
+    "operations"
+  ],
+  "collections": [
+    "kubernetes-interview-foundations",
+    "interview",
+    "cka"
+  ],
+  "estimatedMinutes": 10,
+  "points": 50,
+  "objectives": [
+    "Explain the relevant Kubernetes control-plane or workload behavior.",
+    "Name the evidence that distinguishes likely causes.",
+    "Choose a safe, scoped remediation and describe how to verify it."
+  ],
+  "hints": [
+    "Parse the error: user or ServiceAccount, verb, resource, API group, namespace, resource name.",
+    "`kubectl auth can-i <verb> <resource> -n <ns> --as=<subject>` and `--list` show effective permissions.",
+    "Check API group, subresources (`pods/log`, `pods/exec`), verbs (list, watch) and the binding's namespace and subject namespace.",
+    "Grant only the missing permission at the narrowest scope and retest with the original identity."
+  ],
+  "solutions": [
+    "Grant only the missing permission at the narrowest useful scope, then retest the original operation. Authentication failure and authorization Forbidden are different problems."
+  ],
+  "contentStatus": "draft-unverified",
+  "certificationDomains": {
+    "cka": "Cluster Architecture, Installation & Configuration"
+  },
+  "solutionAnalysis": {
+    "optimized": "Grant only the missing permission at the narrowest useful scope, then retest the original operation. Authentication failure and authorization Forbidden are different problems.",
+    "optimizedWhy": "Reading the precise Forbidden details and granting only the missing verb, resource and scope fixes the problem without widening access.",
+    "unoptimized": "Restart every affected Pod before examining the owning controller, resource status and recent events.",
+    "unoptimizedWhy": "Granting broad roles like cluster-admin hides the cause, violates least privilege and makes future incidents far more damaging."
+  },
+  "deepDive": [
+    "Kubernetes request handling has three separate gates: authentication (who are you?), authorization (are you allowed?), admission (is the content acceptable?). `Forbidden` (HTTP 403) means authentication succeeded and RBAC (or another authorizer) denied the action. `Unauthorized` (401) means the credentials were not accepted. The message is precise: `User \"system:serviceaccount:app:runner\" cannot list resource \"pods\" in API group \"\" in the namespace \"prod\"` gives you subject, verb, resource, API group and namespace, which is everything needed.",
+    "RBAC grants are additive. A `Role` or `ClusterRole` lists rules (apiGroups, resources, verbs, optional resourceNames). A `RoleBinding` grants a Role (or a ClusterRole) to subjects within one namespace; a `ClusterRoleBinding` grants a ClusterRole across the whole cluster. Subjects are Users, Groups or ServiceAccounts (with namespace). There is no deny rule. The common mistakes: wrong API group (`apps` for Deployments, `\"\"` for Pods, `rbac.authorization.k8s.io`), subresources written separately (`pods/log`, `pods/exec`, `deployments/scale`), missing verbs (`watch` needed by informers, `list` for get-all), wrong namespace in the binding, ServiceAccount namespace missing in the subject, and a Role that is in a different namespace from the binding.",
+    "Check effective access with `kubectl auth can-i <verb> <resource> -n <ns> --as=<subject>` (needs impersonation permission) or `kubectl auth can-i --list`. For ServiceAccounts use `--as=system:serviceaccount:<ns>:<name>`. To find what grants or lacks a permission, list bindings that reference the subject: `kubectl get rolebindings,clusterrolebindings -A -o json | jq ...`, and tools such as `kubectl-who-can` or `rbac-lookup`. Audit logs show the actual denied request, with `user.username`, `groups`, `verb`, `objectRef`.",
+    "Fix at the narrowest useful scope: a Role in the target namespace and a RoleBinding to the specific subject, with only required verbs and resources, not `cluster-admin` or wildcards. Then retest the original operation with the original identity. Also consider other authorizers (Node, webhook, ABAC) and admission policies that can return 403-like errors with different messages."
+  ],
+  "walkthrough": [
+    {
+      "title": "Create a ServiceAccount and try an operation it should not have",
+      "why": "A fresh ServiceAccount has no permissions beyond discovery.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create serviceaccount runner",
+        "kubectl -n kl-lab auth can-i list pods --as=system:serviceaccount:kl-lab:runner",
+        "kubectl -n kl-lab get pods --as=system:serviceaccount:kl-lab:runner"
+      ],
+      "expect": "`no`, then `Error from server (Forbidden): pods is forbidden: User \"system:serviceaccount:kl-lab:runner\" cannot list resource \"pods\" in API group \"\" in the namespace \"kl-lab\"`."
+    },
+    {
+      "title": "Parse the error into subject, verb, resource, group, namespace",
+      "why": "These five facts define the missing permission exactly.",
+      "commands": [
+        "# subject: system:serviceaccount:kl-lab:runner",
+        "# verb: list   resource: pods   apiGroup: \"\" (core)   namespace: kl-lab"
+      ],
+      "expect": "Everything needed to write a Role is in the message."
+    },
+    {
+      "title": "See what the subject can currently do",
+      "why": "`--list` shows all rules effective in a namespace.",
+      "commands": [
+        "kubectl -n kl-lab auth can-i --list --as=system:serviceaccount:kl-lab:runner | head -15",
+        "kubectl get rolebindings,clusterrolebindings -A -o wide | grep -i -E 'runner|kl-lab' || echo 'no bindings reference this subject'"
+      ],
+      "expect": "Only default discovery and self-review permissions, no bindings."
+    },
+    {
+      "title": "Grant the narrowest Role and RoleBinding",
+      "why": "Read-only on Pods, in this namespace only.",
+      "commands": [
+        "kubectl -n kl-lab create role pod-reader --verb=get,list,watch --resource=pods",
+        "kubectl -n kl-lab create rolebinding runner-pod-reader --role=pod-reader --serviceaccount=kl-lab:runner",
+        "kubectl -n kl-lab auth can-i list pods --as=system:serviceaccount:kl-lab:runner"
+      ],
+      "expect": "`yes`."
+    },
+    {
+      "title": "Show that scope and subresources matter",
+      "why": "Each variation is a different permission.",
+      "commands": [
+        "kubectl -n kl-lab run demo --image=busybox:1.36 --restart=Never -- sleep 3600",
+        "kubectl -n kl-lab get pods --as=system:serviceaccount:kl-lab:runner",
+        "kubectl -n kl-lab logs demo --as=system:serviceaccount:kl-lab:runner",
+        "kubectl -n default get pods --as=system:serviceaccount:kl-lab:runner"
+      ],
+      "expect": "Listing in kl-lab works; logs fails (needs `pods/log`); listing in `default` fails (RoleBinding is namespace-scoped)."
+    },
+    {
+      "title": "Fix the subresource, retest the original operation, and clean up",
+      "why": "Add exactly what was missing and retest as the original identity.",
+      "commands": [
+        "kubectl -n kl-lab patch role pod-reader --type=json -p '[{\"op\":\"add\",\"path\":\"/rules/-\",\"value\":{\"apiGroups\":[\"\"],\"resources\":[\"pods/log\"],\"verbs\":[\"get\"]}}]'",
+        "kubectl -n kl-lab logs demo --as=system:serviceaccount:kl-lab:runner || true",
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "The log request is now authorized. Lab removed."
+    }
+  ],
+  "interviewAnswer": "I separate authentication (401) from authorization (403), then read the Forbidden message, which names the subject, verb, resource, API group and namespace. I check what the subject can do with kubectl auth can-i and --list using impersonation, and find the RoleBindings and ClusterRoleBindings that reference it, checking that Roles are in the right namespace, that the right API group and subresources are listed and that watch and list verbs are included. I grant only the missing permission at the narrowest scope, never cluster-admin by default, and retest the original operation with the original identity. If that does not explain it, I check audit logs and other authorizers or admission policies.",
+  "commonMistakes": [
+    "Granting `cluster-admin` to make an error disappear.",
+    "Confusing 401 Unauthorized (authentication) with 403 Forbidden (authorization).",
+    "Binding a ClusterRole with a RoleBinding and expecting cluster-wide access.",
+    "Forgetting the namespace in a ServiceAccount subject.",
+    "Writing `deployments` under the core API group instead of `apps`."
+  ],
+  "followUps": [
+    "How do ClusterRole aggregation labels combine roles?",
+    "What is impersonation and which RBAC rule allows it?",
+    "How can you audit who has `secrets` access cluster-wide?",
+    "How do you avoid privilege escalation through Role creation (escalate/bind verbs)?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

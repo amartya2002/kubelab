@@ -1,0 +1,171 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "trouble-configmap-env-requires-rollout",
+  "version": "1.0.0",
+  "title": "ConfigMap environment change is not visible to running Pods",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "The Deployment imports an environment variable from a ConfigMap. Updating ConfigMap data does not mutate an existing process environment.",
+  "collections": [
+    "production-troubleshooting",
+    "cka",
+    "ckad"
+  ],
+  "tags": [
+    "kubernetes",
+    "troubleshooting",
+    "configmap"
+  ],
+  "estimatedMinutes": 20,
+  "points": 100,
+  "objectives": [
+    "Reproduce the stated failure from the supplied manifests or reproduction steps.",
+    "Use Kubernetes status and Events to identify the root cause.",
+    "Apply a narrow repair and verify recovery."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and kubectl access.",
+    "NetworkPolicy cases need an enforcing CNI; Ingress cases need a compatible controller."
+  ],
+  "setup": {
+    "manifests": [
+      {
+        "content": "{\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\",\"metadata\":{\"name\":\"app-settings\"},\"data\":{\"MODE\":\"old\"}}"
+      },
+      {
+        "content": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"app\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"app\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"app\"}},\"spec\":{\"containers\":[{\"name\":\"app\",\"image\":\"busybox:1.36\",\"command\":[\"sh\",\"-c\",\"sleep 3600\"],\"envFrom\":[{\"configMapRef\":{\"name\":\"app-settings\"}}]}]}}}}"
+      }
+    ]
+  },
+  "setupCommands": [
+    "kubectl get configmap app-settings -n kl-question-lab -o yaml",
+    "kubectl exec -n kl-question-lab deploy/app -- printenv MODE"
+  ],
+  "expectedSymptoms": [
+    "ConfigMap has the new value but the running container still has the old environment value."
+  ],
+  "reproductionSteps": [
+    "Create a disposable namespace: kubectl create namespace kl-question-lab",
+    "Download this question YAML and apply it: kubectl apply --namespace kl-question-lab --filename trouble-configmap-env-requires-rollout.yaml",
+    "Run the investigation commands shown below to confirm the failure.",
+    "Apply the repair and verify healthy state. Clean up with: kubectl delete namespace kl-question-lab"
+  ],
+  "hints": [
+    "Compare the ConfigMap value with `printenv` inside the Pod.",
+    "Pods are not restarted when a ConfigMap changes.",
+    "Change the Pod template to force a rollout."
+  ],
+  "solutions": [
+    "Update the ConfigMap, then trigger a controlled Deployment rollout or use a checksum annotation; verify a new Pod sees the value.",
+    "Root cause: The Deployment imports an environment variable from a ConfigMap. Updating ConfigMap data does not mutate an existing process environment."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Update the ConfigMap, then trigger a controlled Deployment rollout or use a checksum annotation; verify a new Pod sees the value.",
+    "optimizedWhy": "A rollout makes new Pods read the new value under normal rollout safety and keeps history.",
+    "unoptimized": "Wait for the environment of existing processes to change without replacing Pods.",
+    "unoptimizedWhy": "Editing the ConfigMap again or waiting does nothing for a running process environment."
+  },
+  "healthyStateChecks": [
+    "The relevant workload condition or request path recovers.",
+    "The scenario-specific unhealthy status is cleared."
+  ],
+  "brokenStateVerification": [
+    "ConfigMap has the new value but the running container still has the old environment value."
+  ],
+  "validation": {
+    "mode": "manual",
+    "automated": false,
+    "checks": [
+      "kubectl get configmap app-settings -n kl-question-lab -o yaml",
+      "kubectl exec -n kl-question-lab deploy/app -- printenv MODE"
+    ]
+  },
+  "cleanup": {
+    "mode": "namespace",
+    "instructions": "Delete the disposable namespace with kubectl delete namespace kl-question-lab.",
+    "commands": [
+      "kubectl delete namespace kl-question-lab --wait=false",
+      "kubectl get namespace kl-question-lab   # NotFound once finished"
+    ]
+  },
+  "certificationDomains": {
+    "cka": "Troubleshooting",
+    "ckad": "Application Environment, Configuration and Security"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "Environment variables are copied into the container's process environment when the container starts. Changing the ConfigMap afterwards updates the API object only; the running process keeps the old value because a process cannot have its environment changed from outside. Kubernetes never restarts Pods for ConfigMap edits.",
+    "The Deployment controller only reacts to changes of its Pod template. So the fix is to change the template (`kubectl rollout restart`) or tie the template to the config content (checksum annotation, versioned ConfigMap name). New Pods then start with the new environment, rolling out under the normal strategy and readiness checks.",
+    "Verify the running value, not the ConfigMap: `kubectl exec deploy/app -- printenv MODE`. Compare Pod start times with the ConfigMap edit time to prove which generation of Pod you are looking at."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the fault in a disposable namespace",
+      "why": "Env from a ConfigMap, then the ConfigMap is changed.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab create configmap app-settings --from-literal=MODE=blue",
+        "kubectl -n kl-lab create deployment app --image=busybox:1.36 -- sh -c 'sleep 3600'",
+        "kubectl -n kl-lab set env deployment/app --from=configmap/app-settings",
+        "kubectl -n kl-lab rollout status deployment/app --timeout=90s",
+        "kubectl -n kl-lab patch configmap app-settings -p '{\"data\":{\"MODE\":\"green\"}}'"
+      ],
+      "expect": "Objects are created; the fault is in place and visible in the next step."
+    },
+    {
+      "title": "Observe the symptom",
+      "why": "Start from what Kubernetes reports before changing anything.",
+      "commands": [
+        "kubectl -n kl-lab get configmap app-settings -o jsonpath='{.data.MODE}{\"\\n\"}'",
+        "kubectl -n kl-lab exec deploy/app -- printenv MODE"
+      ],
+      "expect": "ConfigMap says `green`, the running Pod prints `blue`."
+    },
+    {
+      "title": "Find the cause with evidence",
+      "why": "Read the object, its events and the related resources.",
+      "commands": [
+        "kubectl -n kl-lab get pods -o custom-columns=NAME:.metadata.name,START:.status.startTime",
+        "kubectl -n kl-lab get configmap app-settings -o jsonpath='{.metadata.managedFields[*].time}{\"\\n\"}'"
+      ],
+      "expect": "The Pod started before the ConfigMap edit: it never saw the new value."
+    },
+    {
+      "title": "Apply the smallest correct fix",
+      "why": "Change only the object that is actually wrong.",
+      "commands": [
+        "kubectl -n kl-lab rollout restart deployment/app",
+        "kubectl -n kl-lab rollout status deployment/app --timeout=90s"
+      ],
+      "expect": "New Pod created, old one terminated."
+    },
+    {
+      "title": "Verify recovery end to end",
+      "why": "Check state, endpoints and a real request or log, not only the Pod phase.",
+      "commands": [
+        "kubectl -n kl-lab exec deploy/app -- printenv MODE",
+        "kubectl -n kl-lab rollout history deployment/app"
+      ],
+      "expect": "`green`; two revisions."
+    },
+    {
+      "title": "Clean up",
+      "why": "Remove everything the lab created.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false"
+      ],
+      "expect": "Lab removed."
+    }
+  ],
+  "interviewAnswer": "Env vars are read at container start, so a ConfigMap edit does not reach running Pods. I confirm by comparing the ConfigMap value with printenv in the Pod, then roll out with kubectl rollout restart, or declaratively with a checksum annotation or versioned ConfigMap name, and verify the new Pods' environment.",
+  "commonMistakes": [
+    "Editing the ConfigMap and assuming Pods follow.",
+    "Deleting Pods by hand instead of a rollout.",
+    "Checking only the ConfigMap and not the process environment."
+  ],
+  "followUps": [
+    "How does a checksum annotation automate this?",
+    "What changes for volume-mounted ConfigMaps?",
+    "What does Reloader do?"
+  ]
+}

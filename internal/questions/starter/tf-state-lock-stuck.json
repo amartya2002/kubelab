@@ -1,0 +1,150 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "tf-state-lock-stuck",
+  "version": "1.0.0",
+  "title": "Terraform: Error acquiring the state lock",
+  "type": "troubleshooting",
+  "difficulty": "beginner",
+  "description": "A CI job was cancelled mid-apply. Now every plan fails with 'Error acquiring the state lock'. Recover safely.",
+  "collections": [
+    "devops-terraform",
+    "interview"
+  ],
+  "tags": [
+    "iac",
+    "state",
+    "terraform"
+  ],
+  "estimatedMinutes": 15,
+  "points": 50,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "Error: Error acquiring the state lock ... Lock Info: ID: <uuid>"
+  ],
+  "reproductionSteps": [
+    "# with an S3+DynamoDB backend: start terraform apply, then kill -9 the process",
+    "terraform plan"
+  ],
+  "setupCommands": [
+    "terraform plan   # note Lock ID, Who, Created",
+    "aws dynamodb get-item --table-name tf-locks --key '{\"LockID\":{\"S\":\"BUCKET/path/terraform.tfstate\"}}'"
+  ],
+  "hints": [
+    "Is anything running?",
+    "Exact lock ID.",
+    "Check partial apply."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Confirm no other run is active (CI, colleagues). Then terraform force-unlock LOCK_ID. Run plan to check state matches reality; import or fix any half-created resources."
+    ],
+    "inefficientApproaches": [
+      "Delete the DynamoDB lock table.",
+      "Use -lock=false permanently."
+    ],
+    "rootCause": "The killed process never released its lock entry."
+  },
+  "solutionAnalysis": {
+    "optimized": "Confirm no other run is active (CI, colleagues). Then terraform force-unlock LOCK_ID. Run plan to check state matches reality; import or fix any half-created resources.",
+    "optimizedWhy": "Verified-stale unlock plus a convergence check keeps state safe.",
+    "unoptimized": "Delete the DynamoDB lock table.\nUse -lock=false permanently.",
+    "unoptimizedWhy": "Unlocking a live apply can corrupt state."
+  },
+  "solutions": [
+    "Root cause: The killed process never released its lock entry.",
+    "Correct approach: Confirm no other run is active (CI, colleagues). Then terraform force-unlock LOCK_ID. Run plan to check state matches reality; import or fix any half-created resources."
+  ],
+  "fixCommands": [
+    "terraform force-unlock LOCK_ID"
+  ],
+  "verifyCommands": [
+    "terraform plan   # runs; review drift"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "Remote backends (S3 with DynamoDB or native lockfile, Terraform Cloud, GCS) take a lock during plan/apply to prevent concurrent writes that could corrupt state. If a CI job is cancelled mid-apply, the lock may remain, and later runs fail with `Error acquiring the state lock` showing Lock ID, Who, Operation and Created.",
+    "Recover safely: first make sure no Terraform process is actually still running (check the CI system and the 'Who'); if it is, wait. Inspect the lock record, and check the state for consistency since a cancelled apply may have partially applied changes. Then `terraform force-unlock <LOCK_ID>` only for the confirmed-stale lock, followed by `terraform plan` to see actual vs state (and `refresh-only`), and re-run apply to converge. If state is damaged, restore a previous version from the versioned bucket.",
+    "Prevent: serialize pipelines per workspace (CI concurrency groups), use `-lock-timeout`, avoid hard-cancelling applies (use graceful cancel and timeouts), enable state versioning and backups."
+  ],
+  "walkthrough": [
+    {
+      "title": "Read the lock error",
+      "why": "It names the lock and its owner.",
+      "commands": [
+        "terraform plan",
+        "# note: Lock Info: ID, Path, Operation, Who, Version, Created"
+      ],
+      "expect": "`Error acquiring the state lock` with ID and creator."
+    },
+    {
+      "title": "Confirm nobody is running Terraform",
+      "why": "Never unlock a live apply.",
+      "commands": [
+        "# CI: check running/cancelled jobs for this workspace",
+        "ps aux | grep '[t]erraform'",
+        "# compare 'Created' with job timestamps"
+      ],
+      "expect": "No active run owns the lock."
+    },
+    {
+      "title": "Inspect the lock record",
+      "why": "DynamoDB item (S3 backend).",
+      "commands": [
+        "aws dynamodb get-item --table-name tf-locks --key '{\"LockID\":{\"S\":\"<bucket>/<key>.tflock\"}}' --query 'Item.Info.S' --output text | jq ."
+      ],
+      "expect": "The lock info matches the cancelled job."
+    },
+    {
+      "title": "Check the state before unlocking",
+      "why": "A cancelled apply may be partial.",
+      "commands": [
+        "aws s3api list-object-versions --bucket <bucket> --prefix <key> --max-items 3",
+        "terraform state pull | jq '.serial, .lineage'"
+      ],
+      "expect": "Recent versions and the current serial; restore from a version if corrupted."
+    },
+    {
+      "title": "Force-unlock the stale lock",
+      "why": "Use the exact ID.",
+      "commands": [
+        "terraform force-unlock <LOCK_ID>"
+      ],
+      "expect": "`Terraform state has been successfully unlocked!`"
+    },
+    {
+      "title": "Converge and prevent",
+      "why": "See what the partial apply did.",
+      "commands": [
+        "terraform plan -refresh-only",
+        "terraform plan",
+        "terraform apply",
+        "# CI: concurrency group per workspace; use -lock-timeout=5m; graceful cancellation"
+      ],
+      "expect": "State and reality match; future cancels do not leave stale locks."
+    }
+  ],
+  "interviewAnswer": "I read the lock info, confirm no Terraform process or CI job is really running, check the lock record and the state's integrity (versions and serial) because a cancelled apply may be partial, then run terraform force-unlock with the exact stale lock ID. Afterwards I run plan with refresh to see what actually changed, re-apply to converge, and prevent recurrence with per-workspace CI concurrency, lock timeouts, graceful cancellation and versioned state.",
+  "commonMistakes": [
+    "Force-unlocking a live run.",
+    "Deleting the lock item blindly.",
+    "Not checking state afterwards."
+  ],
+  "followUps": [
+    "S3 native locking?",
+    "State recovery?",
+    "Concurrency groups?"
+  ]
+}

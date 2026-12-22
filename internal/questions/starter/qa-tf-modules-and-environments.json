@@ -1,0 +1,92 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-tf-modules-and-environments",
+  "version": "1.1.0",
+  "title": "Structuring Terraform: modules, environments and versioning",
+  "type": "interview",
+  "difficulty": "advanced",
+  "description": "How would you structure Terraform for dev/stage/prod across several teams? Modules vs workspaces vs directories, versioning and testing.",
+  "collections": [
+    "devops-terraform",
+    "interview"
+  ],
+  "tags": [
+    "environments",
+    "iac",
+    "modules",
+    "terraform"
+  ],
+  "estimatedMinutes": 15,
+  "points": 150,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Distinguishes modules, workspaces and directories.",
+      "Pins versions and uses lock file.",
+      "Mentions CI plan/apply gates and testing."
+    ],
+    "inefficientApproaches": [
+      "Copy-pasting resources between environments.",
+      "Using workspaces for prod vs dev with one set of credentials."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "Distinguishes modules, workspaces and directories.\nPins versions and uses lock file.\nMentions CI plan/apply gates and testing.",
+    "optimizedWhy": "Write small, opinionated, versioned modules (network, cluster, database) with clear inputs/outputs and pin them (registry or git tag). Compose them in separate root configurations per environment (directories or repos) each with its own backend and state, rather than one workspace-per-environment in a single folder which hides differences and shares credentials. Pin provider and module versions, commit .terraform.lock.hcl, run fmt/validate/tflint/checkov and plan in CI with human approval for apply, and test modules with terraform test, terratest or native tests. Use a registry or monorepo with CODEOWNERS.",
+    "unoptimized": "Copy-pasting resources between environments.\nUsing workspaces for prod vs dev with one set of credentials.",
+    "unoptimizedWhy": "Copy-paste drifts, and one credential set lets a dev apply affect prod."
+  },
+  "solutions": [
+    "Write small, opinionated, versioned modules (network, cluster, database) with clear inputs/outputs and pin them (registry or git tag). Compose them in separate root configurations per environment (directories or repos) each with its own backend and state, rather than one workspace-per-environment in a single folder which hides differences and shares credentials. Pin provider and module versions, commit .terraform.lock.hcl, run fmt/validate/tflint/checkov and plan in CI with human approval for apply, and test modules with terraform test, terratest or native tests. Use a registry or monorepo with CODEOWNERS."
+  ],
+  "interviewAnswer": "Write small, opinionated, versioned modules (network, cluster, database) with clear inputs/outputs and pin them (registry or git tag). Compose them in separate root configurations per environment (directories or repos) each with its own backend and state, rather than one workspace-per-environment in a single folder which hides differences and shares credentials. Pin provider and module versions, commit .terraform.lock.hcl, run fmt/validate/tflint/checkov and plan in CI with human approval for apply, and test modules with terraform test, terratest or native tests. Use a registry or monorepo with CODEOWNERS.",
+  "deepDive": [
+    "Workspaces share one backend config and code; they suit ephemeral copies (feature branches), not long-lived prod separation where permissions and blast radius differ.",
+    "Avoid overly generic 'do everything' modules; avoid provider blocks inside child modules; expose only needed variables; document with terraform-docs.",
+    "Promote changes dev -> stage -> prod by bumping module versions; keep environment-specific values in tfvars. Use OIDC federated credentials from CI instead of long-lived keys."
+  ],
+  "followUps": [
+    "How do you test Terraform modules?",
+    "How do you roll out a module change across 50 stacks?",
+    "Terragrunt: why and why not?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Create and call a module locally",
+      "why": "Module with an input and an output.",
+      "commands": [
+        "mkdir -p /tmp/kl-tf3/modules/greet && cd /tmp/kl-tf3",
+        "printf 'variable \"who\" { type = string }\\nresource \"terraform_data\" \"g\" { input = \"hello ${var.who}\" }\\noutput \"msg\" { value = terraform_data.g.output }\\n' > modules/greet/main.tf",
+        "printf 'module \"dev\" {\\n  source = \"./modules/greet\"\\n  who    = \"dev\"\\n}\\nmodule \"prod\" {\\n  source = \"./modules/greet\"\\n  who    = \"prod\"\\n}\\noutput \"all\" { value = [module.dev.msg, module.prod.msg] }\\n' > main.tf",
+        "terraform init -no-color >/dev/null && terraform apply -auto-approve -no-color | tail -6"
+      ],
+      "expect": "all = [\"hello dev\", \"hello prod\"]"
+    }
+  ],
+  "setupCommands": [
+    "mkdir -p /tmp/kl-tf3/modules/greet && cd /tmp/kl-tf3",
+    "printf 'variable \"who\" { type = string }\\nresource \"terraform_data\" \"g\" { input = \"hello ${var.who}\" }\\noutput \"msg\" { value = terraform_data.g.output }\\n' > modules/greet/main.tf",
+    "printf 'module \"dev\" {\\n  source = \"./modules/greet\"\\n  who    = \"dev\"\\n}\\nmodule \"prod\" {\\n  source = \"./modules/greet\"\\n  who    = \"prod\"\\n}\\noutput \"all\" { value = [module.dev.msg, module.prod.msg] }\\n' > main.tf",
+    "terraform init -no-color >/dev/null && terraform apply -auto-approve -no-color | tail -6"
+  ],
+  "reproductionSteps": [
+    "Create and call a module locally: `mkdir -p /tmp/kl-tf3/modules/greet && cd /tmp/kl-tf3`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "cd /tmp/kl-tf3 && terraform destroy -auto-approve -no-color",
+      "rm -rf /tmp/kl-tf3"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  }
+}

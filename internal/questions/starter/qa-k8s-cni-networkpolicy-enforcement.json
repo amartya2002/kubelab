@@ -1,0 +1,110 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "qa-k8s-cni-networkpolicy-enforcement",
+  "version": "1.1.0",
+  "title": "Why a NetworkPolicy does nothing: the CNI must enforce it",
+  "type": "interview",
+  "difficulty": "intermediate",
+  "description": "You applied a default-deny NetworkPolicy and traffic still flows. What are the possible reasons and how do you verify enforcement?",
+  "collections": [
+    "cka",
+    "cks",
+    "interview"
+  ],
+  "tags": [
+    "cni",
+    "kubernetes",
+    "networkpolicy",
+    "security"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Answer the question in your own words before opening the answer.",
+    "Walk through the demo so the behaviour is something you have seen, not just read.",
+    "Be ready for the follow-up questions."
+  ],
+  "hints": [
+    "Start from the definition, then explain why it exists, then give a failure mode."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "States the CNI must enforce.",
+      "Explains additive allow-list semantics and the DNS egress gotcha.",
+      "Describes how to test."
+    ],
+    "inefficientApproaches": [
+      "Assuming applying the manifest means traffic is blocked."
+    ]
+  },
+  "solutionAnalysis": {
+    "optimized": "States the CNI must enforce.\nExplains additive allow-list semantics and the DNS egress gotcha.\nDescribes how to test.",
+    "optimizedWhy": "NetworkPolicy is only an API; enforcement is done by the CNI plugin (Calico, Cilium, Antrea, kube-router, Weave). Flannel alone does not enforce policies. Verify by testing a connection that must be blocked. Also remember policies are additive allow-lists: a Pod is only isolated for a direction if some policy selects it with that policyType, and namespaceSelector/podSelector semantics matter (same element = AND, separate elements = OR).",
+    "unoptimized": "Assuming applying the manifest means traffic is blocked.",
+    "unoptimizedWhy": "Without an enforcing CNI it is silently ignored, giving a false sense of security."
+  },
+  "solutions": [
+    "NetworkPolicy is only an API; enforcement is done by the CNI plugin (Calico, Cilium, Antrea, kube-router, Weave). Flannel alone does not enforce policies. Verify by testing a connection that must be blocked. Also remember policies are additive allow-lists: a Pod is only isolated for a direction if some policy selects it with that policyType, and namespaceSelector/podSelector semantics matter (same element = AND, separate elements = OR)."
+  ],
+  "interviewAnswer": "NetworkPolicy is only an API; enforcement is done by the CNI plugin (Calico, Cilium, Antrea, kube-router, Weave). Flannel alone does not enforce policies. Verify by testing a connection that must be blocked. Also remember policies are additive allow-lists: a Pod is only isolated for a direction if some policy selects it with that policyType, and namespaceSelector/podSelector semantics matter (same element = AND, separate elements = OR).",
+  "deepDive": [
+    "Default deny ingress: podSelector: {} with policyTypes: [Ingress] and no rules. Default deny egress also blocks DNS, so allow UDP/TCP 53 to kube-dns explicitly (select kube-system namespace and k8s-app=kube-dns).",
+    "Common mistakes: forgetting policyTypes (a policy with only ingress rules does not isolate egress), selecting the wrong namespace labels (kubernetes.io/metadata.name is set automatically), expecting policies to apply to hostNetwork Pods, or to Service ClusterIPs (policies are evaluated on Pod IPs after DNAT).",
+    "Testing: kubectl run test --rm -it --image=busybox -- wget -qO- -T2 http://svc; or tools like netshoot, cyclonus for conformance."
+  ],
+  "followUps": [
+    "How do you allow only the frontend namespace?",
+    "Do NetworkPolicies apply to node-to-Pod traffic?",
+    "What does Calico GlobalNetworkPolicy add?"
+  ],
+  "commonMistakes": [],
+  "contentStatus": "reviewed-conceptual",
+  "walkthrough": [
+    {
+      "title": "Backend and client Pods",
+      "why": "Baseline works.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl run web --image=nginx:1.27-alpine -n kl-lab --labels=app=web --port=80",
+        "kubectl expose pod web -n kl-lab --port=80",
+        "kubectl wait --for=condition=Ready pod/web -n kl-lab --timeout=60s",
+        "kubectl run c1 -n kl-lab --rm -i --restart=Never --image=busybox:1.36 -- wget -qO- -T3 http://web | head -2"
+      ],
+      "expect": "nginx welcome page"
+    },
+    {
+      "title": "Apply default deny ingress",
+      "why": "Selects all Pods, allows nothing.",
+      "commands": [
+        "kubectl apply -n kl-lab -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: {name: deny-all}\nspec: {podSelector: {}, policyTypes: [Ingress]}\nEOF",
+        "kubectl run c2 -n kl-lab --rm -i --restart=Never --image=busybox:1.36 -- wget -qO- -T3 http://web"
+      ],
+      "expect": "wget: download timed out if the CNI enforces policy; still works if it does not"
+    }
+  ],
+  "setupCommands": [
+    "kubectl create namespace kl-lab",
+    "kubectl run web --image=nginx:1.27-alpine -n kl-lab --labels=app=web --port=80",
+    "kubectl expose pod web -n kl-lab --port=80",
+    "kubectl wait --for=condition=Ready pod/web -n kl-lab --timeout=60s",
+    "kubectl run c1 -n kl-lab --rm -i --restart=Never --image=busybox:1.36 -- wget -qO- -T3 http://web | head -2",
+    "kubectl apply -n kl-lab -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: {name: deny-all}\nspec: {podSelector: {}, policyTypes: [Ingress]}\nEOF",
+    "kubectl run c2 -n kl-lab --rm -i --restart=Never --image=busybox:1.36 -- wget -qO- -T3 http://web"
+  ],
+  "reproductionSteps": [
+    "kubectl create namespace kl-lab   # skip if you already created it",
+    "Backend and client Pods: `kubectl create namespace kl-lab`",
+    "Apply default deny ingress: `kubectl apply -n kl-lab -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: {name: deny-all}\nspec: {podSelector: {}, policyTypes: [Ingress]}\nEOF`"
+  ],
+  "cleanup": {
+    "mode": "commands",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Run these to remove everything the demo created."
+  },
+  "certificationDomains": {
+    "cks": "Cluster Setup",
+    "cka": "Services & Networking"
+  }
+}

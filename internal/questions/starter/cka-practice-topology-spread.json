@@ -1,0 +1,137 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "cka-practice-topology-spread",
+  "version": "1.0.0",
+  "title": "Spread replicas across zones",
+  "type": "implementation",
+  "difficulty": "intermediate",
+  "description": "Three replicas should distribute across available zones to reduce a single-zone failure.",
+  "collections": [
+    "cka"
+  ],
+  "tags": [
+    "kubernetes",
+    "cka",
+    "practice",
+    "workloads-scheduling"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "objectives": [
+    "Diagnose the stated Kubernetes task using API state and kubectl evidence.",
+    "Apply the narrowest safe change and verify the resulting state."
+  ],
+  "prerequisites": [
+    "A disposable Kubernetes cluster and a configured kubectl context.",
+    "Permissions appropriate to the task."
+  ],
+  "setupCommands": [
+    "kubectl get nodes -L topology.kubernetes.io/zone"
+  ],
+  "hints": [
+    "Check `kubectl get nodes -L topology.kubernetes.io/zone` before writing the constraint.",
+    "Use `topologyKey: topology.kubernetes.io/zone`, `maxSkew: 1` and a labelSelector for this workload.",
+    "Choose `DoNotSchedule` (hard) or `ScheduleAnyway` (soft) deliberately.",
+    "Verify by counting Pods per zone; Pods stay Pending if a zone lacks capacity."
+  ],
+  "solutions": [
+    "Add topologySpreadConstraints keyed on topology.kubernetes.io/zone with the correct labelSelector and a deliberate maxSkew/whenUnsatisfiable policy."
+  ],
+  "solutionAnalysis": {
+    "optimized": "Add topologySpreadConstraints keyed on topology.kubernetes.io/zone with the correct labelSelector and a deliberate maxSkew/whenUnsatisfiable policy.",
+    "optimizedWhy": "A constraint keyed on the zone label with a matching selector and a deliberate policy gives measurable, resilient placement.",
+    "unoptimized": "Pod anti-affinity with broad required rules can make replicas Pending when zone capacity or labels are uneven.",
+    "unoptimizedWhy": "Missing labels, wrong selectors or an unsuitable hard policy leave the workload unbalanced or Pending."
+  },
+  "certificationDomains": {
+    "cka": "Workloads & Scheduling"
+  },
+  "contentStatus": "draft-unverified",
+  "deepDive": [
+    "Three replicas should be distributed across zones to survive a single-zone failure. `topologySpreadConstraints` do this: `topologyKey: topology.kubernetes.io/zone`, `maxSkew: 1`, `whenUnsatisfiable: DoNotSchedule` (or `ScheduleAnyway`) and a `labelSelector` that matches the Deployment's Pods. With three zones and three replicas this places one Pod in each zone; with two zones it gives 2 and 1. maxSkew is the allowed difference between the most and least populated zone for matching Pods.",
+    "First verify the zone labels exist: `kubectl get nodes -L topology.kubernetes.io/zone`. Without the label on nodes, the key creates no domains and the constraint cannot be satisfied (DoNotSchedule leaves Pods Pending). Cloud providers set these labels automatically; on kind or bare metal you add them yourself. The labelSelector should match only the Pods that belong to this workload (use `app` plus `matchLabelKeys: [pod-template-hash]` so rollouts do not count old ReplicaSet Pods), otherwise skew calculations are wrong.",
+    "Choose the policy deliberately: `DoNotSchedule` guarantees spread but can leave Pods Pending if a zone has no capacity or is cordoned, `ScheduleAnyway` prefers balance but never blocks. Often combine a hard zone constraint with a soft node-level constraint. Also set a PodDisruptionBudget, enough resources in each zone and, for storage-backed Pods, ensure volumes exist in the zones. The constraint applies at scheduling time only; use the descheduler to rebalance after failures."
+  ],
+  "walkthrough": [
+    {
+      "title": "Check zone labels on the nodes",
+      "why": "No label, no domain.",
+      "commands": [
+        "kubectl get nodes -L topology.kubernetes.io/zone"
+      ],
+      "expect": "Zone names on clouds. On kind the column is empty: label workers for the lab (next step)."
+    },
+    {
+      "title": "Label workers with zones (disposable cluster only)",
+      "why": "Simulates zones. Do not do this on a cloud cluster that already has real labels.",
+      "commands": [
+        "i=0; for n in $(kubectl get nodes -o name | grep -v control-plane); do case $((i%3)) in 0) z=zone-a;; 1) z=zone-b;; 2) z=zone-c;; esac; kubectl label $n topology.kubernetes.io/zone=$z --overwrite; i=$((i+1)); done",
+        "kubectl get nodes -L topology.kubernetes.io/zone"
+      ],
+      "expect": "Workers labeled in rotation; the number of zones equals min(workers, 3)."
+    },
+    {
+      "title": "Deploy 3 replicas with the constraint",
+      "why": "Hard zone spread with maxSkew 1.",
+      "commands": [
+        "kubectl create namespace kl-lab",
+        "kubectl -n kl-lab apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  replicas: 3\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n    spec:\n      terminationGracePeriodSeconds: 1\n      topologySpreadConstraints:\n      - maxSkew: 1\n        topologyKey: topology.kubernetes.io/zone\n        whenUnsatisfiable: DoNotSchedule\n        labelSelector: {matchLabels: {app: web}}\n        matchLabelKeys: [pod-template-hash]\n      containers: [{name: c, image: 'nginx:1.27-alpine'}]\nEOF",
+        "kubectl -n kl-lab rollout status deployment/web --timeout=120s",
+        "kubectl -n kl-lab get pods -o wide"
+      ],
+      "expect": "Pods spread across different nodes and zones."
+    },
+    {
+      "title": "Count Pods per zone",
+      "why": "Make the result measurable.",
+      "commands": [
+        "for p in $(kubectl -n kl-lab get pods -l app=web -o jsonpath='{.items[*].spec.nodeName}'); do kubectl get node $p -o jsonpath='{.metadata.labels.topology\\.kubernetes\\.io/zone}{\"\\n\"}'; done | sort | uniq -c"
+      ],
+      "expect": "One Pod per zone (or the most even split possible)."
+    },
+    {
+      "title": "Remove a zone's capacity and see the effect of the policy",
+      "why": "Cordon one zone and scale up to see DoNotSchedule hold Pods back.",
+      "commands": [
+        "Z=$(kubectl get nodes -l topology.kubernetes.io/zone=zone-c -o name); for n in $Z; do kubectl cordon ${n#node/}; done",
+        "kubectl -n kl-lab scale deployment web --replicas=6",
+        "sleep 15",
+        "kubectl -n kl-lab get pods -o wide",
+        "kubectl -n kl-lab describe pod -l app=web | grep -i -m2 'topology spread'",
+        "for n in $Z; do kubectl uncordon ${n#node/}; done"
+      ],
+      "expect": "Some replicas Pending with `didn't match pod topology spread constraints`; after uncordon they schedule. Switch to ScheduleAnyway if availability of replicas matters more than strict balance."
+    },
+    {
+      "title": "Clean up Pods and node labels",
+      "why": "Labels are cluster-scoped; only remove the ones you added.",
+      "commands": [
+        "kubectl delete namespace kl-lab --wait=false",
+        "for n in $(kubectl get nodes -o name); do kubectl label $n topology.kubernetes.io/zone- 2>/dev/null; done",
+        "kubectl get nodes -L topology.kubernetes.io/zone"
+      ],
+      "expect": "Labels removed (kind only) and the lab removed."
+    }
+  ],
+  "interviewAnswer": "I verify that nodes carry topology.kubernetes.io/zone labels, then add topologySpreadConstraints to the Pod template with that topologyKey, a maxSkew of 1, a deliberate whenUnsatisfiable policy and a labelSelector matching exactly the workload's Pods, with matchLabelKeys for rollouts. DoNotSchedule guarantees spread but can leave Pods Pending when a zone lacks capacity, while ScheduleAnyway only prefers balance. I verify by counting Pods per zone, pair it with a PodDisruptionBudget and capacity in each zone, and remember that the constraint applies only at scheduling time.",
+  "commonMistakes": [
+    "Using a topologyKey that nodes do not have.",
+    "A selector that does not match the Pods, so no skew is computed.",
+    "Hard constraints with zones that have no capacity.",
+    "Assuming existing Pods rebalance automatically.",
+    "Not accounting for rollouts, counting old and new ReplicaSet Pods together."
+  ],
+  "followUps": [
+    "How does `minDomains` affect autoscaling behavior?",
+    "How do spread constraints differ from podAntiAffinity?",
+    "How would you spread across both zones and nodes?",
+    "How does the descheduler rebalance Pods after a zone failure?"
+  ],
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false"
+    ],
+    "instructions": "Delete the kl-lab namespace; it removes every object this walkthrough created."
+  }
+}

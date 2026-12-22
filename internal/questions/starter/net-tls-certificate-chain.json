@@ -1,0 +1,146 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "net-tls-certificate-chain",
+  "version": "1.0.0",
+  "title": "curl works on laptop but fails in container: certificate verify failed",
+  "type": "troubleshooting",
+  "difficulty": "intermediate",
+  "description": "A service's TLS endpoint works in browsers but some clients (curl in Alpine, Java) fail with 'unable to get local issuer certificate'.",
+  "collections": [
+    "devops-linux",
+    "interview"
+  ],
+  "tags": [
+    "certificates",
+    "networking",
+    "tls"
+  ],
+  "estimatedMinutes": 15,
+  "points": 100,
+  "source": "interview",
+  "objectives": [
+    "Reproduce or reason about the failure with real commands.",
+    "Pick the correct approach and explain why the bad approach is risky.",
+    "Apply the fix and verify it."
+  ],
+  "expectedSymptoms": [
+    "SSL certificate problem: unable to get local issuer certificate."
+  ],
+  "reproductionSteps": [
+    "openssl s_client -connect HOST:443 -servername HOST </dev/null 2>/dev/null | grep -E 'Certificate chain|s:|i:'"
+  ],
+  "setupCommands": [
+    "openssl s_client -connect HOST:443 -servername HOST -showcerts </dev/null",
+    "# check if intermediate certs are sent"
+  ],
+  "hints": [
+    "`-servername` for SNI.",
+    "Chain depth.",
+    "Never use -k."
+  ],
+  "solution": {
+    "efficientApproach": [
+      "Serve the full chain (leaf + intermediates) from the server/ingress (fullchain.pem). Ensure clients have CA bundles (apk add ca-certificates)."
+    ],
+    "inefficientApproaches": [
+      "curl -k / disable verification.",
+      "Add the leaf cert to client trust stores."
+    ],
+    "rootCause": "The server sends only the leaf certificate, omitting the intermediate CA."
+  },
+  "solutionAnalysis": {
+    "optimized": "Serve the full chain (leaf + intermediates) from the server/ingress (fullchain.pem). Ensure clients have CA bundles (apk add ca-certificates).",
+    "optimizedWhy": "A complete chain works for every client.",
+    "unoptimized": "curl -k / disable verification.\nAdd the leaf cert to client trust stores.",
+    "unoptimizedWhy": "Browser success hides a broken chain."
+  },
+  "solutions": [
+    "Root cause: The server sends only the leaf certificate, omitting the intermediate CA.",
+    "Correct approach: Serve the full chain (leaf + intermediates) from the server/ingress (fullchain.pem). Ensure clients have CA bundles (apk add ca-certificates)."
+  ],
+  "fixCommands": [
+    "kubectl create secret tls site --cert=fullchain.pem --key=privkey.pem --dry-run=client -o yaml | kubectl apply -f -"
+  ],
+  "verifyCommands": [
+    "openssl s_client -connect HOST:443 -servername HOST </dev/null | grep 'Verify return code: 0'"
+  ],
+  "contentStatus": "draft-unverified",
+  "cleanup": {
+    "mode": "namespace",
+    "commands": [
+      "kubectl delete namespace kl-lab --wait=false   # if you created it",
+      "kubectl config set-context --current --namespace default"
+    ],
+    "instructions": "Delete the lab namespace so nothing from this scenario is left on the cluster."
+  },
+  "deepDive": [
+    "A TLS server must send its leaf certificate plus any intermediate CA certificates. Browsers often repair a missing intermediate by fetching it (AIA) or from cache, so the site works there, but strict clients (curl with Alpine's CA bundle, Java, Go, Python) only trust what is in their root store and what the server sends, failing with `unable to get local issuer certificate` or `PKIX path building failed`.",
+    "Diagnose with `openssl s_client -connect host:443 -servername host -showcerts` and look at the chain depth and `Verify return code`. SNI (`-servername`) matters because many hosts serve different certificates per name. Fix on the server by installing the full chain (leaf + intermediates, in order; for nginx use `fullchain.pem`). Other causes: expired certs, wrong hostname/SAN, missing root in the container's CA bundle (`ca-certificates` package), private CA not installed in the client trust store, and clock skew.",
+    "Do not disable verification (`-k`) as a fix; install the correct chain or add the private CA to the container image or trust store."
+  ],
+  "walkthrough": [
+    {
+      "title": "Reproduce the failure",
+      "why": "A strict client.",
+      "commands": [
+        "curl -v https://HOST/ 2>&1 | grep -E 'SSL certificate problem|unable to get local issuer'",
+        "docker run --rm alpine:3.20 sh -c 'apk add -q curl ca-certificates && curl -sS https://HOST/ -o /dev/null'"
+      ],
+      "expect": "`unable to get local issuer certificate`."
+    },
+    {
+      "title": "Inspect what the server sends",
+      "why": "Look at the chain.",
+      "commands": [
+        "openssl s_client -connect HOST:443 -servername HOST -showcerts </dev/null 2>/dev/null | grep -E 's:|i:|Verify return code'"
+      ],
+      "expect": "Only the leaf (depth 0) and a verify error code 21 or 20."
+    },
+    {
+      "title": "Check expiry, names and issuer",
+      "why": "Rule out other causes.",
+      "commands": [
+        "echo | openssl s_client -connect HOST:443 -servername HOST 2>/dev/null | openssl x509 -noout -subject -issuer -dates -ext subjectAltName"
+      ],
+      "expect": "Valid dates, SAN contains the host, issuer is an intermediate CA."
+    },
+    {
+      "title": "Fix the server: serve the full chain",
+      "why": "Leaf first, then intermediates.",
+      "commands": [
+        "cat leaf.pem intermediate.pem > fullchain.pem",
+        "# nginx: ssl_certificate /etc/ssl/fullchain.pem; ssl_certificate_key /etc/ssl/privkey.pem; then nginx -t && nginx -s reload"
+      ],
+      "expect": "Server sends leaf plus intermediate."
+    },
+    {
+      "title": "Re-verify with the strict client",
+      "why": "Chain now builds to a trusted root.",
+      "commands": [
+        "openssl s_client -connect HOST:443 -servername HOST </dev/null 2>/dev/null | grep -E 'Verify return code'",
+        "docker run --rm alpine:3.20 sh -c 'apk add -q curl ca-certificates && curl -sS https://HOST/ -o /dev/null && echo ok'"
+      ],
+      "expect": "`Verify return code: 0 (ok)` and `ok`."
+    },
+    {
+      "title": "For private CAs: trust the root in the client image",
+      "why": "Do not use -k.",
+      "commands": [
+        "# Debian/Alpine: copy ca.crt to /usr/local/share/ca-certificates/ && update-ca-certificates",
+        "# Java: keytool -importcert -trustcacerts -file ca.crt -keystore $JAVA_HOME/lib/security/cacerts"
+      ],
+      "expect": "Client trusts the private chain."
+    }
+  ],
+  "interviewAnswer": "Browsers can repair a missing intermediate certificate on their own, but curl, Java and other strict clients only trust the server's sent chain plus their root store. I check openssl s_client with SNI to see what is sent and the verify code, rule out expiry, SAN and clock problems, then fix the server by serving the full chain (leaf plus intermediates), and for private CAs add the root to the client trust store instead of disabling verification.",
+  "commonMistakes": [
+    "Disabling verification.",
+    "Intermediate in wrong order.",
+    "Missing ca-certificates in slim images."
+  ],
+  "followUps": [
+    "AIA fetching?",
+    "OCSP stapling?",
+    "mTLS client certs?"
+  ]
+}

@@ -1,0 +1,24 @@
+root = "."
+tmp_dir = ".tmp"
+
+[build]
+  cmd = "go build -o .tmp/relay ./cmd/relay"
+  bin = ".tmp/relay"
+  full_bin = "RELAY_DEV=1 RELAY_ADDR=127.0.0.1:4402 RELAY_ALLOWED_ORIGINS=http://localhost:4401 ./.tmp/relay serve"
+  include_ext = ["go", "sql", "json"]
+  include_dir = ["api", "cmd", "db", "internal"]
+  exclude_dir = [".git", ".tmp", "bin", "apps/web/node_modules", "apps/web/dist", "internal/webui/dist"]
+  exclude_regex = ["_test\\.go$"]
+  delay = 1000
+  stop_on_error = true
+  send_interrupt = true
+  kill_delay = 500
+
+[log]
+  time = true
+
+[screen]
+  clear_on_rebuild = true
+
+[misc]
+  clean_on_exit = true
